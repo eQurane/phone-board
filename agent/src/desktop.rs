@@ -1,0 +1,164 @@
+use std::{
+    ptr::{null, null_mut},
+    sync::OnceLock,
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    System::{LibraryLoader::GetModuleHandleW, RemoteDesktop::*},
+    UI::{Shell::*, WindowsAndMessaging::*},
+};
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+static URL: OnceLock<String> = OnceLock::new();
+static STOP: OnceLock<tokio::sync::watch::Sender<bool>> = OnceLock::new();
+static LAUNCH: OnceLock<tokio::runtime::Handle> = OnceLock::new();
+pub fn unlocked() -> bool {
+    unsafe {
+        let mut raw = null_mut();
+        let mut size = 0;
+        if WTSQuerySessionInformationW(
+            null_mut(),
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut raw,
+            &mut size,
+        ) == 0
+        {
+            return false;
+        }
+        let ok = if !raw.is_null() && size >= std::mem::size_of::<WTSINFOEXW>() as u32 {
+            let session = &*raw.cast::<WTSINFOEXW>();
+            session.Level == 1
+                && session.Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_UNLOCK as i32
+        } else {
+            false
+        };
+        WTSFreeMemory(raw.cast());
+        ok
+    }
+}
+pub fn error(message: &str) {
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            wide(message).as_ptr(),
+            wide("Phone Box").as_ptr(),
+            MB_ICONERROR,
+        );
+    }
+}
+pub fn open() {
+    if let Some(url) = URL.get() {
+        unsafe {
+            ShellExecuteW(
+                null_mut(),
+                wide("open").as_ptr(),
+                wide(url).as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+}
+const CALLBACK: u32 = WM_APP + 1;
+unsafe extern "system" fn handler(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        CALLBACK if l as u32 == WM_LBUTTONUP => open(),
+        CALLBACK if l as u32 == WM_RBUTTONUP => {
+            let menu = CreatePopupMenu();
+            AppendMenuW(menu, MF_STRING, 1, wide("Открыть редактор").as_ptr());
+            if LAUNCH.get().is_some() {
+                AppendMenuW(menu, MF_STRING, 3, wide("Открыть на телефоне").as_ptr());
+            }
+            AppendMenuW(menu, MF_STRING, 2, wide("Выход").as_ptr());
+            let mut point = POINT::default();
+            GetCursorPos(&mut point);
+            SetForegroundWindow(hwnd);
+            let action = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                point.x,
+                point.y,
+                0,
+                hwnd,
+                null(),
+            );
+            DestroyMenu(menu);
+            if action == 1 {
+                open()
+            } else if action == 2 {
+                DestroyWindow(hwnd);
+            } else if action == 3 {
+                if let Some(runtime) = LAUNCH.get() {
+                    runtime.spawn(crate::usb::launch_panel());
+                }
+            }
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+        }
+        _ => return DefWindowProcW(hwnd, msg, w, l),
+    }
+    0
+}
+pub fn tray(
+    url: String,
+    stop: tokio::sync::watch::Sender<bool>,
+    runtime: Option<tokio::runtime::Handle>,
+) {
+    let _ = URL.set(url);
+    if let Some(runtime) = runtime {
+        let _ = LAUNCH.set(runtime);
+    }
+    let _ = STOP.set(stop);
+    unsafe {
+        let name = wide("PhoneBoxTrayWindow");
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(handler),
+            hInstance: GetModuleHandleW(null()),
+            lpszClassName: name.as_ptr(),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        let hwnd = CreateWindowExW(
+            0,
+            name.as_ptr(),
+            name.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            class.hInstance,
+            null(),
+        );
+        let mut icon = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: CALLBACK,
+            hIcon: LoadIconW(null_mut(), IDI_APPLICATION),
+            ..Default::default()
+        };
+        let title = wide("Phone Box · редактор");
+        icon.szTip[..title.len()].copy_from_slice(&title);
+        if hwnd.is_null() || Shell_NotifyIconW(NIM_ADD, &icon) == 0 {
+            error("Не удалось добавить значок в трей.");
+        } else {
+            open();
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            Shell_NotifyIconW(NIM_DELETE, &icon);
+        }
+        STOP.get().unwrap().send_replace(true);
+    }
+}

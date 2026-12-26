@@ -1,0 +1,36 @@
+import type { CSSProperties } from 'react';
+
+const paths = {
+  logo: <><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M7 13h2l2-4 2 6 2-4h2"/></>,
+  cpu: <><rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 3v2m6-2v2M9 19v2m6-2v2M3 9h2m-2 6h2m14-6h2m-2 6h2"/></>,
+  ram: <><rect x="3" y="6" width="18" height="11" rx="2"/><path d="M7 10h2m2 0h2m2 0h2M6 17v3m4-3v3m4-3v3m4-3v3"/></>,
+  plus: <path d="M12 5v14M5 12h14"/>,
+  close: <path d="m6 6 12 12m0-12L6 18"/>,
+  chevron: <path d="m9 18 6-6-6-6"/>,
+  down: <path d="m6 9 6 6 6-6"/>,
+  arrowUp: <path d="M12 19V5m-6 6 6-6 6 6"/>,
+  arrowDown: <path d="M12 5v14m-6-6 6 6 6-6"/>,
+  send: <><path d="M21 3 3 10l7 3 3 8 8-18ZM10 13l5-5"/></>,
+  grip: <><circle cx="9" cy="5" r=".7"/><circle cx="15" cy="5" r=".7"/><circle cx="9" cy="12" r=".7"/><circle cx="15" cy="12" r=".7"/><circle cx="9" cy="19" r=".7"/><circle cx="15" cy="19" r=".7"/></>,
+  phone: <><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M11 18h2"/></>,
+  monitor: <><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/></>,
+  grid: <><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></>,
+  tune: <><path d="M4 7h8m4 0h4M4 17h4m4 0h8"/><circle cx="14" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></>,
+  trash: <><path d="M4 7h16m-2 0-1 13H7L6 7m3 0V4h6v3m-5 4v5m4-5v5"/></>,
+  check: <path d="m5 12 4 4L19 6"/>,
+  plug: <><path d="M9 3v5m6-5v5M7 8h10v4a5 5 0 0 1-10 0V8Zm5 9v4"/></>,
+  info: <><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></>,
+  alert: <><circle cx="12" cy="12" r="9"/><path d="M12 7v5m0 4h.01"/></>,
+  link: <><path d="m10 14 4-4m-6 6-1 1a3.5 3.5 0 0 1-5-5l5-5a3.5 3.5 0 0 1 5 0m4 1 1-1a3.5 3.5 0 0 1 5 5l-5 5a3.5 3.5 0 0 1-5 0"/></>,
+} as const;
+
+export type IconName = keyof typeof paths;
+
+export function Icon({ name, size = 18, className, style }: {
+  name: IconName; size?: number; className?: string; style?: CSSProperties;
+}) {
+  return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none"
+    stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" className={className} style={style}>
+    {paths[name]}
+  </svg>;
+}

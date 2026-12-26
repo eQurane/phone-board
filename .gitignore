@@ -1,0 +1,14 @@
+/.tools/
+/target/
+/out/
+**/node_modules/
+**/dist/
+**/.gradle/
+**/.kotlin/
+**/local.properties
+**/build/
+*.jks
+*.keystore
+*.log
+.idea/
+.vscode/

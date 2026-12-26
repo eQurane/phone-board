@@ -1,0 +1,100 @@
+package dev.phonebox.panel
+
+import android.app.Activity
+import android.net.Uri
+import android.webkit.WebMessage
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.webkit.WebViewAssetLoader
+import java.io.ByteArrayInputStream
+
+internal class LocalPanel(activity: Activity, private val pageChanged: () -> Unit) {
+    private val assets = WebViewAssetLoader.Builder()
+        .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(activity))
+        .build()
+
+    val view = WebView(activity)
+    var isReady = false
+        private set
+    var hasError = false
+        private set
+
+    init {
+        view.setBackgroundColor(0xFF0C0F15.toInt())
+        with(view.settings) {
+            javaScriptEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            javaScriptCanOpenWindowsAutomatically = false
+            mediaPlaybackRequiresUserGesture = true
+        }
+        view.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
+
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
+                val uri = request.url
+                if (!isPanelAsset(uri) || request.method != "GET") return emptyResponse(403, "Forbidden")
+                val resource = assets.shouldInterceptRequest(uri) ?: return emptyResponse(404, "Not Found")
+                if (resource.data == null) return emptyResponse(404, "Not Found")
+                resource.responseHeaders = mapOf(
+                    "Content-Security-Policy" to CONTENT_POLICY,
+                    "X-Content-Type-Options" to "nosniff",
+                )
+                return resource
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                if (url != PANEL_URL || hasError) return
+                isReady = true
+                pageChanged()
+            }
+
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (request.isForMainFrame) fail()
+            }
+
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, error: WebResourceResponse) {
+                if (request.isForMainFrame) fail()
+            }
+        }
+    }
+
+    fun load() {
+        isReady = false
+        hasError = false
+        view.loadUrl(PANEL_URL)
+    }
+
+    fun send(payload: String) {
+        if (isReady) view.postWebMessage(WebMessage(payload), ORIGIN)
+    }
+
+    private fun fail() {
+        isReady = false
+        hasError = true
+        pageChanged()
+    }
+
+    private fun isPanelAsset(uri: Uri): Boolean {
+        return uri.scheme == ORIGIN.scheme && uri.host == ORIGIN.host && uri.port == -1 &&
+            uri.encodedUserInfo == null && uri.path?.startsWith("/assets/panel/") == true &&
+            uri.pathSegments.none { it == "." || it == ".." }
+    }
+
+    private fun emptyResponse(status: Int, reason: String): WebResourceResponse {
+        return WebResourceResponse(
+            "text/plain", "utf-8", status, reason, emptyMap(), ByteArrayInputStream(ByteArray(0)),
+        )
+    }
+
+    private companion object {
+        val ORIGIN: Uri = Uri.parse("https://${WebViewAssetLoader.DEFAULT_DOMAIN}")
+        val PANEL_URL = "$ORIGIN/assets/panel/index.html"
+        const val CONTENT_POLICY = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+            "img-src 'self' data:; font-src 'self' data:; connect-src 'none'; object-src 'none'; " +
+            "base-uri 'none'; frame-src 'none'; form-action 'none'"
+    }
+}
