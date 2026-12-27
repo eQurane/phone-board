@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createPageRotation } from '../src/page-rotation.ts';
+
+function panelClock({ mock }) {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0;
+  const clock = {
+    now: () => now,
+    schedule(callback, delayMs) {
+      const timeout = setTimeout(callback, delayMs);
+      return () => clearTimeout(timeout);
+    },
+  };
+  return {
+    clock,
+    after(ms) {
+      now += ms;
+      mock.timers.tick(ms);
+    },
+  };
+}
+
+function page(id, included = true, durationSeconds = 15) {
+  return { id, name: id, cards: [], rotation: { included, durationSeconds } };
+}
+
+test('rotates in dashboard order, skips excluded pages and wraps around', context => {
+  const { clock, after } = panelClock(context);
+  const dashboard = { rotation: { enabled: true }, pages: [page('a', true, 1), page('b', false), page('c', true, 2)] };
+  const visited = [];
+  const rotation = createPageRotation(id => {
+    visited.push(id);
+    rotation.update(dashboard, id, true);
+  }, clock);
+  rotation.update(dashboard, 'a', true);
+
+  after(999);
+  assert.deepEqual(visited, []);
+  after(1);
+  assert.deepEqual(visited, ['c']);
+  after(1999);
+  assert.deepEqual(visited, ['c']);
+  after(1);
+  assert.deepEqual(visited, ['c', 'a']);
+});
+
+test('starts a timer only when rotation is enabled and at least two pages are included', context => {
+  const { clock, after } = panelClock(context);
+  const visited = [];
+  const rotation = createPageRotation(id => visited.push(id), clock);
+  const pages = [page('a', true, 1), page('b', true, 1)];
+
+  rotation.update({ pages }, 'a', true);
+  after(1000);
+  rotation.update({ rotation: { enabled: true }, pages: [page('a', false, 1), page('b', false)] }, 'a', true);
+  after(1000);
+  rotation.update({ rotation: { enabled: true }, pages: [page('a', false, 1), page('b')] }, 'a', true);
+  after(1000);
+  assert.deepEqual(visited, []);
+
+  rotation.update({ rotation: { enabled: true }, pages }, 'a', true);
+  after(1000);
+  assert.deepEqual(visited, ['b']);
+});
+
+test('a manually selected excluded page uses its duration and advances to the next included page', context => {
+  const { clock, after } = panelClock(context);
+  const visited = [];
+  const rotation = createPageRotation(id => visited.push(id), clock);
+  const dashboard = {
+    rotation: { enabled: true },
+    pages: [page('a'), page('b', false, 3600), page('c')],
+  };
+  rotation.update(dashboard, 'a', true);
+  after(500);
+  rotation.update(dashboard, 'b', true);
+
+  after(3_599_999);
+  assert.deepEqual(visited, []);
+  assert.equal(rotation.remainingMs(), 1);
+  after(1);
+  assert.deepEqual(visited, ['c']);
+});
+
+test('returning after an orientation change or an inactive panel starts a full interval', context => {
+  const { clock, after } = panelClock(context);
+  const visited = [];
+  const rotation = createPageRotation(id => visited.push(id), clock);
+  const portrait = {
+    rotation: { enabled: true },
+    pages: [{ id: 'p1', name: 'p1', cards: [] }, page('p2')],
+  };
+  const landscape = { rotation: { enabled: true }, pages: [page('l1', true, 1), page('l2')] };
+  rotation.update(portrait, 'p1', true);
+  after(14_000);
+  rotation.update(landscape, 'l1', true);
+  after(1000);
+  assert.deepEqual(visited, ['l2']);
+
+  rotation.update(portrait, 'p1', true);
+  assert.equal(rotation.remainingMs(), 15_000);
+  after(14_000);
+  rotation.update(portrait, 'p1', false);
+  after(120_000);
+  assert.equal(rotation.remainingMs(), undefined);
+  assert.deepEqual(visited, ['l2']);
+
+  rotation.update(portrait, 'p1', true);
+  after(10_000);
+  rotation.update(structuredClone(portrait), 'p1', true);
+  after(4999);
+  assert.deepEqual(visited, ['l2']);
+  after(1);
+  assert.deepEqual(visited, ['l2', 'p2']);
+});

@@ -32,7 +32,7 @@ type ActiveSwipe = {
 };
 
 export function PagedDashboard({ pages, pageId, onPageSelect, onTransitionChange, ...dashboard }:
-  PageSelection & Omit<ComponentProps<typeof Dashboard>, 'cards' | 'navigation'> & { onTransitionChange?: ReportTransition }) {
+  PageSelection & Omit<ComponentProps<typeof Dashboard>, 'cards' | 'navigation' | 'canvas'> & { onTransitionChange?: ReportTransition }) {
   const page = pages.find(candidate => candidate.id === pageId) ?? pages[0];
   const viewport = useRef<HTMLDivElement>(null);
   const active = useRef<ActiveSwipe | null>(null);
@@ -111,7 +111,8 @@ export function PagedDashboard({ pages, pageId, onPageSelect, onTransitionChange
       onLostPointerCapture={event => { if (event.target === event.currentTarget) finish(event, false); }}>
       {layers.map(layer => <div className="paged-dashboard-layer" key={layer.page.id} data-page-id={layer.page.id}
         inert={layer.incoming} style={layer.offset ? { transform: `translateX(${layer.offset * 100}%)` } : undefined}>
-        <Dashboard {...dashboard} cards={layer.page.cards} />
+        <Dashboard {...dashboard} cards={layer.page.cards} canvas={layer.page.canvas}
+          onWorkAreaChange={layer.incoming ? undefined : dashboard.onWorkAreaChange} />
       </div>)}
     </div>
     <PageNavigation pages={pages} pageId={page.id} onPageSelect={select} />

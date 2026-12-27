@@ -23,7 +23,16 @@ pub struct PanelScreen {
     width: u16,
     height: u16,
     density: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    work_area: Option<WorkArea>,
     safe_insets: Insets,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct WorkArea {
+    width: u16,
+    height: u16,
 }
 
 impl PanelScreen {
@@ -32,6 +41,9 @@ impl PanelScreen {
         (1..=MAX_DIMENSION).contains(&self.width)
             && (1..=MAX_DIMENSION).contains(&self.height)
             && (0.25..=10.0).contains(&self.density)
+            && self.work_area.as_ref().is_none_or(|area| {
+                (1..=self.width).contains(&area.width) && (1..=self.height).contains(&area.height)
+            })
             && [
                 self.safe_insets.top,
                 self.safe_insets.right,

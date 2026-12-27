@@ -5,10 +5,12 @@ import { PagedDashboard } from './paged-dashboard';
 import { panelPageSelection } from './panel-page-selection';
 import type { ObserveSpectrum } from './media-cards';
 import { mediaCommands, type CommandError } from './media-commands';
+import { createPageRotation } from './page-rotation';
 import {
   cardsForView, isMediaMetric, pageForView, panelVisibility, parsePanelUpdate,
   type Card, type Layout, type MediaCommand, type MediaState, type Metrics, type PanelRequest, type ViewOrientation,
 } from './model';
+import type { ScreenSize } from './preview-screen';
 import './panel.css';
 
 declare global {
@@ -67,6 +69,19 @@ function keepMediaFeedback(before: Card[], after: Card[]) {
 const metricViews = new Map<Element, { id: string; orientation: ViewOrientation; visible: boolean }>();
 let visibilityActive = false;
 let lastVisibility: ReturnType<typeof panelVisibility> | undefined;
+
+function rotationActive() {
+  return visibilityActive && document.visibilityState === 'visible';
+}
+
+const rotation = createPageRotation(id => {
+  if (rotationActive()) selectPage(id);
+});
+
+function syncRotation() {
+  const { layout, view } = snapshot;
+  rotation.update(layout?.dashboards[view], pageIds[view], rotationActive());
+}
 
 function syncVisibility(force = false) {
   if (!visibilityActive || !snapshot.layout) return;
@@ -133,6 +148,7 @@ const observeSpectrum: ObserveSpectrum = (element, draw) => {
 };
 
 document.addEventListener('visibilitychange', () => {
+  syncRotation();
   syncVisibility(document.visibilityState === 'visible');
   syncSpectrum();
 });
@@ -142,6 +158,7 @@ landscapeQuery.addEventListener('change', event => {
   const { layout } = snapshot;
   const errors = layout ? keepMediaFeedback(cardsForView(layout, snapshot.view, pageIds[snapshot.view]), cardsForView(layout, view, pageIds[view])) : snapshot.errors;
   snapshot = { ...snapshot, view, errors };
+  syncRotation();
   syncVisibility();
   syncSpectrum();
   notify();
@@ -162,6 +179,7 @@ window.addEventListener('message', event => {
   }
   if (update.type === 'foreground') {
     visibilityActive = true;
+    syncRotation();
     syncVisibility(true);
     spectrumRequested = false;
     syncSpectrum();
@@ -177,12 +195,14 @@ window.addEventListener('message', event => {
     const media = hasMedia ? snapshot.media : null;
     snapshot = { ...snapshot, layout: update.layout, metrics: sameVersion ? snapshot.metrics : null, media, errors };
     visibilityActive = true;
+    syncRotation();
     syncVisibility(!sameVersion);
   }
   if (update.type === 'metrics') snapshot = { ...snapshot, metrics: update.metrics };
   if (update.type === 'media') snapshot = { ...snapshot, media: update.media };
   if (update.type === 'offline') {
     visibilityActive = false;
+    syncRotation();
     lastVisibility = undefined;
     commands.reset();
     snapshot = { ...snapshot, metrics: null, media: null, errors: new Map() };
@@ -203,9 +223,18 @@ function selectPage(id: string) {
   const errors = keepMediaFeedback(previous, cardsForView(layout, view, id));
   remember(view, id);
   snapshot = { ...snapshot, errors };
+  syncRotation();
   syncVisibility();
   syncSpectrum();
   notify();
+}
+
+function reportWorkArea({ width, height }: ScreenSize) {
+  if (width > 0 && height > 0) post({
+    type: 'workArea', orientation: snapshot.view,
+    viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
+    width, height,
+  });
 }
 
 function Panel() {
@@ -215,7 +244,7 @@ function Panel() {
     {layout && <PagedDashboard key={view} pages={layout.dashboards[view].pages} pageId={pageForView(layout, view, pageIds[view]).id}
       onPageSelect={selectPage} landscape={view === 'landscape'}
       monitoring={layout.monitoring} metrics={metrics} media={media}
-      mediaControls={controls} observeMetric={observeMetric} />}
+      mediaControls={controls} observeMetric={observeMetric} onWorkAreaChange={reportWorkArea} />}
   </main>;
 }
 

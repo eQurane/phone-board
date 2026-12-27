@@ -1,0 +1,15 @@
+.page-canvas-viewport {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.page-canvas-content {
+  position: absolute;
+  inset: 0 auto auto 0;
+  transform-origin: top left;
+  overflow: hidden;
+  container: panel / size;
+  background: var(--page-background, #111417);
+}

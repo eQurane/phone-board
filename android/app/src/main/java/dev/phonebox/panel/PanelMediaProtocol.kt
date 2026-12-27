@@ -16,8 +16,13 @@ internal object PanelMediaProtocol {
     private val cardId = Regex("[A-Za-z0-9-]{1,47}")
 
     fun request(text: String): String? {
-        if (text.length > MAX_REQUEST_LENGTH) return null
-        val request = parse(text) ?: return null
+        return parseRequest(text)?.let(::request)
+    }
+
+    fun parseRequest(text: String): JSONObject? =
+        if (text.length > MAX_REQUEST_LENGTH) null else parse(text)
+
+    fun request(request: JSONObject): String? {
         return when (request.opt("type")) {
             "command" -> command(request)
             "spectrum" -> (request.opt("visible") as? Boolean)?.let { visible ->
