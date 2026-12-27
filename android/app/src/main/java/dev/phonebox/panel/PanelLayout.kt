@@ -32,7 +32,14 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
                 }
                 val pageIds = mutableSetOf<String>()
                 for (orientation in listOf("portrait", "landscape")) {
-                    val pages = dashboards.getJSONObject(orientation).getJSONArray("pages")
+                    val dashboard = dashboards.getJSONObject(orientation)
+                    if (dashboard.has("rotation")) {
+                        val rotation = dashboard.getJSONObject("rotation")
+                        if (rotation.length() != 1 || rotation.opt("enabled") !is Boolean) {
+                            throw JSONException("Invalid dashboard rotation")
+                        }
+                    }
+                    val pages = dashboard.getJSONArray("pages")
                     if (pages.length() !in 1..32) throw JSONException("Invalid page count")
                     for (index in 0 until pages.length()) {
                         val page = pages.getJSONObject(index)
@@ -40,6 +47,14 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
                         val name = page.opt("name") as? String ?: throw JSONException("Missing page name")
                         if (name.isBlank() || name.codePointCount(0, name.length) > 64 ||
                             name.any { Character.isISOControl(it) }) throw JSONException("Invalid page name")
+                        if (page.has("rotation")) {
+                            val rotation = page.getJSONObject("rotation")
+                            val duration = rotation.opt("durationSeconds") as? Int
+                            if (rotation.length() != 2 || rotation.opt("included") !is Boolean ||
+                                duration == null || duration !in 1..3600) {
+                                throw JSONException("Invalid page rotation")
+                            }
+                        }
                         checkCards(page.getJSONArray("cards"), cardIds, allowEmpty = true)
                     }
                 }

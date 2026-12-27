@@ -6,8 +6,9 @@ import { EditorPreviewScreen } from './editor-preview-screen';
 import { arrangeCards, clampRect } from './geometry';
 import { Icon, metricIcon } from './icons';
 import { MonitoringDialog } from './monitoring-dialog';
+import { RotationSettings } from './rotation-settings';
 import {
-  addPage, cardLimit, colors, confirmPublication, defaultMonitoring, descriptorLabel, editCards, initialView,
+  addPage, cardLimit, colors, confirmPublication, defaultMonitoring, descriptorLabel, editCards, editDashboardRotation, editPageRotation, initialView,
   isDirty, isLayout, isProcessName, layoutForPublication, legacyCatalog, mergeMonitoring, metricGroupLabel,
   moveCard, orientations, pageForView, pageLimit, panelProtocol, receiveLayout, recordEdit, travelHistory, watchedProcessMetric,
   type AgentState, type Card, type Draft, type DraftHistory, type Layout, type MetricDescriptor,
@@ -311,6 +312,9 @@ function Editor() {
               </button>)}
             </div>
             <PageList pages={pages} selected={pageId} onSelect={selectPage} onAdd={createPage} disabled={!draft} />
+            {draft && page && <RotationSettings enabled={draft.dashboards[view].rotation?.enabled ?? false} page={page}
+              onDashboardChange={settings => commit(current => editDashboardRotation(current, view, settings), view)}
+              onPageChange={(id, changes) => commit(current => editPageRotation(current, view, id, changes), view)} />}
           </div>
           <CardList key={pageId} cards={cards} catalog={catalog} selected={active?.id} onSelect={setSelectedId}
             onAdd={() => setPicker({ mode: 'add' })} onReorder={reorderCard} disabled={!draft} />
