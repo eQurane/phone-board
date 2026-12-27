@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { ObserveMetric } from './dashboard';
 import { PagedDashboard } from './paged-dashboard';
+import { panelPageSelection } from './panel-page-selection';
 import type { ObserveSpectrum } from './media-cards';
 import { mediaCommands, type CommandError } from './media-commands';
 import {
@@ -20,7 +21,7 @@ let snapshot: {
 } = {
   layout: null, view: landscapeQuery.matches ? 'landscape' : 'portrait', metrics: null, media: null, errors: new Map(),
 };
-const pageIds: Partial<Record<ViewOrientation, string>> = {};
+const { pageIds, remember, reconcile } = panelPageSelection();
 const listeners = new Set<() => void>();
 
 function notify() {
@@ -169,9 +170,7 @@ window.addEventListener('message', event => {
   if (update.type === 'layout') {
     const sameVersion = snapshot.layout?.version === update.layout.version;
     const previous = snapshot.layout ? cardsForView(snapshot.layout, snapshot.view, pageIds[snapshot.view]) : [];
-    for (const view of ['portrait', 'landscape'] as const) {
-      pageIds[view] = pageForView(update.layout, view, pageIds[view]).id;
-    }
+    reconcile(update.layout);
     const errors = keepMediaFeedback(previous, cardsForView(update.layout, snapshot.view, pageIds[snapshot.view]));
     const hasMedia = Object.values(update.layout.dashboards).some(dashboard =>
       dashboard.pages.some(page => page.cards.some(card => isMediaMetric(card.metric))));
@@ -202,7 +201,7 @@ function selectPage(id: string) {
   if (!layout || id === pageIds[view] || !layout.dashboards[view].pages.some(page => page.id === id)) return;
   const previous = cardsForView(layout, view, pageIds[view]);
   const errors = keepMediaFeedback(previous, cardsForView(layout, view, id));
-  pageIds[view] = id;
+  remember(view, id);
   snapshot = { ...snapshot, errors };
   syncVisibility();
   syncSpectrum();

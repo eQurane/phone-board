@@ -34,6 +34,7 @@ internal class LocalPanel(
         view.setBackgroundColor(0xFF0C0F15.toInt())
         with(view.settings) {
             javaScriptEnabled = true
+            domStorageEnabled = true
             allowFileAccess = false
             allowContentAccess = false
             javaScriptCanOpenWindowsAutomatically = false
