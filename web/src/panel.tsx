@@ -6,6 +6,7 @@ import { panelPageSelection } from './panel-page-selection';
 import type { ObserveSpectrum } from './media-cards';
 import { mediaCommands, type CommandError } from './media-commands';
 import { createPageRotation } from './page-rotation';
+import { observePageInteraction } from './page-interaction';
 import {
   cardsForView, isMediaMetric, pageForView, panelVisibility, parsePanelUpdate,
   type Card, type Layout, type MediaCommand, type MediaState, type Metrics, type PanelRequest, type ViewOrientation,
@@ -75,12 +76,21 @@ function rotationActive() {
 }
 
 const rotation = createPageRotation(id => {
-  if (rotationActive()) selectPage(id);
+  if (rotationActive()) selectPage(id, 'rotation');
 });
+const interaction = observePageInteraction(window, rotation.setInteracting);
 
 function syncRotation() {
   const { layout, view } = snapshot;
-  rotation.update(layout?.dashboards[view], pageIds[view], rotationActive());
+  const active = rotationActive();
+  rotation.update(layout?.dashboards[view], pageIds[view], active, view);
+  if (!active) interaction.reset();
+}
+
+function togglePin() {
+  rotation.setPinned(!rotation.isPinned());
+  snapshot = { ...snapshot };
+  notify();
 }
 
 function syncVisibility(force = false) {
@@ -188,6 +198,7 @@ window.addEventListener('message', event => {
   if (update.type === 'layout') {
     const sameVersion = snapshot.layout?.version === update.layout.version;
     const previous = snapshot.layout ? cardsForView(snapshot.layout, snapshot.view, pageIds[snapshot.view]) : [];
+    rotation.reconcilePinnedPages(update.layout.dashboards);
     reconcile(update.layout);
     const errors = keepMediaFeedback(previous, cardsForView(update.layout, snapshot.view, pageIds[snapshot.view]));
     const hasMedia = Object.values(update.layout.dashboards).some(dashboard =>
@@ -216,7 +227,7 @@ function subscribe(listener: () => void) {
   return () => { listeners.delete(listener); };
 }
 
-function selectPage(id: string) {
+function selectPage(id: string, source: 'manual' | 'rotation' = 'manual') {
   const { layout, view } = snapshot;
   if (!layout || id === pageIds[view] || !layout.dashboards[view].pages.some(page => page.id === id)) return;
   const previous = cardsForView(layout, view, pageIds[view]);
@@ -224,6 +235,7 @@ function selectPage(id: string) {
   remember(view, id);
   snapshot = { ...snapshot, errors };
   syncRotation();
+  if (source === 'manual') rotation.manualNavigation();
   syncVisibility();
   syncSpectrum();
   notify();
@@ -240,9 +252,12 @@ function reportWorkArea({ width, height }: ScreenSize) {
 function Panel() {
   const { layout, view, metrics, media, errors } = useSyncExternalStore(subscribe, () => snapshot);
   const controls = window.PhoneBox ? { send, observeSpectrum, errors } : undefined;
+  const dashboard = layout?.dashboards[view];
+  const pinned = rotation.isPinned();
   return <main className="panel-screen">
-    {layout && <PagedDashboard key={view} pages={layout.dashboards[view].pages} pageId={pageForView(layout, view, pageIds[view]).id}
-      onPageSelect={selectPage} landscape={view === 'landscape'}
+    {layout && dashboard && <PagedDashboard key={view} pages={dashboard.pages} pageId={pageForView(layout, view, pageIds[view]).id}
+      onPageSelect={id => selectPage(id)} pinned={pinned}
+      onTogglePin={dashboard.rotation?.enabled || pinned ? togglePin : undefined} landscape={view === 'landscape'}
       monitoring={layout.monitoring} metrics={metrics} media={media}
       mediaControls={controls} observeMetric={observeMetric} onWorkAreaChange={reportWorkArea} />}
   </main>;

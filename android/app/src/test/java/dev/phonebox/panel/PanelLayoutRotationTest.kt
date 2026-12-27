@@ -34,6 +34,22 @@ class PanelLayoutRotationTest {
     }
 
     @Test
+    fun interactionPauseHasInclusiveBoundsAndIsOptionalForExistingPublications() {
+        for (pause in listOf(0, 3600)) {
+            val publication = layout()
+            val rotation = publication.getJSONObject("dashboards").getJSONObject("portrait").getJSONObject("rotation")
+            rotation.put("interactionPauseSeconds", pause)
+            assertEquals(publication.toString(), PanelLayout.decode(publication, paged = true).json.toString())
+        }
+        for (pause in listOf(-1, 3601, 1.5, "60", JSONObject.NULL)) {
+            val publication = layout()
+            val rotation = publication.getJSONObject("dashboards").getJSONObject("portrait").getJSONObject("rotation")
+            rotation.put("interactionPauseSeconds", pause)
+            assertThrows(JSONException::class.java) { PanelLayout.decode(publication, paged = true) }
+        }
+    }
+
+    @Test
     fun invalidRotationDoesNotBecomeTheDisplayedPublication() {
         for (duration in listOf(0, 3601, -1, 1.5, "15", JSONObject.NULL)) {
             val publication = layout()

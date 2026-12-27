@@ -1,0 +1,27 @@
+.paged-dashboard,
+.paged-dashboard-viewport {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+
+.paged-dashboard.has-pages { grid-template-rows: minmax(0, 1fr) auto; height: 100%; }
+
+.paged-dashboard.has-pages .paged-dashboard-viewport {
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+  user-select: none;
+}
+
+/* Vertical scrolling stays native, including within nested card scroll areas. */
+.paged-dashboard.has-pages :is(
+  .paged-dashboard-viewport, .dashboard, .page-canvas-viewport, .page-canvas-content, .dashboard-field, .metric-card, .media-apps
+) {
+  touch-action: pan-y pinch-zoom;
+}
+
+.paged-dashboard-layer { grid-area: 1 / 1; min-width: 0; min-height: 0; }
+
+.paged-dashboard.has-pages .dashboard { padding-bottom: 0; }
+.paged-dashboard > .page-navigation { padding: 0 20px 20px; background: #111417; }

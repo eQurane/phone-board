@@ -84,15 +84,37 @@ pub struct Page {
     pub rotation: PageRotation,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize, Debug)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DashboardRotation {
     pub enabled: bool,
+    #[serde(
+        default = "default_interaction_pause_seconds",
+        skip_serializing_if = "is_default_interaction_pause"
+    )]
+    pub interaction_pause_seconds: u16,
+}
+
+fn default_interaction_pause_seconds() -> u16 {
+    60
+}
+
+fn is_default_interaction_pause(seconds: &u16) -> bool {
+    *seconds == default_interaction_pause_seconds()
+}
+
+impl Default for DashboardRotation {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interaction_pause_seconds: default_interaction_pause_seconds(),
+        }
+    }
 }
 
 impl DashboardRotation {
     fn is_default(&self) -> bool {
-        !self.enabled
+        *self == Self::default()
     }
 }
 
@@ -356,6 +378,7 @@ impl Layout {
             && self.monitoring.valid()
             && self.dashboards().into_iter().all(|dashboard| {
                 (1..=MAX_PAGES).contains(&dashboard.pages.len())
+                    && dashboard.rotation.interaction_pause_seconds <= 3600
                     && dashboard.pages.iter().all(|page| {
                         valid_id(&page.id)
                             && page_ids.insert(&page.id)
@@ -612,7 +635,10 @@ mod tests {
         let mut profile = Profile::open(&dir)?;
         let mut wire = profile.layout.for_client(PANEL_PROTOCOL);
         wire["version"] = json!(2);
-        wire["dashboards"]["portrait"]["rotation"] = json!({"enabled": true});
+        wire["dashboards"]["portrait"]["rotation"] =
+            json!({"enabled": true, "interactionPauseSeconds": 0});
+        wire["dashboards"]["landscape"]["rotation"] =
+            json!({"enabled": false, "interactionPauseSeconds": 3600});
         wire["dashboards"]["portrait"]["pages"][0]["rotation"] =
             json!({"included": false, "durationSeconds": 1});
         wire["dashboards"]["landscape"]["pages"][0]["rotation"] =
@@ -651,6 +677,28 @@ mod tests {
         for rotation in [json!(null), json!({}), json!({"enabled": "true"})] {
             wire["dashboards"]["portrait"]["rotation"] = rotation;
             assert!(serde_json::from_value::<Layout>(wire.clone()).is_err());
+        }
+    }
+
+    #[test]
+    fn interaction_pause_defaults_for_existing_layouts_and_rejects_invalid_values() {
+        let mut wire = Layout::default().for_client(PANEL_PROTOCOL);
+        wire["dashboards"]["portrait"]["rotation"] = json!({"enabled": true});
+        let layout: Layout = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(
+            layout.dashboards.portrait.rotation.interaction_pause_seconds,
+            60
+        );
+        assert_eq!(
+            layout.dashboards.landscape.rotation.interaction_pause_seconds,
+            60
+        );
+        assert_eq!(layout.for_client(PANEL_PROTOCOL), wire);
+        for pause in [json!(-1), json!(3601), json!(1.5), json!("60"), json!(null)] {
+            wire["dashboards"]["portrait"]["rotation"]["interactionPauseSeconds"] = pause;
+            assert!(
+                !serde_json::from_value::<Layout>(wire.clone()).is_ok_and(|layout| layout.valid())
+            );
         }
     }
 
