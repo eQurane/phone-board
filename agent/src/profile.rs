@@ -57,6 +57,8 @@ pub struct Dashboards {
 #[serde(deny_unknown_fields)]
 pub struct Dashboard {
     pub pages: Vec<Page>,
+    #[serde(default, skip_serializing_if = "DashboardRotation::is_default")]
+    pub rotation: DashboardRotation,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -71,6 +73,42 @@ pub struct Page {
     )]
     pub canvas: Option<PageCanvas>,
     pub cards: Vec<Card>,
+    #[serde(default, skip_serializing_if = "PageRotation::is_default")]
+    pub rotation: PageRotation,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct DashboardRotation {
+    pub enabled: bool,
+}
+
+impl DashboardRotation {
+    fn is_default(&self) -> bool {
+        !self.enabled
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PageRotation {
+    pub included: bool,
+    pub duration_seconds: u16,
+}
+
+impl Default for PageRotation {
+    fn default() -> Self {
+        Self {
+            included: true,
+            duration_seconds: 15,
+        }
+    }
+}
+
+impl PageRotation {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -210,7 +248,9 @@ impl Dashboard {
                 name: "Обзор".into(),
                 canvas: None,
                 cards,
+                rotation: PageRotation::default(),
             }],
+            rotation: DashboardRotation::default(),
         }
     }
 }
@@ -315,6 +355,7 @@ impl Layout {
                             && page.name.chars().count() <= 64
                             && !page.name.chars().any(char::is_control)
                             && page.canvas.as_ref().is_none_or(PageCanvas::valid)
+                            && (1..=3600).contains(&page.rotation.duration_seconds)
                             && page.cards.len() <= MAX_CARDS
                             && page.cards.iter().all(|card| {
                                 card.rect.is_some() == page.cards[0].rect.is_some()
@@ -552,6 +593,54 @@ mod tests {
             assert!(serde_json::from_value::<Layout>(wire.clone()).is_err());
         }
         Ok(())
+    }
+
+    #[test]
+    fn rotation_survives_reopening_a_published_layout() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("phonebox-rotation-{}", crate::random()?));
+        let mut profile = Profile::open(&dir)?;
+        let mut wire = profile.layout.for_client(PANEL_PROTOCOL);
+        wire["version"] = json!(2);
+        wire["dashboards"]["portrait"]["rotation"] = json!({"enabled": true});
+        wire["dashboards"]["portrait"]["pages"][0]["rotation"] =
+            json!({"included": false, "durationSeconds": 1});
+        wire["dashboards"]["landscape"]["pages"][0]["rotation"] =
+            json!({"included": true, "durationSeconds": 3600});
+        let publication: Layout = serde_json::from_value(wire.clone())?;
+        publish(&mut profile.db, &publication)?;
+        drop(profile);
+
+        let profile = Profile::open(&dir)?;
+        let restored = profile.layout.for_client(PANEL_PROTOCOL);
+        drop(profile);
+        std::fs::remove_file(dir.join("profile.db"))?;
+        std::fs::remove_dir(dir)?;
+        assert_eq!(restored, wire);
+        Ok(())
+    }
+
+    #[test]
+    fn rotation_rejects_invalid_durations_and_enablement() {
+        let mut wire = Layout::default().for_client(PANEL_PROTOCOL);
+        for duration in [
+            json!(0),
+            json!(3601),
+            json!(-1),
+            json!(1.5),
+            json!("15"),
+            json!(null),
+        ] {
+            wire["dashboards"]["portrait"]["pages"][0]["rotation"] =
+                json!({"included": true, "durationSeconds": duration});
+            assert!(
+                !serde_json::from_value::<Layout>(wire.clone()).is_ok_and(|layout| layout.valid())
+            );
+        }
+        let mut wire = Layout::default().for_client(PANEL_PROTOCOL);
+        for rotation in [json!(null), json!({}), json!({"enabled": "true"})] {
+            wire["dashboards"]["portrait"]["rotation"] = rotation;
+            assert!(serde_json::from_value::<Layout>(wire.clone()).is_err());
+        }
     }
 
     #[test]

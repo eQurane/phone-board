@@ -42,8 +42,13 @@ export const defaultMonitoring: Monitoring = {
   profile: 'standard', minutes: 15, hidden: 'hybrid', disconnected: false, rules: {},
 };
 
-export type Page = { id: string; name: string; cards: Card[]; canvas?: PageCanvas };
-export type Dashboard = { pages: Page[] };
+export type PageRotation = { included: boolean; durationSeconds: number };
+export type DashboardRotation = { enabled: boolean };
+export const defaultPageRotation: Readonly<PageRotation> = { included: true, durationSeconds: 15 };
+export const pageDurationLimits = { min: 1, max: 3600 } as const;
+
+export type Page = { id: string; name: string; cards: Card[]; canvas?: PageCanvas; rotation?: PageRotation };
+export type Dashboard = { pages: Page[]; rotation?: DashboardRotation };
 type OrientedDashboards = { dashboards: Record<ViewOrientation, Dashboard> };
 export type Layout = OrientedDashboards & { version: number; orientation?: Orientation; monitoring?: Monitoring };
 export type MetricDescriptor = {
@@ -207,6 +212,20 @@ export function isProcessName(value: unknown): value is string {
     && !/[\p{Cc}<>:"/\\|?*]/u.test(value);
 }
 
+export function isPageDuration(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value)
+    && value >= pageDurationLimits.min && value <= pageDurationLimits.max;
+}
+
+function isPageRotation(value: unknown): value is PageRotation {
+  return isObject(value) && typeof value.included === 'boolean' && isPageDuration(value.durationSeconds)
+    && Object.keys(value).length === 2;
+}
+
+function isDashboardRotation(value: unknown): value is DashboardRotation {
+  return isObject(value) && typeof value.enabled === 'boolean' && Object.keys(value).length === 1;
+}
+
 export function isLayout(value: unknown): value is Layout {
   if (!isObject(value) || !validLayoutSettings(value) || !isObject(value.dashboards)
     || 'cards' in value || 'landscape' in value || Object.keys(value.dashboards).length !== views.length) return false;
@@ -215,10 +234,13 @@ export function isLayout(value: unknown): value is Layout {
   return views.every(view => {
     const dashboard = (value.dashboards as Record<string, unknown>)[view];
     return isObject(dashboard) && Array.isArray(dashboard.pages)
+      && (dashboard.rotation === undefined || isDashboardRotation(dashboard.rotation))
       && dashboard.pages.length > 0 && dashboard.pages.length <= pageLimit
       && dashboard.pages.every(page => {
         if (!isObject(page) || !isId(page.id) || pageIds.has(page.id) || !isPageName(page.name)
-          || !isCardList(page.cards, cardIds) || (page.canvas !== undefined && !isPageCanvas(page.canvas))) return false;
+          || (page.rotation !== undefined && !isPageRotation(page.rotation))
+          || (page.canvas !== undefined && !isPageCanvas(page.canvas))
+          || !isCardList(page.cards, cardIds)) return false;
         pageIds.add(page.id);
         return true;
       });
@@ -470,6 +492,26 @@ export function editCards(draft: Draft, view: ViewOrientation, update: (cards: C
   const cards = update(page.cards);
   if (!cardsChanged(cards, page.cards)) return draft;
   return editDashboard(draft, view, draft.dashboards[view].pages.map(item => item === page ? { ...item, cards } : item));
+}
+
+export function editDashboardRotation(draft: Draft, view: ViewOrientation, rotation: DashboardRotation): Draft {
+  const { rotation: previous, ...settings } = draft.dashboards[view];
+  if (!isDashboardRotation(rotation) || (previous?.enabled ?? false) === rotation.enabled) return draft;
+  const dashboard = rotation.enabled ? { ...settings, rotation } : settings;
+  return { ...draft, dashboards: { ...draft.dashboards, [view]: dashboard } };
+}
+
+export function editPageRotation(draft: Draft, view: ViewOrientation, id: string, changes: Partial<PageRotation>): Draft {
+  const { pages } = draft.dashboards[view];
+  const page = pages.find(item => item.id === id);
+  if (!page) return draft;
+  const { rotation: previous = defaultPageRotation, ...settings } = page;
+  const rotation = { ...previous, ...changes };
+  if (!isPageRotation(rotation) || (rotation.included === previous.included
+    && rotation.durationSeconds === previous.durationSeconds)) return draft;
+  const edited = rotation.included === defaultPageRotation.included
+    && rotation.durationSeconds === defaultPageRotation.durationSeconds ? settings : { ...settings, rotation };
+  return editDashboard(draft, view, pages.map(item => item === page ? edited : item));
 }
 
 function monitoringChanged(current = defaultMonitoring, saved = defaultMonitoring): boolean {
