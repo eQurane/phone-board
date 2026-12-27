@@ -1,13 +1,12 @@
 import type { CSSProperties } from 'react';
-import { Icon } from './icons';
-import { metricOptions, type Card, type Metrics } from './model';
+import { Icon, metricIcon } from './icons';
+import { formatMetricNumber, legacyCatalog, metricKey, readingFor, type Card, type MetricDescriptor, type Metrics } from './model';
 import './dashboard.css';
 
-const numberFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
-
-export function Dashboard({ cards, metrics, selected, onSelect }: {
-  cards: Card[]; metrics: Metrics | null; selected?: string; onSelect?: (id: string) => void;
+export function Dashboard({ cards, metrics, selected, onSelect, catalog = legacyCatalog, published }: {
+  cards: Card[]; metrics: Metrics | null; selected?: string; onSelect?: (id: string) => void; catalog?: MetricDescriptor[]; published?: Card[];
 }) {
+  const publishedKeys = published && new Set(published.map(metricKey));
   return <section className="dashboard" aria-label="Панель мониторинга">
     <header className="dashboard-header">
       <div className="dashboard-title"><Icon name="logo" size={23} />Phone Box</div>
@@ -15,28 +14,46 @@ export function Dashboard({ cards, metrics, selected, onSelect }: {
         <span aria-hidden="true" />{metrics ? 'Данные с ПК' : 'Ожидание данных'}
       </span>
     </header>
-    <div className="dashboard-grid">
-      {cards.map(card => <MetricCard key={card.id} card={card} metrics={metrics}
-        selected={selected === card.id} onClick={onSelect ? () => onSelect(card.id) : undefined} />)}
+    <div className={cards.length >= 4 ? 'dashboard-grid dense' : 'dashboard-grid'} data-count={cards.length}>
+      {cards.map(card => {
+        const descriptor = catalog.find(item => item.id === card.metric);
+        const waiting = metrics && descriptor && publishedKeys && !publishedKeys.has(metricKey(card));
+        const reading = readingFor(card, metrics) ?? (waiting ? { value: null, unit: '', detail: 'Данные после применения' } : undefined);
+        return <MetricCard key={card.id} card={card} reading={reading} descriptor={descriptor}
+          selected={selected === card.id} onClick={onSelect ? () => onSelect(card.id) : undefined} />;
+      })}
     </div>
   </section>;
 }
 
-function MetricCard({ card, metrics, selected, onClick }: {
-  card: Card; metrics: Metrics | null; selected: boolean; onClick?: () => void;
+function MetricCard({ card, reading, descriptor, selected, onClick }: {
+  card: Card; reading: ReturnType<typeof readingFor>; descriptor?: MetricDescriptor; selected: boolean; onClick?: () => void;
 }) {
-  const value = metrics?.[card.metric];
-  const style = { '--accent': card.color, '--value': `${value ?? 0}%` } as CSSProperties;
+  const value = reading?.value;
+  const display = typeof value === 'number' ? formatMetricNumber(value) : value ?? '—';
+  const unit = value != null && reading?.unit;
+  const percent = reading?.percent;
+  const showBar = card.bar && percent !== undefined;
+  const perCore = card.metric === 'cpu.cores' || card.metric === 'cpu.logical';
+  const style = { '--accent': card.color, '--value': `${Math.min(100, Math.max(0, percent ?? 0))}%` } as CSSProperties;
   const contents = <>
-    <div className="metric-header">
-      <span className="metric-icon"><Icon name={card.metric} size={18} /></span>
-      <span className="metric-label">{card.label || metricOptions[card.metric].label}</span>
-    </div>
-    <div className="metric-value">{value === undefined ? '—' : Math.round(value)}<span>%</span></div>
-    {card.bar && <div className="metric-bar" aria-hidden="true"><span /></div>}
-    {card.metric === 'ram' && metrics && <div className="metric-detail">
-      {numberFormat.format(metrics.usedMiB / 1024)} из {numberFormat.format(metrics.totalMiB / 1024)} ГиБ
-    </div>}
+    <span className="metric-header">
+      <span className="metric-icon"><Icon name={metricIcon(card.metric, descriptor?.group)} size={18} /></span>
+      <span className="metric-label">{card.label || descriptor?.label || card.metric}
+        {card.process && <span className="metric-process">{card.process}</span>}
+      </span>
+    </span>
+    <span className={`metric-value${typeof value === 'string' || display.length > 6 ? ' is-compact' : ''}`}>
+      {display}{unit && <span className="metric-unit"> {unit}</span>}
+      {perCore && value != null && <span className="metric-unit"> макс.</span>}
+    </span>
+    {showBar && <span className="metric-bar" aria-hidden="true"><span /></span>}
+    {reading?.detail && <span className="metric-detail">{reading.detail}</span>}
+    {!!reading?.rows?.length && <span className={perCore ? 'metric-rows cores' : 'metric-rows'}>
+      {reading.rows.map((row, index) => <span className="metric-row" key={index}>
+        <span>{row.label}</span><span>{row.value}</span>
+      </span>)}
+    </span>}
   </>;
   if (onClick) return <button type="button" className={`metric-card${selected ? ' is-selected' : ''}`}
     aria-pressed={selected} style={style} onClick={onClick}>{contents}</button>;

@@ -13,7 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const dir = await mkdtemp(join(tmpdir(), 'phonebox-smoke-'));
 const executable = process.env.PHONEBOX_EXE || fileURLToPath(new URL('../target/x86_64-pc-windows-gnullvm/release/phonebox.exe', import.meta.url));
-const endpoint = 'https://127.0.0.1:43821';
+let endpoint;
 let child, editor, token, leaf, socket;
 const credential = randomBytes(32).toString('hex');
 const auth = secret => ({Authorization:'Bearer '+secret});
@@ -29,6 +29,7 @@ async function start(){
     delay(10000,null,{ref:false}).then(()=>{throw new Error('No editor address')}),
   ]);
   editor = url.origin;
+  endpoint = "https://127.0.0.1:" + Number(url.searchParams.get("testPort"));
   token = url.hash.slice(1);
   assert.equal(token.length,64);
   output.close();
@@ -55,7 +56,7 @@ async function mobile(path,body,expected=200){
     const req=request(endpoint+path,{
       agent:false, method:body?'POST':'GET',
       ...(leaf ? {ca:leaf.pem} : {rejectUnauthorized:false}),
-      headers:{...(leaf?auth(credential):{}),'Content-Type':'application/json'}
+      headers:{'X-PhoneBox-Protocol':'2',...(leaf?auth(credential):{}),'Content-Type':'application/json'}
     },res=>{
       const cert=res.socket.getPeerCertificate();
       if(!leaf){
@@ -85,6 +86,8 @@ try{
   assert.equal((await fetch(editor+'/api/state',{headers:{...auth(token),Origin:'https://example.org'}})).status,403);
   const initial=await admin('state');
   assert.equal(initial.paired,false);
+  assert.equal(initial.catalog.length,35);
+  assert.equal(new Set(initial.catalog.map(d=>d.id)).size,35);
   await mobile('/layout',null,403);
   await mobile('/pair',{name:'Test phone',token:credential},202);
   const expected=createHash('sha256').update(leaf.raw).update(credential).digest('hex').slice(0,8).toUpperCase();
@@ -94,7 +97,7 @@ try{
   const layout=await mobile('/layout');
   assert.equal(layout.version,1);
   const samples=[];
-  socket=new WebSocket('wss://127.0.0.1:43821/events',{headers:auth(credential),ca:leaf.pem});
+  socket=new WebSocket(endpoint.replace("https:", "wss:")+"/events",{headers:{...auth(credential),'X-PhoneBox-Protocol':'2'},ca:leaf.pem});
   socket.on('message',data=>samples.push(JSON.parse(data)));
   socket.on('error',e=>{throw e});
   await until(()=>samples.some(s=>s.type==='metrics'));
@@ -112,8 +115,46 @@ try{
   await stop();
   await start();
   assert.equal((await mobile('/layout')).version,2);
-  socket=new WebSocket('wss://127.0.0.1:43821/events',{headers:auth(credential),ca:leaf.pem});
+  // An active legacy client must not be sent a layout that it cannot render.
+  const legacy=new WebSocket(endpoint.replace('https:', 'wss:')+'/events',{headers:auth(credential),ca:leaf.pem});
+  await once(legacy,'open');
+  await until(async()=> (await admin('state')).panelProtocol===1);
+  const extended={version:2,cards:[{...layout.cards[0],metric:'gpu'}]};
+  await admin('publish',extended,426);
+  const legacyClosed=once(legacy,'close');
+  legacy.close();await legacyClosed;
+  socket=new WebSocket(endpoint.replace("https:", "wss:")+"/events",{headers:{...auth(credential),'X-PhoneBox-Protocol':'2'},ca:leaf.pem});
+  socket.on('message',data=>samples.push(JSON.parse(data)));
   await once(socket,'open');
+  await until(async()=> (await admin('state')).panelProtocol===2);
+  await admin('publish',{version:2,cards:[{...layout.cards[0],metric:'process.watch',process:'../file.exe'}]},400);
+  let version=2;
+  const unavailable=[];
+  // No process names or titles in logs. Feed the full catalog in 12-card pages.
+  for(let i=0;i<initial.catalog.length;i+=12){
+    const cards=initial.catalog.slice(i,i+12).map(({id:metric,label,color,bar},j)=>({
+      id:'c'+j,metric,label,color,bar,...(metric==='process.watch'?{process:'phonebox.exe'}:{})
+    }));
+    const ids=cards.map(c=>c.process ? c.metric+':'+c.process : c.metric);
+    await admin('publish',{version,cards});
+    version++;
+    await until(()=>samples.some(s=>s.type==='layout'&&s.version===version));
+    assert.deepEqual((await mobile('/layout')).cards,cards);
+    const findSamples=()=>samples.filter(s=>s.type==='metrics'&&ids.every(key=>key in s.metrics.values));
+    await until(()=>findSamples().length>=(i===24?5:3));
+    const values=findSamples().at(-1).metrics.values;
+    for (const id of ids){
+      const point=values[id];
+      assert.equal(typeof point.unit,'string',id);
+      assert.ok(point.value===null || typeof point.value==='string'||Number.isFinite(point.value),id);
+      if(point.percent!==undefined)assert.ok(point.percent>=0&&point.percent<=100,id);
+      if(point.value===null)unavailable.push(id);
+      if(point.rows)assert.ok(point.rows.every(r=>typeof r.label==='string'&&typeof r.value==='string'),id);
+    }
+    assert.ok(Object.keys(values).every(id=>ids.includes(id)||id==='cpu'||id==='ram'));
+    console.log('Sampled',ids.length,'metrics',ids.map(id=>id.startsWith('process')?id:(id+'='+values[id].value)).join(', '));
+  }
+  console.log('Unavailable on this machine:',unavailable.length?unavailable.join(', '):'none');
   await admin('revoke',{});
   await until(()=>socket.readyState===WebSocket.CLOSED);
   await mobile('/layout',null,403);

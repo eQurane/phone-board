@@ -18,7 +18,9 @@ pub struct Layout {
 pub struct Card {
     id: String,
     label: String,
-    metric: String,
+    pub metric: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<String>,
     color: String,
     bar: bool,
 }
@@ -34,6 +36,7 @@ impl Default for Layout {
             id: metric.into(),
             label: label.into(),
             metric: metric.into(),
+            process: None,
             color: color.into(),
             bar: true,
         })
@@ -42,6 +45,20 @@ impl Default for Layout {
     }
 }
 impl Layout {
+    pub fn needs_v2(&self) -> bool {
+        self.cards
+            .iter()
+            .any(|card| !matches!(card.metric.as_str(), "cpu" | "ram"))
+    }
+    pub fn selected(&self) -> std::collections::BTreeSet<String> {
+        self.cards
+            .iter()
+            .map(|c| match &c.process {
+                Some(name) => format!("process.watch:{name}"),
+                None => c.metric.clone(),
+            })
+            .collect()
+    }
     pub fn valid(&self) -> bool {
         let mut ids = std::collections::HashSet::new();
         (1..=12).contains(&self.cards.len())
@@ -52,7 +69,19 @@ impl Layout {
                     && !c.label.trim().is_empty()
                     && c.label.chars().count() <= 32
                     && !c.label.chars().any(char::is_control)
-                    && matches!(c.metric.as_str(), "cpu" | "ram")
+                    && crate::catalog::all().any(|item| item.id == c.metric)
+                    && match (&c.process, c.metric.as_str()) {
+                        (Some(name), "process.watch") => {
+                            !name.trim().is_empty()
+                                && name.trim() == name
+                                && name.chars().count() <= 80
+                                && !name
+                                    .chars()
+                                    .any(|ch| ch.is_control() || r#"<>:"/\|?*"#.contains(ch))
+                        }
+                        (None, "process.watch") | (Some(_), _) => false,
+                        _ => true,
+                    }
                     && c.color.len() == 7
                     && c.color.starts_with('#')
                     && c.color[1..].bytes().all(|v| v.is_ascii_hexdigit())

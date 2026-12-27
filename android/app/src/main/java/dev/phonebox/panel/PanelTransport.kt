@@ -43,7 +43,7 @@ internal class Pairing(val token: String, val leaf: ByteArray) {
 
 private fun ByteArray.hex(): String = joinToString("") { "%02x".format(it) }
 
-internal fun probeLeaf(): ByteArray {
+internal fun probeLeaf(port: Int = PORT): ByteArray {
     val trust = LeafTrust { certificate ->
         val hasLoopbackSan = certificate.subjectAlternativeNames.orEmpty().any { san ->
             san.getOrNull(0) == 7 && san.getOrNull(1) == HOST
@@ -53,16 +53,16 @@ internal fun probeLeaf(): ByteArray {
     val factory = sslContext(trust).socketFactory
 
     Socket(Proxy.NO_PROXY).use { socket ->
-        socket.connect(InetSocketAddress(HOST, PORT), 2_000)
+        socket.connect(InetSocketAddress(HOST, port), 2_000)
         socket.soTimeout = 3_000
-        (factory.createSocket(socket, HOST, PORT, true) as SSLSocket).use { tls ->
+        (factory.createSocket(socket, HOST, port, true) as SSLSocket).use { tls ->
             tls.startHandshake()
             return tls.session.peerCertificates.first().encoded
         }
     }
 }
 
-internal class PanelTransport(private val pairing: Pairing) {
+internal class PanelTransport(private val pairing: Pairing, private val port: Int = PORT) {
     private val trust = LeafTrust { certificate ->
         if (!MessageDigest.isEqual(certificate.encoded, pairing.leaf)) {
             throw ChangedCertificateException()
@@ -88,12 +88,12 @@ internal class PanelTransport(private val pairing: Pairing) {
             .toString()
             .toRequestBody("application/json".toMediaType())
 
-        val request = Request.Builder().url("https://$HOST:$PORT/pair").post(body).build()
+        val request = Request.Builder().url("https://$HOST:$port/pair").post(body).build()
         return client.newCall(request).execute().use { it.code }
     }
 
     fun fetchLayout(): LayoutResponse {
-        val request = authorized("https://$HOST:$PORT/layout").build()
+        val request = authorized("https://$HOST:$port/layout").build()
         return client.newCall(request).execute().use { response ->
             if (response.code != 200) return LayoutResponse(response.code)
 
@@ -106,7 +106,7 @@ internal class PanelTransport(private val pairing: Pairing) {
     }
 
     fun openEvents(listener: WebSocketListener): WebSocket {
-        return client.newWebSocket(authorized("wss://$HOST:$PORT/events").build(), listener)
+        return client.newWebSocket(authorized("wss://$HOST:$port/events").build(), listener)
     }
 
     fun close() {
@@ -115,7 +115,7 @@ internal class PanelTransport(private val pairing: Pairing) {
     }
 
     private fun authorized(url: String): Request.Builder {
-        return Request.Builder().url(url).header("Authorization", "Bearer ${pairing.token}")
+        return Request.Builder().url(url).header("X-PhoneBox-Protocol", "2").header("Authorization", "Bearer ${pairing.token}")
     }
 }
 

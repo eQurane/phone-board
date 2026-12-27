@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AgentError, agentClient, getEditorToken } from './agent';
 import { Dashboard } from './dashboard';
-import { Icon } from './icons';
+import { Icon, metricIcon } from './icons';
 import {
-  cardLimit, colors, confirmPublication, isDirty, isLayout, metricOptions, moveCard, receiveLayout,
-  type AgentState, type Card, type Draft, type Metric,
+  cardLimit, colors, confirmPublication, descriptorLabel, isDirty, isLayout, isProcessName, legacyCatalog,
+  moveCard, receiveLayout, watchedProcessMetric, type AgentState, type Card, type Draft, type MetricDescriptor,
 } from './model';
 import './editor.css';
 
@@ -21,6 +21,9 @@ function Editor() {
   const [showPairing, setShowPairing] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
+  const [picker, setPicker] = useState<{ mode: 'add' } | { mode: 'change'; cardId: string }>();
+  const processInput = useRef<HTMLInputElement>(null);
+  const focusProcess = useRef(false);
 
   useEffect(() => {
     if (!token) return;
@@ -52,22 +55,52 @@ function Editor() {
   }, [client]);
 
   const cards = draft?.cards ?? [];
+  const catalog = agent?.catalog ?? legacyCatalog;
   const active = cards.find(card => card.id === selectedId) ?? cards[0];
   const activeIndex = cards.indexOf(active);
+  const activeDescriptor = catalog.find(item => item.id === active?.metric);
+  const pickerCard = picker?.mode === 'change' ? cards.find(card => card.id === picker.cardId) : undefined;
   const connected = connection === 'ready';
+  const phoneOnline = connected && agent?.connected;
+  const upgradeRequired = phoneOnline && agent?.panelProtocol === 1
+    && cards.some(card => !legacyCatalog.some(item => item.id === card.metric));
   const dirty = !!draft && isDirty(draft);
-  const canPublish = !!draft && dirty && connected && !publishing && isLayout({ version: draft.saved.version, cards });
+  const canPublish = !!draft && dirty && connected && !publishing && !upgradeRequired
+    && isLayout({ version: draft.saved.version, cards });
+
+  useEffect(() => {
+    if (picker || !focusProcess.current) return;
+    focusProcess.current = false;
+    processInput.current?.focus();
+  }, [picker]);
 
   function changeCards(update: (cards: Card[]) => Card[]) {
     setDraft(current => current && { ...current, cards: update(current.cards) });
     setNotice(undefined);
   }
 
-  function addCard(metric: Metric) {
-    const option = metricOptions[metric];
-    const card = { id: crypto.randomUUID(), label: option.label, color: option.color, metric, bar: true };
-    changeCards(current => current.length < cardLimit ? [...current, card] : current);
-    setSelectedId(card.id);
+  function chooseMetric(option: MetricDescriptor) {
+    setPicker(undefined);
+    const defaults = { label: descriptorLabel(option), color: option.color, metric: option.id, bar: option.bar };
+    const nextProcess = option.id === watchedProcessMetric ? '' : undefined;
+    if (picker?.mode === 'add') {
+      if (cards.length >= cardLimit) return;
+      const card = { id: crypto.randomUUID(), ...defaults, process: nextProcess };
+      changeCards(current => current.length < cardLimit ? [...current, card] : current);
+      setSelectedId(card.id);
+    } else {
+      if (!pickerCard || pickerCard.metric === option.id) return;
+      const previous = catalog.find(item => item.id === pickerCard.metric);
+      const original = legacyCatalog.find(item => item.id === pickerCard.metric);
+      updateCard(pickerCard.id, {
+        metric: option.id, process: nextProcess,
+        label: !pickerCard.label.trim() || pickerCard.label === original?.label || (previous && pickerCard.label === descriptorLabel(previous))
+          ? defaults.label : pickerCard.label,
+        color: previous && pickerCard.color.toLowerCase() === previous.color.toLowerCase() ? defaults.color : pickerCard.color,
+        bar: previous && pickerCard.bar === previous.bar ? defaults.bar : pickerCard.bar,
+      });
+    }
+    focusProcess.current = option.id === watchedProcessMetric;
   }
 
   function updateCard(id: string, update: Partial<Omit<Card, 'id'>>) {
@@ -108,7 +141,6 @@ function Editor() {
   }
 
   const paired = connected && agent?.paired;
-  const phoneOnline = connected && agent?.connected;
   const pending = connected ? agent?.pending ?? null : null;
 
   return <div className="editor">
@@ -144,13 +176,17 @@ function Editor() {
       {connection === 'offline' && <div className="notice error-notice" role="alert">
         <Icon name="alert" size={17} />Связь с агентом потеряна. Повторяем подключение.
       </div>}
+      {upgradeRequired && <div className="notice pairing-notice" role="status">
+        <Icon name="phone" size={17} />Обновите Phone Box на телефоне, чтобы опубликовать макет с новыми показателями.
+      </div>}
       {notice && <div className={`notice${notice.error ? ' error-notice' : ' success-notice'}`} role={notice.error ? 'alert' : 'status'}>
         <Icon name={notice.error ? 'alert' : 'check'} size={17} /><span>{notice.text}</span>
         <button className="icon-button notice-close" type="button" title="Закрыть уведомление" aria-label="Закрыть уведомление" onClick={() => setNotice(undefined)}><Icon name="close" size={15} /></button>
       </div>}
 
       <div className="workspace">
-        <CardList cards={cards} selected={active?.id} onSelect={setSelectedId} onAdd={addCard} onReorder={reorderCard} />
+        <CardList cards={cards} catalog={catalog} selected={active?.id} onSelect={setSelectedId}
+          onAdd={() => setPicker({ mode: 'add' })} onReorder={reorderCard} />
         <section className="preview" aria-label="Предпросмотр">
           <div className="preview-toolbar">
             <span className="section-title"><Icon name="monitor" size={17} />Предпросмотр</span>
@@ -161,7 +197,8 @@ function Editor() {
           </div>
           <div className={`preview-stage ${view}`}>
             <div className="device-shell"><div className="device-screen">
-              {draft ? <Dashboard cards={cards} metrics={connected ? agent?.metrics ?? null : null} selected={active?.id} onSelect={setSelectedId} />
+              {draft ? <Dashboard cards={cards} catalog={catalog} published={draft.saved.cards}
+                metrics={connected ? agent?.metrics ?? null : null} selected={active?.id} onSelect={setSelectedId} />
                 : <span className="preview-empty">{connection === 'loading' ? 'Загрузка макета…' : 'Макет недоступен'}</span>}
             </div></div>
           </div>
@@ -169,10 +206,13 @@ function Editor() {
             {dirty ? 'Есть неопубликованные изменения' : draft ? 'Макет опубликован' : 'Ожидание макета'}
           </div>
         </section>
-        <Inspector card={active} canRemove={cards.length > 1} index={activeIndex} count={cards.length}
-          onChange={updateCard} onMove={reorderCard} onRemove={removeCard} />
+        <Inspector card={active} descriptor={activeDescriptor} processInput={processInput}
+          canRemove={cards.length > 1} index={activeIndex} count={cards.length}
+          onChooseMetric={cardId => setPicker({ mode: 'change', cardId })} onChange={updateCard} onMove={reorderCard} onRemove={removeCard} />
       </div>
     </main>
+    {picker && <MetricPicker catalog={catalog} selected={pickerCard?.metric} add={picker.mode === 'add'}
+      onChoose={chooseMetric} onClose={() => setPicker(undefined)} />}
     {showPairing && <PairingDialog agent={connected ? agent : null} pending={pending} paired={!!paired} online={!!phoneOnline}
       onClose={() => setShowPairing(false)} onApprove={client.approve} onRevoke={client.revoke} />}
   </div>;
@@ -182,11 +222,10 @@ function errorText(error: unknown, fallback: string) {
   return error instanceof AgentError && error.message ? error.message : fallback;
 }
 
-function CardList({ cards, selected, onSelect, onAdd, onReorder }: {
-  cards: Card[]; selected?: string; onSelect: (id: string) => void;
-  onAdd: (metric: Metric) => void; onReorder: (id: string, index: number) => void;
+function CardList({ cards, catalog, selected, onSelect, onAdd, onReorder }: {
+  cards: Card[]; catalog: MetricDescriptor[]; selected?: string; onSelect: (id: string) => void;
+  onAdd: () => void; onReorder: (id: string, index: number) => void;
 }) {
-  const [showAdd, setShowAdd] = useState(false);
   const [dragId, setDragId] = useState<string>();
   const [dragTarget, setDragTarget] = useState<string>();
   const closeDrag = () => { setDragId(undefined); setDragTarget(undefined); };
@@ -213,44 +252,50 @@ function CardList({ cards, selected, onSelect, onAdd, onReorder }: {
           closeDrag();
         }}>
         <button type="button" className="card-option" onClick={() => onSelect(card.id)} aria-pressed={selected === card.id}>
-          <Icon name={card.metric} size={17} className="list-metric" style={{ color: card.color }} />
-          <span>{card.label || metricOptions[card.metric].label}</span><Icon name="grip" size={15} className="grip" />
+          <Icon name={metricIcon(card.metric)} size={17} className="list-metric" style={{ color: card.color }} />
+          <span>{card.label || catalog.find(item => item.id === card.metric)?.label || card.metric}
+            {card.process && <span className="list-process">{card.process}</span>}
+          </span><Icon name="grip" size={15} className="grip" />
         </button>
       </li>)}
     </ul>
     <button type="button" className="button add-button" disabled={!cards.length || cards.length >= cardLimit}
-      aria-expanded={showAdd} onClick={() => setShowAdd(current => !current)}><Icon name="plus" size={17} />Добавить карточку</button>
-    {showAdd && <div className="add-options">
-      {(['cpu', 'ram'] as const).map(metric => <button type="button" key={metric} onClick={() => { onAdd(metric); setShowAdd(false); }}>
-        <Icon name={metric} size={17} style={{ color: metricOptions[metric].color }} />{metricOptions[metric].label}
-      </button>)}
-    </div>}
+      aria-haspopup="dialog" onClick={onAdd}><Icon name="plus" size={17} />Добавить карточку</button>
   </section>;
 }
 
-function Inspector({ card, canRemove, index, count, onChange, onMove, onRemove }: {
-  card?: Card; canRemove: boolean; index: number; count: number;
+function Inspector({ card, descriptor, processInput, canRemove, index, count, onChooseMetric, onChange, onMove, onRemove }: {
+  card?: Card; descriptor?: MetricDescriptor; processInput: Ref<HTMLInputElement>;
+  canRemove: boolean; index: number; count: number; onChooseMetric: (id: string) => void;
   onChange: (id: string, update: Partial<Omit<Card, 'id'>>) => void;
   onMove: (id: string, index: number) => void; onRemove: (id: string) => void;
 }) {
+  const name = card?.process ?? '';
+  const invalidName = !isProcessName(name);
   return <section className="workspace-side inspector" aria-labelledby="inspector-title">
     <div className="side-heading"><h2 className="section-title" id="inspector-title"><Icon name="tune" size={17} />Настройки</h2></div>
     {!card ? <p className="inspector-empty">Выберите карточку</p> : <>
       <label className="field">Название
         <input type="text" value={card.label} maxLength={32} onChange={event => onChange(card.id, { label: event.target.value })}
-          placeholder={metricOptions[card.metric].label} aria-invalid={!card.label.trim()}
+          placeholder={descriptor?.label ?? card.metric} aria-invalid={!card.label.trim()}
           aria-describedby={card.label.trim() ? undefined : 'label-error'} />
         {!card.label.trim() && <span id="label-error" className="field-error">Введите название карточки.</span>}
       </label>
-      <label className="field">Показатель
-        <span className="select-wrap">
-          <Icon name={card.metric} size={17} />
-          <select value={card.metric} onChange={event => onChange(card.id, { metric: event.target.value as Metric })}>
-            <option value="cpu">Процессор (CPU)</option><option value="ram">Оперативная память (RAM)</option>
-          </select>
+      <div className="field"><span id="metric-field-label">Показатель</span>
+        <button className="source-button" type="button" aria-haspopup="dialog" aria-labelledby="metric-field-label metric-field-value"
+          onClick={() => onChooseMetric(card.id)}>
+          <Icon name={metricIcon(card.metric, descriptor?.group)} size={17} style={{ color: descriptor?.color ?? card.color }} />
+          <span id="metric-field-value">{descriptor?.label ?? card.metric}</span>
           <Icon name="down" size={14} />
+        </button>
+      </div>
+      {card.metric === watchedProcessMetric && <label className="field">Имя процесса
+        <input type="text" ref={processInput} value={name} placeholder="chrome.exe" autoComplete="off" spellCheck={false}
+          aria-invalid={invalidName} aria-describedby="process-hint" onChange={event => onChange(card.id, { process: event.target.value })} />
+        <span id="process-hint" className={invalidName ? 'field-error' : 'field-hint'}>
+          {invalidName && name ? 'Введите имя файла без пути и пробелов по краям. До 80 символов.' : 'Укажите имя файла, например chrome.exe.'}
         </span>
-      </label>
+      </label>}
       <fieldset className="color-field">
         <legend>Цвет</legend>
         <div className="color-options">
@@ -265,8 +310,8 @@ function Inspector({ card, canRemove, index, count, onChange, onMove, onRemove }
           </label>
         </div>
       </fieldset>
-      <label className="toggle-row">Шкала загрузки<input type="checkbox" checked={card.bar}
-        onChange={event => onChange(card.id, { bar: event.target.checked })} /><span className="toggle" aria-hidden="true" /></label>
+      {descriptor?.bar && <label className="toggle-row">Шкала показателя<input type="checkbox" checked={card.bar}
+        onChange={event => onChange(card.id, { bar: event.target.checked })} /><span className="toggle" aria-hidden="true" /></label>}
       <div className="reorder-row"><span>Порядок</span><div>
         <button type="button" className="icon-button" title="Переместить выше" aria-label="Переместить выше" disabled={index <= 0}
           onClick={() => onMove(card.id, index - 1)}><Icon name="arrowUp" size={16} /></button>
@@ -277,6 +322,67 @@ function Inspector({ card, canRemove, index, count, onChange, onMove, onRemove }
         onClick={() => onRemove(card.id)}><Icon name="trash" size={17} />Удалить карточку</button>
     </>}
   </section>;
+}
+
+const groupLabels: Record<string, string> = {
+  CPU: 'Процессор', GPU: 'Видеокарта', RAM: 'Оперативная память',
+  Storage: 'Накопители', Network: 'Сеть', Processes: 'Процессы',
+};
+
+function MetricPicker({ catalog, selected, add, onChoose, onClose }: {
+  catalog: MetricDescriptor[]; selected?: string; add: boolean;
+  onChoose: (metric: MetricDescriptor) => void; onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    dialog.current?.showModal();
+    search.current?.focus();
+  }, []);
+
+  const terms = query.trim().toLocaleLowerCase('ru-RU').split(/\s+/);
+  const groups = new Map<string, MetricDescriptor[]>();
+  for (const option of catalog) {
+    const group = Object.hasOwn(groupLabels, option.group) ? groupLabels[option.group] : option.group;
+    const haystack = `${option.label} ${option.id} ${option.group} ${group}`.toLocaleLowerCase('ru-RU');
+    if (!terms.every(term => haystack.includes(term))) continue;
+    const options = groups.get(group);
+    if (options) options.push(option);
+    else groups.set(group, [option]);
+  }
+
+  return <dialog className="catalog-dialog" ref={dialog} onClose={onClose} aria-labelledby="catalog-title">
+    <div className="catalog-header">
+      <h2 id="catalog-title">{add ? 'Добавить карточку' : 'Выбрать показатель'}</h2>
+      <button type="button" className="icon-button" aria-label="Закрыть" onClick={() => dialog.current?.close()}><Icon name="close" /></button>
+    </div>
+    <label className="catalog-search">
+      <Icon name="search" size={18} />
+      <input ref={search} type="search" value={query} placeholder="Поиск показателей" aria-label="Поиск показателей"
+        onChange={event => setQuery(event.target.value)} />
+    </label>
+    <div className="catalog-groups">
+      {Array.from(groups, ([group, options]) => <section className="catalog-group" aria-label={group} key={group}>
+        <h3>{group}</h3>
+        <div className="catalog-options">
+          {options.map(option => <button type="button" className="catalog-option" key={option.id}
+            aria-pressed={add ? undefined : option.id === selected} onClick={() => {
+              dialog.current?.close();
+              onChoose(option);
+            }}>
+            <span className="catalog-icon" style={{ '--swatch': option.color } as CSSProperties}>
+              <Icon name={metricIcon(option.id, option.group)} size={18} />
+            </span>
+            <span>{option.label}</span>
+            {option.id === selected && <Icon name="check" size={16} className="catalog-check" />}
+          </button>)}
+        </div>
+      </section>)}
+      {!groups.size && <p className="catalog-empty" role="status">Показатели не найдены.</p>}
+    </div>
+  </dialog>;
 }
 
 function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onRevoke }: {

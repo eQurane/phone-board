@@ -1,13 +1,17 @@
 #![cfg_attr(all(not(test), not(debug_assertions)), windows_subsystem = "windows")]
 
 mod api;
+mod catalog;
 mod desktop;
+mod gpu;
+mod io_metrics;
 mod monitor;
 mod profile;
+mod sensors;
 mod usb;
 
 use anyhow::{Context, Result};
-use monitor::{Metrics, Sample};
+use monitor::{Metrics, Sampler};
 use profile::{Layout, Profile};
 use std::{
     net::{Ipv4Addr, TcpListener},
@@ -34,6 +38,7 @@ struct Data {
     pending: Option<api::Pending>,
     adb: String,
     connected: bool,
+    panel_protocol: Option<u8>,
     last_editor: Option<Instant>,
 }
 fn random() -> Result<String> {
@@ -41,28 +46,37 @@ fn random() -> Result<String> {
     getrandom::fill(&mut buf).map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(hex::encode(buf))
 }
-async fn monitor(app: App) {
-    let mut previous = None;
-    let mut tick = tokio::time::interval(Duration::from_secs(1));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        tick.tick().await;
-        let needed = {
-            let data = app.data.lock().await;
-            data.connected
+fn monitor(app: App, quit: watch::Receiver<bool>) {
+    // Windows provider handles stay on this one thread. Do not hold the
+    // application mutex while calling the driver or enumerating processes.
+    let mut sampler = Sampler::default();
+    let mut active = false;
+    while !*quit.borrow() {
+        let start = Instant::now();
+        let selection = {
+            let data = app.data.blocking_lock();
+            (data.connected
                 || data
                     .last_editor
-                    .is_some_and(|t| t.elapsed() < Duration::from_secs(4))
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(4)))
+            .then(|| (data.layout.version, data.layout.selected()))
         };
-        if !needed {
-            previous = None;
+        if let Some((version, wanted)) = selection {
+            active = true;
+            let result = sampler.measure(&wanted);
+            if app.data.blocking_lock().layout.version == version {
+                app.metrics.send_replace(result);
+            }
+        } else if active {
+            sampler = Sampler::default();
             app.metrics.send_replace(None);
-            continue;
+            active = false;
         }
-        let now = Sample::read();
-        let metrics = now.zip(previous).and_then(|(n, p)| n.metrics(p));
-        app.metrics.send_replace(metrics);
-        previous = now;
+        std::thread::sleep(
+            Duration::from_secs(1)
+                .saturating_sub(start.elapsed())
+                .max(Duration::from_millis(50)),
+        );
     }
 }
 async fn run(headless: bool) -> Result<()> {
@@ -76,8 +90,10 @@ async fn run(headless: bool) -> Result<()> {
         PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA не задан")?)
             .join("PhoneBox"),
     );
-    let phone = TcpListener::bind((Ipv4Addr::LOCALHOST, 43821))
+    let testing = headless && manual && std::env::var_os("PHONEBOX_TEST_PROFILE").is_some();
+    let phone = TcpListener::bind((Ipv4Addr::LOCALHOST, if testing { 0 } else { 43821 }))
         .context("Порт 43821 занят. Если Phone Box запущен, откройте редактор из трея.")?;
+    let port = phone.local_addr()?.port();
     phone.set_nonblocking(true)?;
     let editor = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let host = editor.local_addr()?.to_string();
@@ -96,6 +112,7 @@ async fn run(headless: bool) -> Result<()> {
             paired: p.paired,
             pending: None,
             connected: false,
+            panel_protocol: None,
             last_editor: None,
             adb: if manual {
                 "ADB отключён"
@@ -110,14 +127,24 @@ async fn run(headless: bool) -> Result<()> {
     let mobile = axum_server::from_tcp_rustls(phone, tls)?
         .serve(api::phone(app.clone()).into_make_service());
     let local = axum::serve(editor, api::editor(app.clone()));
-    tokio::spawn(monitor(app.clone()));
+    let monitoring = {
+        let app = app.clone();
+        let stop = quit.clone();
+        std::thread::Builder::new()
+            .name("telemetry".into())
+            .spawn(move || monitor(app, stop))?
+    };
     let usb = if !manual {
-        Some(tokio::spawn(usb::run(app, quit.clone())))
+        Some(tokio::spawn(usb::run(app.clone(), quit.clone())))
     } else {
         None
     };
     if headless {
-        println!("{url}")
+        if testing {
+            println!("http://{}/?testPort={port}#{}", app.host, app.admin)
+        } else {
+            println!("{url}")
+        }
     } else {
         let stop = stop.clone();
         let runtime = (!manual).then(tokio::runtime::Handle::current);
@@ -130,6 +157,7 @@ async fn run(headless: bool) -> Result<()> {
         _=tokio::signal::ctrl_c()=>{}
     }
     stop.send_replace(true);
+    let _ = monitoring.join();
     if let Some(job) = usb {
         let _ = tokio::time::timeout(Duration::from_secs(6), job).await;
     }

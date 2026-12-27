@@ -3,7 +3,13 @@ import type { CSSProperties } from 'react';
 const paths = {
   logo: <><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M7 13h2l2-4 2 6 2-4h2"/></>,
   cpu: <><rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 3v2m6-2v2M9 19v2m6-2v2M3 9h2m-2 6h2m14-6h2m-2 6h2"/></>,
+  gpu: <><rect x="3" y="5" width="16" height="13" rx="2"/><circle cx="10" cy="11.5" r="3"/><path d="M19 8h2m-2 7h2M6 18v3m4-3v3"/></>,
   ram: <><rect x="3" y="6" width="18" height="11" rx="2"/><path d="M7 10h2m2 0h2m2 0h2M6 17v3m4-3v3m4-3v3m4-3v3"/></>,
+  storage: <><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 13h18m-14 3h.01m4 0h.01"/></>,
+  network: <><path d="M5 20v-4m5 4v-8m5 8V8m5 12V4"/></>,
+  processes: <><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></>,
+  activity: <path d="M3 12h4l3-6 4 12 3-6h4"/>,
+  search: <><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4.5 4.5"/></>,
   plus: <path d="M12 5v14M5 12h14"/>,
   close: <path d="m6 6 12 12m0-12L6 18"/>,
   chevron: <path d="m9 18 6-6-6-6"/>,
@@ -25,6 +31,21 @@ const paths = {
 } as const;
 
 export type IconName = keyof typeof paths;
+
+export function metricIcon(metric: string, group?: string): IconName {
+  switch (group?.toLowerCase() ?? metric.split('.')[0]) {
+    case 'cpu': return 'cpu';
+    case 'gpu': return 'gpu';
+    case 'ram': return 'ram';
+    case 'disk':
+    case 'storage': return 'storage';
+    case 'net':
+    case 'network': return 'network';
+    case 'process':
+    case 'processes': return 'processes';
+    default: return 'activity';
+  }
+}
 
 export function Icon({ name, size = 18, className, style }: {
   name: IconName; size?: number; className?: string; style?: CSSProperties;

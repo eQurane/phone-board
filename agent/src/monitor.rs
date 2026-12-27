@@ -1,4 +1,8 @@
 use serde::Serialize;
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+use windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory;
+pub type Values = BTreeMap<String, serde_json::Value>;
 use windows_sys::Win32::{
     Foundation::FILETIME,
     System::{
@@ -7,7 +11,7 @@ use windows_sys::Win32::{
     },
 };
 
-#[derive(Clone, Copy, Serialize, Debug)]
+#[derive(Clone, Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Metrics {
     cpu: f64,
@@ -16,6 +20,7 @@ pub struct Metrics {
     used: u64,
     #[serde(rename = "totalMiB")]
     total: u64,
+    pub values: Values,
 }
 
 #[derive(Clone, Copy)]
@@ -60,7 +65,66 @@ impl Sample {
             ram: percent(used, mem.ullTotalPhys),
             used: used >> 20,
             total: mem.ullTotalPhys >> 20,
+            values: Values::new(),
         })
+    }
+}
+#[derive(Default)]
+pub struct Sampler {
+    previous: Option<Sample>,
+    installed: Option<u64>,
+    gpu: crate::gpu::Gpu,
+    sensors: crate::sensors::Sensors,
+    io: crate::io_metrics::IoMetrics,
+}
+impl Sampler {
+    pub fn measure(&mut self, wanted: &BTreeSet<String>) -> Option<Metrics> {
+        let now = Sample::read();
+        let prev = std::mem::replace(&mut self.previous, now);
+        let mut m = now?.metrics(prev?)?;
+        let v = &mut m.values;
+        v.insert(
+            "cpu".into(),
+            json!({"value":m.cpu,"unit":"%","percent":m.cpu}),
+        );
+        v.insert("ram".into(),json!({"value":m.ram,"unit":"%","percent":m.ram,
+            "detail":format!("{:.1} из {:.1} ГиБ",m.used as f64/1024.,m.total as f64/1024.).replace('.',",")}));
+        for (id, mb, percent) in [
+            ("ram.used", m.used, m.ram),
+            ("ram.free", m.total - m.used, 100. - m.ram),
+            ("ram.total", m.total, 100.),
+        ] {
+            if wanted.contains(id) {
+                v.insert(
+                    id.into(),
+                    json!({"value":mb as f64/1024.,"unit":"ГиБ","percent":percent}),
+                );
+            }
+        }
+        if wanted.contains("ram.installed") {
+            let kb = *self.installed.get_or_insert_with(|| {
+                let mut size = 0;
+                if unsafe { GetPhysicallyInstalledSystemMemory(&mut size) } != 0 {
+                    size
+                } else {
+                    0
+                }
+            });
+            if kb > 0 {
+                v.insert(
+                    "ram.installed".into(),
+                    json!({"value":kb as f64/1048576.,"unit":"ГиБ"}),
+                );
+            }
+        }
+        self.gpu.collect(wanted, v);
+        self.io.collect(wanted, v);
+        self.sensors.collect(wanted, v);
+        for key in wanted {
+            v.entry(key.clone())
+                .or_insert_with(|| json!({"value":null,"unit":"","detail":"Нет данных"}));
+        }
+        Some(m)
     }
 }
 fn percent(n: u64, d: u64) -> f64 {

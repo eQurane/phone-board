@@ -117,7 +117,8 @@ async fn state(State(app): State<App>) -> Json<Value> {
         .filter(|p| p.expires > Instant::now())
         .map(|p| json!({"code":p.code,"name":p.name}));
     Json(
-        json!({"layout":s.layout,"metrics":*app.metrics.borrow(),"adb":s.adb,"paired":s.paired.is_some(),"connected":s.connected,"pending":pending}),
+        json!({"layout":s.layout,"metrics":*app.metrics.borrow(),"adb":s.adb,"paired":s.paired.is_some(),"connected":s.connected,"pending":pending,
+            "panelProtocol":s.panel_protocol,"catalog":crate::catalog::all().collect::<Vec<_>>()}),
     )
 }
 async fn publish(State(app): State<App>, Json(mut layout): Json<Layout>) -> Reply {
@@ -128,8 +129,12 @@ async fn publish(State(app): State<App>, Json(mut layout): Json<Layout>) -> Repl
     if s.layout.version != layout.version {
         return Err((StatusCode::CONFLICT, "Обновите страницу. Макет уже изменён"));
     }
+    if s.panel_protocol == Some(1) && layout.needs_v2() {
+        return Err(UPGRADE);
+    }
     layout.version += 1;
     profile::publish(&mut s.db, &layout).map_err(|_| STORAGE)?;
+    app.metrics.send_replace(None);
     app.version.send_replace(layout.version);
     s.layout = layout;
     Ok(Json(json!({"version":s.layout.version})))
@@ -208,14 +213,29 @@ async fn revoke(State(app): State<App>) -> Reply {
     s.paired = None;
     s.pending = None;
     s.connected = false;
+    s.panel_protocol = None;
     app.session.send_modify(|n| *n += 1);
     Ok(Json(json!({})))
+}
+const UPGRADE: Error = (
+    StatusCode::UPGRADE_REQUIRED,
+    "Для новых метрик обновите APK до 0.2",
+);
+fn protocol(headers: &HeaderMap) -> u8 {
+    if headers.get("x-phonebox-protocol").is_some_and(|h| h == "2") {
+        2
+    } else {
+        1
+    }
 }
 async fn layout(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoResponse, Error> {
     let hash = phone_hash(&headers)?;
     let s = app.data.lock().await;
     if s.paired.as_ref() != Some(&hash) {
         return Err(FORBIDDEN);
+    }
+    if protocol(&headers) == 1 && s.layout.needs_v2() {
+        return Err(UPGRADE);
     }
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
@@ -232,13 +252,19 @@ async fn events(
         return Err(FORBIDDEN);
     }
     let hash = phone_hash(&headers)?;
-    if app.data.lock().await.paired.as_ref() != Some(&hash) {
+    let panel_protocol = protocol(&headers);
+    let s = app.data.lock().await;
+    if s.paired.as_ref() != Some(&hash) {
         return Err(FORBIDDEN);
     }
+    if panel_protocol == 1 && s.layout.needs_v2() {
+        return Err(UPGRADE);
+    }
+    drop(s);
     Ok(ws
         .max_message_size(4096)
         .max_frame_size(4096)
-        .on_upgrade(move |socket| stream(app, hash, socket)))
+        .on_upgrade(move |socket| stream(app.clone(), hash, socket, panel_protocol)))
 }
 fn reading(m: Option<Metrics>) -> Option<Message> {
     m.map(|metrics| {
@@ -252,14 +278,15 @@ fn reading(m: Option<Metrics>) -> Option<Message> {
 fn revision(v: u64) -> Message {
     Message::Text(json!({"type":"layout","version":v}).to_string().into())
 }
-async fn stream(app: App, hash: String, mut socket: WebSocket) {
+async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u8) {
     let (mut generation, id) = {
         let mut s = app.data.lock().await;
-        if s.paired.as_ref() != Some(&hash) {
+        if s.paired.as_ref() != Some(&hash) || (panel_protocol == 1 && s.layout.needs_v2()) {
             return;
         }
         app.session.send_modify(|n| *n += 1);
         s.connected = true;
+        s.panel_protocol = Some(panel_protocol);
         (app.session.subscribe(), *app.session.borrow())
     };
     let mut version = app.version.subscribe();
@@ -281,7 +308,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket) {
         msg = tokio::select! {
             _=generation.changed()=>break,
             _=version.changed()=>Some(revision(*version.borrow_and_update())),
-            _=metrics.changed()=>reading(*metrics.borrow_and_update()),
+            _=metrics.changed()=>reading(metrics.borrow_and_update().clone()),
             _=ping.tick()=>{
                 if pong.elapsed()>Duration::from_secs(25){break}
                 Some(Message::Ping(Default::default()))
@@ -296,5 +323,6 @@ async fn stream(app: App, hash: String, mut socket: WebSocket) {
     let mut s = app.data.lock().await;
     if *app.session.borrow() == id {
         s.connected = false;
+        s.panel_protocol = None;
     }
 }

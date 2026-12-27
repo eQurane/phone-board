@@ -40,11 +40,12 @@ if (!$SkipTests) {
     cargo test --locked --release --target $target @options
     node tests/smoke.mjs
 }
-New-Item -ItemType Directory -Path out -Force | Out-Null
-Copy-Item -LiteralPath $env:PHONEBOX_EXE -Destination out\PhoneBox.exe
-Copy-Item -LiteralPath android\app\build\outputs\apk\debug\app-debug.apk -Destination out\PhoneBox-debug.apk
-Copy-Item -LiteralPath README.md -Destination out\README.md
-$checksums = Get-FileHash out\PhoneBox.exe,out\PhoneBox-debug.apk
+$out = 'out\0.2'
+New-Item -ItemType Directory -Path $out -Force | Out-Null
+Copy-Item -LiteralPath $env:PHONEBOX_EXE -Destination "$out\PhoneBox.exe"
+Copy-Item -LiteralPath android\app\build\outputs\apk\debug\app-debug.apk -Destination "$out\PhoneBox-debug.apk"
+Copy-Item -LiteralPath README.md -Destination "$out\README.md"
+$checksums = Get-FileHash "$out\PhoneBox.exe","$out\PhoneBox-debug.apk"
 $checksums | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($_.Path))" } |
-    Set-Content -Encoding ascii out\SHA256SUMS.txt
+    Set-Content -Encoding ascii "$out\SHA256SUMS.txt"
 $checksums

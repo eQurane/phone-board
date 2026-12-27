@@ -42,8 +42,9 @@ class PanelTransportTest {
                     JSONObject(requireNotNull(it.body).string())
                 }
             }
-            val pair = Pairing.create(probeLeaf())
-            val transport = PanelTransport(pair)
+            val port = editor.query.substringAfter("testPort=").toInt()
+            val pair = Pairing.create(probeLeaf(port))
+            val transport = PanelTransport(pair, port)
             client = transport
             assertEquals(403, transport.fetchLayout().code)
             assertEquals(202, transport.requestPairing("Kotlin integration"))
@@ -69,13 +70,18 @@ class PanelTransportTest {
             val metrics = next("metrics").getJSONObject("metrics")
             assertTrue(metrics.getDouble("cpu") in 0.0..100.0)
             assertTrue(metrics.getLong("totalMiB") > 0)
-            layout.json.getJSONArray("cards").getJSONObject(0).put("label", "Проверка")
+            layout.json.getJSONArray("cards").getJSONObject(0)
+                .put("metric", "ram.used").put("label", "Проверка")
             admin("publish", layout.json)
             assertEquals(2L, next("layout").getLong("version"))
+            val values = generateSequence { next("metrics").getJSONObject("metrics").getJSONObject("values") }
+                .take(5).first { it.has("ram.used") }
+            assertTrue(values.getJSONObject("ram.used").getDouble("value") > 0)
+            assertEquals("ГиБ", values.getJSONObject("ram.used").getString("unit"))
             assertEquals("Проверка", transport.fetchLayout().layout!!.json
                 .getJSONArray("cards").getJSONObject(0).getString("label"))
             ws.cancel()
-            val wrong = PanelTransport(Pairing(pair.token, byteArrayOf(0)))
+            val wrong = PanelTransport(Pairing(pair.token, byteArrayOf(0)), port)
             try {
                 assertThrows(IOException::class.java) { wrong.fetchLayout() }
             } finally { wrong.close() }
