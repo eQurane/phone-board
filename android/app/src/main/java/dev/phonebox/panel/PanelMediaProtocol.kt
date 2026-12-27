@@ -43,8 +43,7 @@ internal object PanelMediaProtocol {
 
     fun wholePage(layout: PanelLayout, landscape: Boolean = false): String {
         val ids = JSONArray()
-        val cards = (if (landscape) layout.json.optJSONArray("landscape") else null)
-            ?: layout.json.getJSONArray("cards")
+        val cards = layout.firstPageCards(landscape)
         for (index in 0 until cards.length()) {
             val card = cards.getJSONObject(index)
             if (!card.getString("metric").startsWith("media.")) ids.put(card.getString("id"))

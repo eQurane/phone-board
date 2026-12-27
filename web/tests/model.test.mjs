@@ -4,12 +4,21 @@ import {
   cardsForView, confirmPublication, defaultMonitoring, editCards, formatMediaTime, formatMetricNumber, initialView,
   isAgentState, isDirty, isLayout,
   isMetrics, layoutForPublication, mergeMonitoring, monitoringInterval, monitoringRule, moveCard, panelVisibility,
-  parsePanelUpdate, readingFor, receiveLayout, recordEdit, requiredPanelProtocol, travelHistory,
+  parsePanelUpdate, readingFor, receiveLayout, recordEdit, travelHistory,
 } from '../src/model.ts';
 
 const cpu = { id: 'cpu', label: 'Процессор', metric: 'cpu', color: '#70e3ba', bar: true };
 const ram = { id: 'ram', label: 'Оперативная память', metric: 'ram', color: '#a9a3fa', bar: true };
-const saved = { version: 4, cards: [cpu, ram] };
+function layoutWithCards(cards, layout = { version: 4 }, landscape = []) {
+  const page = (id, cards) => ({ id, name: 'Обзор', cards });
+  return { ...layout, dashboards: {
+    portrait: { pages: [page('portrait', cards)] },
+    landscape: { pages: [page('landscape', landscape)] },
+  } };
+}
+const saved = layoutWithCards([cpu, ram]);
+const portrait = layout => cardsForView(layout, 'portrait');
+const landscape = layout => cardsForView(layout, 'landscape');
 const metrics = { cpu: 28.5, ram: 50, usedMiB: 1024, totalMiB: 2048 };
 const gpu = { id: 'gpu', label: 'Загрузка GPU', metric: 'gpu', color: '#78cffe', bar: true };
 const watched = { id: 'watch', label: 'Процесс', metric: 'process.watch', process: 'Chrome.exe', color: '#f0a4cd', bar: false };
@@ -24,13 +33,14 @@ const media = {
 test('accepts the initial agent state and rejects invalid layouts', () => {
   assert.ok(isAgentState({ layout: saved, metrics: null, adb: 'ADB не найден', paired: false, connected: false, pending: null }));
   assert.ok(isLayout(saved));
-  assert.ok(!isLayout({ ...saved, cards: [] }));
-  assert.ok(!isLayout({ ...saved, cards: [cpu, cpu] }));
-  assert.ok(!isLayout({ ...saved, cards: [{ ...cpu, label: '  ' }] }));
-  assert.ok(!isLayout({ ...saved, cards: [{ ...cpu, label: 'a'.repeat(33) }] }));
-  assert.ok(!isLayout({ ...saved, cards: [{ ...cpu, id: 'x'.repeat(48) }] }));
-  assert.ok(!isLayout({ ...saved, cards: [{ ...cpu, color: '#aba' }] }));
-  assert.ok(!isLayout({ ...saved, cards: Array.from({ length: 13 }, (_, i) => ({ ...cpu, id: `cpu-${i}` })) }));
+  assert.ok(isLayout(layoutWithCards([])));
+  assert.ok(!isLayout({ ...saved, dashboards: { ...saved.dashboards, portrait: { pages: [] } } }));
+  assert.ok(!isLayout(layoutWithCards([cpu, cpu])));
+  assert.ok(!isLayout(layoutWithCards([{ ...cpu, label: '  ' }])));
+  assert.ok(!isLayout(layoutWithCards([{ ...cpu, label: 'a'.repeat(33) }])));
+  assert.ok(!isLayout(layoutWithCards([{ ...cpu, id: 'x'.repeat(48) }])));
+  assert.ok(!isLayout(layoutWithCards([{ ...cpu, color: '#aba' }])));
+  assert.ok(!isLayout(layoutWithCards(Array.from({ length: 13 }, (_, i) => ({ ...cpu, id: `cpu-${i}` })))));
 });
 
 test('parses Android message strings and ignores malformed input', () => {
@@ -73,14 +83,9 @@ test('accepts live media, unavailable sources, spectrum frames and acknowledgeme
   ]) assert.equal(parsePanelUpdate(JSON.stringify(invalid)), null);
 });
 
-test('requires protocol 3 for media cards and fixed rotation while keeping older layouts compatible', () => {
-  assert.equal(requiredPanelProtocol([cpu, ram], 'auto'), 1);
-  assert.equal(requiredPanelProtocol([cpu, gpu], 'auto'), 2);
-  assert.equal(requiredPanelProtocol([cpu], 'portrait'), 3);
+test('accepts all media cards inside a page', () => {
   for (const metric of ['media.player', 'media.mixer', 'media.spectrum']) {
-    const card = { ...cpu, metric, bar: false };
-    assert.ok(isLayout({ ...saved, cards: [card] }));
-    assert.equal(requiredPanelProtocol([card], 'auto'), 3);
+    assert.ok(isLayout(layoutWithCards([{ ...cpu, metric, bar: false }])));
   }
 });
 
@@ -91,7 +96,7 @@ test('formats media time with optional hours and ignores partial seconds', () =>
 });
 
 test('accepts catalog metrics and preserves exact watched process names', () => {
-  const layout = { version: 5, cards: [gpu, watched, { ...watched, id: 'watch2', process: 'notepad.exe' }] };
+  const layout = layoutWithCards([gpu, watched, { ...watched, id: 'watch2', process: 'notepad.exe' }], { version: 5 });
   const catalog = [{ id: gpu.metric, label: gpu.label, group: 'GPU', color: gpu.color, bar: gpu.bar }];
   const state = { layout, catalog, metrics, adb: '', paired: true, connected: true, panelProtocol: 1, pending: null };
   assert.ok(isAgentState(state));
@@ -100,14 +105,14 @@ test('accepts catalog metrics and preserves exact watched process names', () => 
   assert.deepEqual(parsePanelUpdate(JSON.stringify({ type: 'layout', layout })), { type: 'layout', layout });
 
   for (const process of [undefined, '', ' Chrome.exe', 'Chrome.exe ', 'c:\\Chrome.exe', 'a\nb', '?.exe', '😀'.repeat(81)]) {
-    assert.ok(!isLayout({ ...layout, cards: [{ ...watched, process }] }));
+    assert.ok(!isLayout(layoutWithCards([{ ...watched, process }])));
   }
-  assert.ok(isLayout({ ...layout, cards: [{ ...watched, process: '😀'.repeat(80) }] }));
-  assert.ok(!isLayout({ ...layout, cards: [{ ...gpu, process: watched.process }] }));
-  assert.ok(!isLayout({ ...layout, cards: [{ ...gpu, metric: 'GPU' }] }));
-  assert.ok(isLayout({ ...layout, cards: [{ ...gpu, metric: 'custom.metric_1' }] }));
-  assert.ok(!isDirty({ saved: layout, orientation: 'auto', cards: layout.cards }));
-  assert.ok(isDirty({ saved: layout, orientation: 'auto', cards: [gpu, { ...watched, process: 'chrome.exe' }, layout.cards[2]] }));
+  assert.ok(isLayout(layoutWithCards([{ ...watched, process: '😀'.repeat(80) }])));
+  assert.ok(!isLayout(layoutWithCards([{ ...gpu, process: watched.process }])));
+  assert.ok(!isLayout(layoutWithCards([{ ...gpu, metric: 'GPU' }])));
+  assert.ok(isLayout(layoutWithCards([{ ...gpu, metric: 'custom.metric_1' }])));
+  assert.ok(!isDirty(receiveLayout(null, layout)));
+  assert.ok(isDirty(editCards(receiveLayout(null, layout), 'portrait', cards => [gpu, { ...watched, process: 'chrome.exe' }, cards[2]])));
 });
 
 test('parses extended readings and resolves both metrics formats', () => {
@@ -138,9 +143,9 @@ test('orientation can be published independently of cards and reset to auto', ()
     assert.ok(isLayout(sent));
     const draft = { ...initial, orientation };
     assert.ok(isDirty(draft));
-    const latest = receiveLayout(draft, { version: 5, cards: [ram] });
+    const latest = receiveLayout(draft, layoutWithCards([ram], { version: 5 }));
     assert.equal(latest.orientation, orientation);
-    assert.deepEqual(latest.cards, [ram]);
+    assert.deepEqual(portrait(latest), [ram]);
     const published = confirmPublication(draft, sent);
     assert.ok(!isDirty(published));
     const reset = { ...published, orientation: 'auto' };
@@ -150,30 +155,33 @@ test('orientation can be published independently of cards and reset to auto', ()
 });
 
 test('keeps edits when polling observes an updated version', () => {
-  const draft = { saved, orientation: 'auto', cards: [{ ...cpu, label: 'Загрузка CPU' }, ram] };
-  const latest = { version: 5, cards: [ram] };
-  assert.deepEqual(receiveLayout(null, saved), { saved, orientation: 'auto', cards: saved.cards });
-  assert.deepEqual(receiveLayout({ saved, orientation: 'auto', cards: saved.cards }, latest), { saved: latest, orientation: 'auto', cards: latest.cards });
-  assert.deepEqual(receiveLayout(draft, latest), { saved: latest, orientation: 'auto', cards: draft.cards });
+  const initial = receiveLayout(null, saved);
+  const draft = editCards(initial, 'portrait', () => [{ ...cpu, label: 'Загрузка CPU' }, ram]);
+  const latest = layoutWithCards([ram], { version: 5 });
+  assert.deepEqual(receiveLayout(initial, latest), { saved: latest, orientation: 'auto', dashboards: latest.dashboards });
+  const edited = receiveLayout(draft, latest);
+  assert.deepEqual(edited, { saved: latest, orientation: 'auto', dashboards: draft.dashboards });
   assert.strictEqual(receiveLayout(draft, { ...saved, version: 3 }), draft);
   assert.ok(isDirty(draft));
 });
 
 test('publishing retains edits made while the request was pending', () => {
-  const sent = { version: 4, cards: [{ ...cpu, bar: false }, ram] };
-  const draft = { saved, orientation: 'auto', cards: [sent.cards[0], { ...ram, label: 'Память' }] };
+  const initial = receiveLayout(null, saved);
+  const publishing = editCards(initial, 'portrait', () => [{ ...cpu, bar: false }, ram]);
+  const sent = layoutForPublication(publishing);
+  const draft = editCards(publishing, 'portrait', cards => [cards[0], { ...ram, label: 'Память' }]);
   const result = confirmPublication(draft, sent);
   assert.deepEqual(result.saved, { ...sent, version: 5 });
-  assert.strictEqual(result.cards, draft.cards);
+  assert.strictEqual(portrait(result), portrait(draft));
   assert.ok(isDirty(result));
-  assert.ok(!isDirty(confirmPublication({ saved, orientation: 'auto', cards: sent.cards }, sent)));
+  assert.ok(!isDirty(confirmPublication(publishing, sent)));
 });
 
 test('moves a card without mutating the original order', () => {
-  assert.deepEqual(moveCard(saved.cards, 0, 1), [ram, cpu]);
-  assert.deepEqual(saved.cards, [cpu, ram]);
-  assert.strictEqual(moveCard(saved.cards, -1, 1), saved.cards);
-  assert.strictEqual(moveCard(saved.cards, 0, 2), saved.cards);
+  assert.deepEqual(moveCard(portrait(saved), 0, 1), [ram, cpu]);
+  assert.deepEqual(portrait(saved), [cpu, ram]);
+  assert.strictEqual(moveCard(portrait(saved), -1, 1), portrait(saved));
+  assert.strictEqual(moveCard(portrait(saved), 0, 2), portrait(saved));
 });
 
 test('monitoring presets use catalog intervals and custom overrides fall back to standard', () => {
@@ -214,7 +222,7 @@ test('validates monitoring options, window bounds and metric-specific interval s
   }
 });
 
-test('accepts chart catalog metadata and gates non-default monitoring or enabled charts on protocol 4', () => {
+test('accepts chart catalog metadata and chart cards', () => {
   const catalog = [
     { ...cpu, group: 'CPU', intervals: [2000, 1000, 500], chartable: true },
     { ...ram, id: 'ram.total', group: 'RAM', intervals: [0, 0, 0], chartable: false },
@@ -227,29 +235,26 @@ test('accepts chart catalog metadata and gates non-default monitoring or enabled
   ]) assert.equal(isAgentState({ ...state, catalog: [{ ...catalog[0], ...edit }] }), false, JSON.stringify(edit));
 
   const chartCards = [{ ...cpu, chart: true }];
-  const layout = { ...saved, cards: chartCards, monitoring: { ...defaultMonitoring, hidden: 'pause' } };
+  const layout = layoutWithCards(chartCards, { ...saved, monitoring: { ...defaultMonitoring, hidden: 'pause' } });
   assert.deepEqual(parsePanelUpdate(JSON.stringify({ type: 'layout', layout })), { type: 'layout', layout });
-  assert.equal(requiredPanelProtocol(chartCards, 'auto'), 4);
-  assert.equal(requiredPanelProtocol(saved.cards, 'auto', layout.monitoring), 4);
-  assert.equal(requiredPanelProtocol([{ ...cpu, chart: false }], 'auto', defaultMonitoring), 1);
-  assert.equal(isLayout({ ...saved, cards: [{ ...cpu, chart: 'true' }] }), false);
-  assert.equal(isLayout({ ...saved, cards: [{ ...cpu, metric: 'media.spectrum', chart: true }] }), false);
+  assert.equal(isLayout(layoutWithCards([{ ...cpu, chart: 'true' }])), false);
+  assert.equal(isLayout(layoutWithCards([{ ...cpu, metric: 'media.spectrum', chart: true }])), false);
 });
 
 test('publishes a chart and monitoring together, and omits them on reset', () => {
   const initial = receiveLayout(null, saved);
-  const unchanged = { ...initial, cards: [{ ...cpu, chart: false }, ram],
+  const unchanged = { ...initial,
     monitoring: { ...defaultMonitoring, rules: { cpu: { mode: 'visible' } } } };
   assert.ok(!isDirty(unchanged));
   assert.deepEqual(layoutForPublication(unchanged), { ...saved, orientation: 'auto' });
 
-  const draft = { ...initial, cards: [{ ...cpu, chart: true }, ram], monitoring: { ...defaultMonitoring, profile: 'fast' } };
+  const draft = { ...editCards(initial, 'portrait', () => [{ ...cpu, chart: true }, ram]), monitoring: { ...defaultMonitoring, profile: 'fast' } };
   const sent = layoutForPublication(draft);
   assert.ok(isDirty(draft));
-  assert.deepEqual(sent, { ...saved, cards: draft.cards, orientation: 'auto', monitoring: draft.monitoring });
+  assert.deepEqual(sent, layoutWithCards(portrait(draft), { version: 4, orientation: 'auto', monitoring: draft.monitoring }));
   const published = confirmPublication(draft, sent);
   assert.ok(!isDirty(published));
-  const reset = { ...published, cards: unchanged.cards, monitoring: defaultMonitoring };
+  const reset = { ...editCards(published, 'portrait', () => portrait(unchanged)), monitoring: defaultMonitoring };
   assert.ok(isDirty(reset));
   assert.deepEqual(layoutForPublication(reset), { ...saved, version: 5, orientation: 'auto' });
 });
@@ -300,8 +305,8 @@ test('decodes metric history with gaps, empty series and equal time coordinates'
 });
 
 test('reports the layout revision and only intersecting metric cards to the agent', () => {
-  const layout = { ...saved, version: 9, cards: [cpu, { ...cpu, id: 'cpu-other' }, ram, watched,
-    { ...cpu, id: 'player', metric: 'media.player' }] };
+  const layout = layoutWithCards([cpu, { ...cpu, id: 'cpu-other' }, ram, watched,
+    { ...cpu, id: 'player', metric: 'media.player' }], { version: 9 });
   const intersecting = new Set(['watch', 'cpu-other', 'removed', 'player', 'cpu']);
   assert.deepEqual(panelVisibility(layout, true, intersecting),
     { type: 'visibility', version: 9, visible: true, cards: ['cpu', 'cpu-other', 'watch'] });
@@ -310,102 +315,85 @@ test('reports the layout revision and only intersecting metric cards to the agen
   assert.deepEqual(parsePanelUpdate('{"type":"foreground"}'), { type: 'foreground' });
 });
 
-test('validates each view independently and requires version 5 for positioned or separate cards', () => {
+test('validates positioned and automatic cards on different pages', () => {
   const positioned = { ...cpu, rect: { x: 850, y: 0, w: 150, h: 1000 } };
   const landscape = [{ ...ram, id: 'ram-landscape' }];
-  const layout = { ...saved, cards: [positioned], landscape };
+  const layout = layoutWithCards([positioned], saved, landscape);
   assert.ok(isLayout(layout));
   assert.deepEqual(parsePanelUpdate(JSON.stringify({ type: 'layout', layout })), { type: 'layout', layout });
-  assert.equal(requiredPanelProtocol([positioned], 'auto'), 5);
-  assert.equal(requiredPanelProtocol(saved.cards, 'auto', undefined, landscape), 5);
-  assert.equal(requiredPanelProtocol(saved.cards, 'auto'), 1);
   for (const rect of [
     null, [], { w: 200, h: 200 }, { ...positioned.rect, w: 149 }, { ...positioned.rect, h: 149 },
     { ...positioned.rect, y: -1 }, { ...positioned.rect, y: 1 }, { ...positioned.rect, x: 851 },
     { ...positioned.rect, w: 150.5 }, { ...positioned.rect, x: '850' }, { ...positioned.rect, z: 0 },
-  ]) assert.ok(!isLayout({ ...layout, cards: [{ ...positioned, rect }] }), JSON.stringify(rect));
-  assert.ok(!isLayout({ ...layout, cards: [positioned, ram] }));
-  assert.ok(!isLayout({ ...layout, landscape: [positioned] }));
-  assert.ok(!isLayout({ ...layout, landscape: [] }));
-  assert.ok(!isLayout({ ...layout, landscape: null }));
+  ]) assert.ok(!isLayout(layoutWithCards([{ ...positioned, rect }], saved, landscape)), JSON.stringify(rect));
+  assert.ok(!isLayout(layoutWithCards([positioned, ram], saved, landscape)));
+  assert.ok(!isLayout(layoutWithCards([positioned], saved, [positioned])));
+  assert.ok(isLayout(layoutWithCards([positioned])));
+  assert.ok(!isLayout(layoutWithCards([positioned], saved, null)));
   const many = Array.from({ length: 12 }, (_, i) => ({ ...ram, id: `wide-${i}` }));
-  assert.ok(isLayout({ ...layout, landscape: many }));
-  assert.ok(!isLayout({ ...layout, landscape: [...many, ...landscape] }));
+  assert.ok(isLayout(layoutWithCards([positioned], saved, many)));
+  assert.ok(!isLayout(layoutWithCards([positioned], saved, [...many, ...landscape])));
 });
 
 test('chooses a default view from physical rotation and reports visible cards only in the active view', () => {
   for (const orientation of ['auto', 'portrait', 'reversePortrait', undefined]) assert.equal(initialView(orientation), 'portrait');
   for (const orientation of ['landscape', 'reverseLandscape']) assert.equal(initialView(orientation), 'landscape');
-  assert.strictEqual(cardsForView(saved, 'landscape'), saved.cards);
+  assert.deepEqual(landscape(saved), []);
   const wide = { ...ram, id: 'wide-only' };
-  const layout = { ...saved, orientation: 'landscape', landscape: [wide] };
-  assert.strictEqual(cardsForView(layout, 'portrait'), saved.cards);
-  assert.strictEqual(cardsForView(layout, 'landscape'), layout.landscape);
+  const layout = layoutWithCards(portrait(saved), { version: 4, orientation: 'landscape' }, [wide]);
+  assert.strictEqual(cardsForView(layout, 'portrait'), portrait(saved));
+  assert.deepEqual(landscape(layout), [wide]);
   assert.deepEqual(panelVisibility(layout, true, new Set([wide.id, cpu.id]), 'landscape'),
     { type: 'visibility', version: layout.version, visible: true, cards: [wide.id] });
 });
 
-test('the first card mutation freezes the other view with new ids and leaves physical rotation independent', () => {
+test('editing cards in one orientation leaves the other dashboard unchanged', () => {
   const positioned = { ...cpu, rect: { x: 0, y: 0, w: 300, h: 650 } };
-  const initial = receiveLayout(null, { ...saved, cards: [positioned], orientation: 'reverseLandscape' });
-  for (const [view, other] of [['portrait', 'landscape'], ['landscape', 'portrait']]) {
-    assert.strictEqual(editCards(initial, view, cards => cards.map(card => ({ ...card }))), initial);
-    const changed = editCards(initial, view, cards => cards.map(card => ({ ...card, rect: { ...card.rect, x: 50 } })));
-    const [local] = cardsForView(changed, view);
-    const [frozen] = cardsForView(changed, other);
-    assert.equal(local.id, cpu.id);
-    assert.equal(local.rect.x, 50);
-    assert.notEqual(frozen.id, local.id);
-    assert.notStrictEqual(frozen.rect, positioned.rect);
-    assert.deepEqual(frozen.rect, positioned.rect);
-    assert.equal(changed.orientation, 'reverseLandscape');
-    const reversed = editCards(changed, other, cards => cards.map(card => ({ ...card, label: 'Другое название' })));
-    assert.strictEqual(cardsForView(reversed, view), cardsForView(changed, view));
-    assert.equal(cardsForView(reversed, other)[0].id, frozen.id);
-    assert.ok(isDirty(reversed));
-    assert.ok(isLayout(layoutForPublication(reversed)));
-  }
-  const collision = { ...ram, id: 'cpu-copy-1' };
-  const unique = layoutForPublication(editCards(receiveLayout(null, { ...saved, cards: [cpu, collision] }),
-    'portrait', cards => [cards[1]]));
-  assert.ok(isLayout(unique));
-  assert.equal(new Set([...unique.cards, ...unique.landscape].map(card => card.id)).size, 3);
+  const base = layoutWithCards([positioned], { ...saved, orientation: 'reverseLandscape' }, [ram]);
+  const initial = receiveLayout(null, base);
+  assert.strictEqual(editCards(initial, 'portrait', cards => cards.map(card => ({ ...card }))), initial);
+  const changed = editCards(initial, 'portrait', cards => cards.map(card => ({ ...card, rect: { ...card.rect, x: 50 } })));
+  assert.equal(portrait(changed)[0].id, cpu.id);
+  assert.equal(portrait(changed)[0].rect.x, 50);
+  assert.strictEqual(landscape(changed), landscape(initial));
+  assert.equal(changed.orientation, 'reverseLandscape');
+  assert.ok(isDirty(changed));
+  assert.ok(isLayout(layoutForPublication(changed)));
 });
 
-test('polling merges changes in the other view and confirmation retains both variants', () => {
-  const base = { ...saved, landscape: [{ ...ram, id: 'wide' }] };
+test('polling merges changes in the other orientation and confirmation retains both variants', () => {
+  const wide = { ...ram, id: 'wide' };
+  const base = layoutWithCards(portrait(saved), saved, [wide]);
   const initial = receiveLayout(null, base);
   const edited = editCards(initial, 'landscape', cards => [{ ...cards[0], chart: true }]);
-  const latest = { ...base, version: 5, cards: [{ ...cpu, label: 'Новый процессор' }] };
+  const latest = layoutWithCards([{ ...cpu, label: 'Новый процессор' }], { ...base, version: 5 }, [wide]);
   const merged = receiveLayout(edited, latest);
-  assert.strictEqual(merged.cards, latest.cards);
-  assert.strictEqual(merged.landscape, edited.landscape);
+  assert.strictEqual(portrait(merged), portrait(latest));
+  assert.strictEqual(landscape(merged)[0], landscape(edited)[0]);
   const sent = layoutForPublication(merged);
   const later = editCards(merged, 'portrait', cards => [{ ...cards[0], bar: false }]);
   const confirmed = confirmPublication(later, sent);
   assert.deepEqual(confirmed.saved, { ...sent, version: 6 });
-  assert.strictEqual(confirmed.cards, later.cards);
-  assert.strictEqual(confirmed.landscape, edited.landscape);
+  assert.strictEqual(portrait(confirmed), portrait(later));
+  assert.strictEqual(landscape(confirmed)[0], landscape(edited)[0]);
   assert.ok(isDirty(confirmed));
-  const collision = receiveLayout(edited, { ...latest, cards: [{ ...cpu, id: 'wide' }], landscape: undefined });
-  assert.notEqual(collision.cards[0].id, collision.landscape[0].id);
-  assert.ok(isLayout(layoutForPublication(collision)));
 });
 
 test('history groups text edits, preserves newer untouched fields, and supports undo during publication', () => {
-  const initial = { draft: receiveLayout(null, saved), past: [], future: [], view: 'portrait' };
+  const base = layoutWithCards(portrait(saved), saved, [{ ...cpu, id: 'wide' }, { ...ram, id: 'wide-ram' }]);
+  const initial = { draft: receiveLayout(null, base), past: [], future: [], view: 'portrait' };
   const rename = label => draft => editCards(draft, 'landscape', cards => [{ ...cards[0], label }, cards[1]]);
   const grouped = recordEdit(recordEdit(initial, rename('Новое'), 'landscape', 1), rename('Новое название'), 'landscape', 1);
   assert.equal(grouped.past.length, 1);
   const sent = layoutForPublication(grouped.draft);
-  const latest = { ...grouped, draft: receiveLayout(grouped.draft, { ...saved, version: 6, orientation: 'portrait' }) };
+  const latest = { ...grouped, draft: receiveLayout(grouped.draft, { ...base, version: 6, orientation: 'portrait' }) };
   const undone = travelHistory(latest, 'undo');
   assert.equal(undone.view, 'landscape');
-  assert.deepEqual(undone.draft.cards, saved.cards);
-  assert.equal(undone.draft.landscape, undefined);
+  assert.deepEqual(portrait(undone.draft), portrait(saved));
+  assert.deepEqual(landscape(undone.draft), landscape(base));
   assert.equal(undone.draft.orientation, 'portrait');
   const redone = travelHistory(undone, 'redo');
-  assert.equal(redone.draft.landscape[0].label, 'Новое название');
+  assert.equal(landscape(redone.draft)[0].label, 'Новое название');
   assert.equal(redone.draft.orientation, 'portrait');
   const fork = recordEdit(undone, rename('Вместо этого'), 'landscape');
   assert.equal(fork.future.length, 0);
@@ -414,7 +402,7 @@ test('history groups text edits, preserves newer untouched fields, and supports 
   const confirmed = confirmPublication(pendingUndo.draft, sent);
   assert.strictEqual(receiveLayout(confirmed, { ...sent, version: sent.version + 1 }), confirmed);
   assert.ok(isDirty(confirmed));
-  assert.equal(confirmed.landscape, undefined);
+  assert.deepEqual(landscape(confirmed), landscape(base));
 });
 
 test('limits history to the latest 100 distinct operations', () => {

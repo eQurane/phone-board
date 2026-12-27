@@ -214,3 +214,52 @@ button.metric-card:hover { border-color: #59666d; }
 .dashboard-card-position .metric-card:focus-visible { outline-offset: -3px; }
 
 @media (prefers-reduced-motion: reduce) { .metric-bar span { transition: none; } }
+
+.dashboard.has-page-navigation {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  min-height: 0;
+}
+
+.panel-screen .dashboard.has-page-navigation {
+  height: 100vh;
+  height: 100dvh;
+}
+
+.dashboard.has-page-navigation:not(.is-positioned) .dashboard-field {
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.page-navigation {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.page-indicator {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.page-indicator span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: .45;
+}
+
+.page-indicator[aria-current="page"] span {
+  width: 9px;
+  height: 9px;
+  opacity: 1;
+}

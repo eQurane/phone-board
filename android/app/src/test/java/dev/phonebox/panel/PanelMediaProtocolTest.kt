@@ -75,6 +75,17 @@ class PanelMediaProtocolTest {
     }
 
     @Test
+    fun fallbackVisibilityUsesTheFirstPageOfTheCurrentDashboard() {
+        val json = JSONObject("""
+            {"dashboards":{"portrait":{"pages":[{"cards":[{"id":"cpu","metric":"cpu"}]},
+            {"cards":[{"id":"ram","metric":"ram"}]}]},"landscape":{"pages":[{"cards":[]}]}}}
+        """.trimIndent())
+        val layout = PanelLayout(12L, json)
+        assertEquals("""["cpu"]""", JSONObject(PanelMediaProtocol.wholePage(layout)).getJSONArray("cards").toString())
+        assertEquals("[]", JSONObject(PanelMediaProtocol.wholePage(layout, true)).getJSONArray("cards").toString())
+    }
+
+    @Test
     fun checksSpectrumVisibilityAndAcknowledgmentTypes() {
         val request = validated(JSONObject().put("type", "spectrum").put("visible", true))
         assertTrue(request.getBoolean("visible"))

@@ -176,6 +176,10 @@ internal class PanelConnection(private val store: PanelStore, private val listen
             val response = client.fetchLayout()
             when (response.code) {
                 200 -> response.layout
+                426 -> {
+                    reconnect("Обновите Phone Box на телефоне для загрузки макета.")
+                    null
+                }
                 401, 403 -> {
                     requireReset("Компьютер отозвал доступ. Подключите телефон заново.")
                     null

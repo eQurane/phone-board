@@ -1,7 +1,7 @@
 use crate::{
     controller::{Input, Request as MediaRequest},
     monitor::Metrics,
-    profile::{self, Layout},
+    profile::{self, Layout, MAX_LAYOUT_BYTES, PANEL_PROTOCOL},
     App,
 };
 use axum::{
@@ -45,7 +45,10 @@ pub struct Pending {
 pub fn editor(app: App) -> Router {
     let private = Router::new()
         .route("/api/state", get(state))
-        .route("/api/publish", post(publish))
+        .route(
+            "/api/publish",
+            post(publish).layer(DefaultBodyLimit::max(MAX_LAYOUT_BYTES)),
+        )
         .route("/api/approve", post(approve))
         .route("/api/revoke", post(revoke))
         .route_layer(middleware::from_fn_with_state(app.clone(), editor_auth));
@@ -128,7 +131,7 @@ async fn state(State(app): State<App>) -> Json<Value> {
 }
 async fn publish(State(app): State<App>, Json(mut layout): Json<Layout>) -> Reply {
     if !layout.valid() {
-        return Err((StatusCode::BAD_REQUEST, "Некорректная карточка"));
+        return Err((StatusCode::BAD_REQUEST, "Некорректный макет"));
     }
     let mut s = app.data.lock().await;
     if s.layout.version != layout.version {
@@ -235,16 +238,17 @@ async fn revoke(State(app): State<App>) -> Reply {
 const PROTOCOL_HEADER: &str = "x-phonebox-protocol";
 
 fn upgrade(required: u8) -> Error {
-    let message = if required == 5 {
-        "Для этого макета обновите APK до 0.5"
-    } else {
-        "Для этого макета обновите APK до 0.4"
+    let message = match required {
+        PANEL_PROTOCOL => "Для этого макета обновите APK до 0.6",
+        5 => "Для этого макета обновите APK до 0.5",
+        _ => "Для этого макета обновите APK до 0.4",
     };
     (StatusCode::UPGRADE_REQUIRED, message)
 }
 
 fn protocol(headers: &HeaderMap) -> u8 {
     match headers.get(PROTOCOL_HEADER).and_then(|v| v.to_str().ok()) {
+        Some("6") => PANEL_PROTOCOL,
         Some("5") => 5,
         Some("4") => 4,
         Some("3") => 3,
@@ -259,12 +263,23 @@ async fn layout(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoR
         return Err(FORBIDDEN);
     }
     let required = s.layout.protocol();
-    if protocol(&headers) < required {
+    let client_protocol = protocol(&headers);
+    if client_protocol < required {
         return Err(upgrade(required));
     }
     Ok((
-        [("cache-control", "no-store"), (PROTOCOL_HEADER, "5")],
-        Json(s.layout.clone()),
+        [
+            ("cache-control", "no-store"),
+            (
+                PROTOCOL_HEADER,
+                if client_protocol >= PANEL_PROTOCOL {
+                    "6"
+                } else {
+                    "5"
+                },
+            ),
+        ],
+        Json(s.layout.for_client(client_protocol)),
     ))
 }
 

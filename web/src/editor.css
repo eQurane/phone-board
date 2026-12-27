@@ -209,3 +209,14 @@
   .device-button > span:not(.status-dot) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .workspace-heading p { font-size: 13px; }
 }
+
+.dashboard-editor { display: grid; gap: 12px; margin-bottom: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.dashboard-editor .orientation-controls { display: grid; }
+.dashboard-editor .side-heading { margin-bottom: 5px; }
+.page-list { display: grid; gap: 3px; max-height: 230px; margin: 0; padding: 0; overflow: auto; list-style: none; }
+.page-option {
+  width: 100%; min-height: 34px; padding: 5px 8px; border: 1px solid transparent; border-radius: 7px;
+  background: transparent; color: #e0e5e9; font-size: 13px; text-align: left; overflow-wrap: anywhere; cursor: pointer;
+}
+.page-option:hover { background: #24292f; }
+.page-option[aria-pressed="true"] { background: #22312e; border-color: #3c6055; }

@@ -39,8 +39,10 @@ export const defaultMonitoring: Monitoring = {
   profile: 'standard', minutes: 15, hidden: 'hybrid', disconnected: false, rules: {},
 };
 
-type OrientedCards = { cards: Card[]; landscape?: Card[] };
-export type Layout = OrientedCards & { version: number; orientation?: Orientation; monitoring?: Monitoring };
+export type Page = { id: string; name: string; cards: Card[] };
+export type Dashboard = { pages: Page[] };
+type OrientedDashboards = { dashboards: Record<ViewOrientation, Dashboard> };
+export type Layout = OrientedDashboards & { version: number; orientation?: Orientation; monitoring?: Monitoring };
 export type MetricDescriptor = {
   id: Metric; label: string; group: string; color: string; bar: boolean;
   intervals?: [number, number, number]; chartable?: boolean;
@@ -103,6 +105,9 @@ export type PanelUpdate =
   | { type: 'foreground' };
 
 export const cardLimit = 12;
+export const pageLimit = 32;
+export const panelProtocol = 6;
+const views = ['portrait', 'landscape'] as const;
 
 export const legacyCatalog: MetricDescriptor[] = [
   { id: 'cpu', label: 'Процессор', group: 'CPU', color: '#70e3ba', bar: true },
@@ -117,16 +122,13 @@ export function initialView(orientation?: Orientation): ViewOrientation {
   return orientation === 'landscape' || orientation === 'reverseLandscape' ? 'landscape' : 'portrait';
 }
 
-export function cardsForView(layout: OrientedCards, view: ViewOrientation): Card[] {
-  return view === 'landscape' ? layout.landscape ?? layout.cards : layout.cards;
+export function pageForView(layout: OrientedDashboards, view: ViewOrientation, pageId?: string): Page {
+  const { pages } = layout.dashboards[view];
+  return pages.find(page => page.id === pageId) ?? pages[0];
 }
 
-export function requiredPanelProtocol(cards: Card[], orientation: Orientation, monitoring?: Monitoring, landscape?: Card[]): number {
-  if (landscape || cards.some(card => card.rect)) return 5;
-  if (cards.some(card => card.chart) || normalizeMonitoring(monitoring)) return 4;
-  if (orientation !== 'auto' || cards.some(card => isMediaMetric(card.metric))) return 3;
-  if (cards.some(card => !legacyCatalog.some(item => item.id === card.metric))) return 2;
-  return 1;
+export function cardsForView(layout: OrientedDashboards, view: ViewOrientation, pageId?: string): Card[] {
+  return pageForView(layout, view, pageId).cards;
 }
 
 export const colors = ['#70e3ba', '#78cffe', '#a9a3fa', '#f0a4cd', '#ffb888', '#e6d187'];
@@ -201,12 +203,55 @@ export function isProcessName(value: unknown): value is string {
 }
 
 export function isLayout(value: unknown): value is Layout {
-  if (!isObject(value) || !Number.isSafeInteger(value.version) || Number(value.version) < 0) return false;
-  if (value.orientation !== undefined && (typeof value.orientation !== 'string'
-    || !Object.prototype.hasOwnProperty.call(orientations, value.orientation))) return false;
-  if (value.monitoring !== undefined && !isMonitoring(value.monitoring)) return false;
+  if (!isObject(value) || !validLayoutSettings(value) || !isObject(value.dashboards)
+    || 'cards' in value || 'landscape' in value || Object.keys(value.dashboards).length !== views.length) return false;
+  const cardIds = new Set<string>();
+  const pageIds = new Set<string>();
+  return views.every(view => {
+    const dashboard = (value.dashboards as Record<string, unknown>)[view];
+    return isObject(dashboard) && Array.isArray(dashboard.pages)
+      && dashboard.pages.length > 0 && dashboard.pages.length <= pageLimit
+      && dashboard.pages.every(page => {
+        if (!isObject(page) || !isId(page.id) || pageIds.has(page.id) || !isLabel(page.name, 64)
+          || !isCardList(page.cards, cardIds)) return false;
+        pageIds.add(page.id);
+        return true;
+      });
+  });
+}
+
+function validLayoutSettings(value: Record<string, unknown>): boolean {
+  return Number.isSafeInteger(value.version) && Number(value.version) > 0
+    && (value.orientation === undefined || (typeof value.orientation === 'string'
+      && Object.hasOwn(orientations, value.orientation)))
+    && (value.monitoring === undefined || isMonitoring(value.monitoring));
+}
+
+function isId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z0-9-]{1,47}$/i.test(value);
+}
+
+function isLabel(value: unknown, limit: number): value is string {
+  return typeof value === 'string' && !!value.trim() && [...value].length <= limit && !/[\p{Cc}]/u.test(value);
+}
+
+function readLayout(value: unknown): Layout | null {
+  if (isLayout(value)) return value;
+  if (!isObject(value) || 'dashboards' in value || !validLayoutSettings(value)) return null;
   const ids = new Set<string>();
-  return isCardList(value.cards, ids) && (value.landscape === undefined || isCardList(value.landscape, ids));
+  if (!isCardList(value.cards, ids) || !value.cards.length
+    || (value.landscape !== undefined && (!isCardList(value.landscape, ids) || !value.landscape.length))) return null;
+  const { cards, landscape, version, orientation, monitoring } = value;
+  const wideCards = landscape ?? cards;
+  return {
+    version: version as number,
+    dashboards: {
+      portrait: { pages: [{ id: 'portrait', name: 'Обзор', cards }] },
+      landscape: { pages: [{ id: 'landscape', name: 'Обзор', cards: wideCards }] },
+    },
+    ...(orientation !== undefined && { orientation: orientation as Orientation }),
+    ...(monitoring !== undefined && { monitoring: monitoring as Monitoring }),
+  };
 }
 
 function isRect(value: unknown): value is Rect {
@@ -217,11 +262,11 @@ function isRect(value: unknown): value is Rect {
 }
 
 function isCardList(cards: unknown, ids: Set<string>): cards is Card[] {
-  if (!Array.isArray(cards) || cards.length < 1 || cards.length > cardLimit) return false;
+  if (!Array.isArray(cards) || cards.length > cardLimit) return false;
   const positioned = isObject(cards[0]) && cards[0].rect !== undefined;
   for (const card of cards) {
-    if (!isObject(card) || typeof card.id !== 'string' || !/^[a-z0-9-]{1,47}$/i.test(card.id) || ids.has(card.id)) return false;
-    if (typeof card.label !== 'string' || !card.label.trim() || [...card.label].length > 32) return false;
+    if (!isObject(card) || !isId(card.id) || ids.has(card.id)) return false;
+    if (!isLabel(card.label, 32)) return false;
     if (!isMetric(card.metric) || !isColor(card.color) || typeof card.bar !== 'boolean') return false;
     if (card.chart !== undefined && (typeof card.chart !== 'boolean' || (card.chart && isMediaMetric(card.metric)))) return false;
     if (card.metric === watchedProcessMetric ? !isProcessName(card.process) : card.process !== undefined) return false;
@@ -314,8 +359,8 @@ export function metricKey(card: Card): string {
 }
 
 export function panelVisibility(layout: Layout, visible: boolean, intersecting: ReadonlySet<string>,
-  view: ViewOrientation = 'portrait'): Extract<PanelRequest, { type: 'visibility' }> {
-  const cards = visible ? cardsForView(layout, view).filter(card => !isMediaMetric(card.metric) && intersecting.has(card.id)) : [];
+  view: ViewOrientation = 'portrait', pageId?: string): Extract<PanelRequest, { type: 'visibility' }> {
+  const cards = visible ? cardsForView(layout, view, pageId).filter(card => !isMediaMetric(card.metric) && intersecting.has(card.id)) : [];
   return { type: 'visibility', version: layout.version, visible, cards: cards.slice(0, cardLimit).map(card => card.id) };
 }
 
@@ -343,7 +388,10 @@ export function parsePanelUpdate(data: unknown): PanelUpdate | null {
   if (!isObject(value)) return null;
   if (value.type === 'offline') return { type: 'offline' };
   if (value.type === 'foreground') return { type: 'foreground' };
-  if (value.type === 'layout' && isLayout(value.layout)) return { type: 'layout', layout: value.layout };
+  if (value.type === 'layout') {
+    const layout = readLayout(value.layout);
+    return layout ? { type: 'layout', layout } : null;
+  }
   if (value.type === 'metrics' && isMetrics(value.metrics)) return { type: 'metrics', metrics: value.metrics };
   if (value.type === 'media' && isMediaState(value.media)) return { type: 'media', media: value.media };
   if (value.type === 'spectrum' && Array.isArray(value.bins) && (value.bins.length === 0
@@ -355,11 +403,11 @@ export function parsePanelUpdate(data: unknown): PanelUpdate | null {
   return null;
 }
 
-export type Draft = OrientedCards & { saved: Layout; orientation: Orientation; monitoring?: Monitoring };
+export type Draft = OrientedDashboards & { saved: Layout; orientation: Orientation; monitoring?: Monitoring };
 
 export function isDirty(draft: Draft): boolean {
-  return draft.orientation !== (draft.saved.orientation ?? 'auto') || cardsChanged(draft.cards, draft.saved.cards)
-    || cardsChanged(draft.landscape, draft.saved.landscape)
+  return draft.orientation !== (draft.saved.orientation ?? 'auto')
+    || views.some(view => dashboardsChanged(draft.dashboards[view], draft.saved.dashboards[view]))
     || monitoringChanged(draft.monitoring, draft.saved.monitoring);
 }
 
@@ -379,30 +427,36 @@ function cardsChanged(current?: Card[], previous?: Card[]): boolean {
   });
 }
 
-function separateCards(cards: Card[], reserved: Card[], copyAll = false): Card[] {
-  const used = new Set(reserved.map(card => card.id));
-  if (!copyAll && !cards.some(card => used.has(card.id))) return cards;
-  const ids = new Set([...used, ...cards.map(card => card.id)]);
-  return cards.map(card => {
-    if (!copyAll && !used.has(card.id)) return card;
-    const stem = card.id.slice(0, 37);
-    let index = 1;
-    let id = `${stem}-copy-${index}`;
-    while (ids.has(id)) id = `${stem}-copy-${++index}`;
-    ids.add(id);
-    return { ...card, id, ...(card.rect && { rect: { ...card.rect } }) };
-  });
+function pagesChanged(current: Page, previous: Page): boolean {
+  const { cards, ...settings } = current;
+  const { cards: previousCards, ...previousSettings } = previous;
+  return cardsChanged(cards, previousCards) || JSON.stringify(settings) !== JSON.stringify(previousSettings);
 }
 
-export function editCards(draft: Draft, view: ViewOrientation, update: (cards: Card[]) => Card[]): Draft {
-  const previous = cardsForView(draft, view);
-  const edited = update(previous);
-  if (!cardsChanged(edited, previous)) return draft;
-  if (view === 'landscape') {
-    const cards = draft.landscape ? draft.cards : separateCards(previous, edited, true);
-    return { ...draft, cards, landscape: edited };
-  }
-  return { ...draft, cards: edited, landscape: draft.landscape ?? separateCards(previous, edited, true) };
+function dashboardsChanged(current: Dashboard, previous: Dashboard): boolean {
+  if (current === previous) return false;
+  const { pages, ...settings } = current;
+  const { pages: previousPages, ...previousSettings } = previous;
+  return pages.length !== previousPages.length || pages.some((page, index) => pagesChanged(page, previousPages[index]))
+    || JSON.stringify(settings) !== JSON.stringify(previousSettings);
+}
+
+function editDashboard(draft: Draft, view: ViewOrientation, pages: Page[]): Draft {
+  return { ...draft, dashboards: { ...draft.dashboards, [view]: { ...draft.dashboards[view], pages } } };
+}
+
+export function editCards(draft: Draft, view: ViewOrientation, update: (cards: Card[]) => Card[], pageId?: string): Draft {
+  const page = pageForView(draft, view, pageId);
+  const cards = update(page.cards);
+  if (!cardsChanged(cards, page.cards)) return draft;
+  return editDashboard(draft, view, draft.dashboards[view].pages.map(item => item === page ? { ...item, cards } : item));
+}
+
+export function addPage(draft: Draft, view: ViewOrientation, id: string): Draft {
+  const { pages } = draft.dashboards[view];
+  if (pages.length === pageLimit || !isId(id)
+    || views.some(orientation => draft.dashboards[orientation].pages.some(page => page.id === id))) return draft;
+  return editDashboard(draft, view, [...pages, { id, name: `Страница ${pages.length + 1}`, cards: [] }]);
 }
 
 function monitoringChanged(current = defaultMonitoring, saved = defaultMonitoring): boolean {
@@ -441,36 +495,68 @@ export function receiveLayout(draft: Draft | null, saved: Layout): Draft {
   const monitoring = normalizeMonitoring(saved.monitoring);
   const latest: Draft = {
     saved,
-    cards: saved.cards,
-    ...(saved.landscape && { landscape: saved.landscape }),
+    dashboards: saved.dashboards,
     orientation: saved.orientation ?? 'auto',
     ...(monitoring && { monitoring }),
   };
   return draft ? applyDraftChanges(draft.saved, draft, latest) : latest;
 }
 
-export function applyDraftChanges(before: Layout | Draft, edited: Draft, latest: Draft): Draft {
-  const portraitEdited = cardsChanged(edited.cards, before.cards);
-  const landscapeEdited = cardsChanged(edited.landscape, before.landscape);
-  let cards = portraitEdited ? edited.cards : latest.cards;
-  let landscape = landscapeEdited ? edited.landscape : latest.landscape;
-  if (portraitEdited && !landscapeEdited && !landscape && edited.landscape) {
-    landscape = separateCards(latest.cards, cards, true);
+function mergeDashboard(before: Dashboard, edited: Dashboard, latest: Dashboard): Dashboard {
+  if (!dashboardsChanged(edited, before)) return latest;
+  const { pages, ...settings } = edited;
+  const { pages: previousPages, ...previousSettings } = before;
+  const { pages: latestPages, ...latestSettings } = latest;
+  const byId = new Map(previousPages.map(page => [page.id, page]));
+  const changed = new Map(pages.map(page => [page.id, page]));
+  const remote = new Map(latestPages.map(page => [page.id, page]));
+  const merged = new Map<string, Page>();
+  for (const page of pages) {
+    const previous = byId.get(page.id);
+    const updated = !previous || pagesChanged(page, previous) ? page : remote.get(page.id);
+    if (updated) merged.set(page.id, updated);
   }
-  if (landscape && landscapeEdited && !portraitEdited) cards = separateCards(cards, landscape);
-  else if (landscape) landscape = separateCards(landscape, cards);
+  const ordered: Page[] = [];
+  const localOrderChanged = pages.map(page => page.id).join() !== previousPages.map(page => page.id).join();
+  for (const page of localOrderChanged ? pages : latestPages) {
+    const updated = merged.get(page.id);
+    if (updated) ordered.push(updated);
+    else if (!byId.has(page.id) && !changed.has(page.id)) ordered.push(page);
+    merged.delete(page.id);
+  }
+  for (const page of merged.values()) ordered.push(page);
+  if (localOrderChanged) ordered.push(...latestPages.filter(page => !byId.has(page.id) && !changed.has(page.id)));
+  return {
+    ...(JSON.stringify(settings) === JSON.stringify(previousSettings) ? latestSettings : settings),
+    pages: ordered.length ? ordered.slice(0, pageLimit) : [pages[0]],
+  };
+}
+
+export function applyDraftChanges(before: Layout | Draft, edited: Draft, latest: Draft): Draft {
+  const dashboards = {
+    portrait: mergeDashboard(before.dashboards.portrait, edited.dashboards.portrait, latest.dashboards.portrait),
+    landscape: mergeDashboard(before.dashboards.landscape, edited.dashboards.landscape, latest.dashboards.landscape),
+  };
   const orientation = edited.orientation !== (before.orientation ?? 'auto') ? edited.orientation : latest.orientation;
   const monitoring = mergeMonitoring(before.monitoring, edited.monitoring, latest.monitoring);
-  return { saved: latest.saved, cards, orientation, ...(landscape && { landscape }), ...(monitoring && { monitoring }) };
+  return { saved: latest.saved, dashboards, orientation, ...(monitoring && { monitoring }) };
 }
 
 export function layoutForPublication(draft: Draft): Layout {
   const monitoring = normalizeMonitoring(draft.monitoring);
-  const cleanCards = (cards: Card[]) => cards.map(({ chart, ...card }) => chart ? { ...card, chart } : card);
+  const cleanDashboard = (dashboard: Dashboard) => ({
+    ...dashboard,
+    pages: dashboard.pages.map(page => ({
+      ...page,
+      cards: page.cards.map(({ chart, ...card }) => chart ? { ...card, chart } : card),
+    })),
+  });
   return {
     version: draft.saved.version,
-    cards: cleanCards(draft.cards),
-    ...(draft.landscape && { landscape: cleanCards(draft.landscape) }),
+    dashboards: {
+      portrait: cleanDashboard(draft.dashboards.portrait),
+      landscape: cleanDashboard(draft.dashboards.landscape),
+    },
     orientation: draft.orientation,
     ...(monitoring && { monitoring }),
   };

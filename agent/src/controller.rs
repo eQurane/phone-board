@@ -147,7 +147,7 @@ pub fn run(app: App, rx: Receiver<Request>, quit: watch::Receiver<bool>) {
 #[test]
 fn a_tap_belongs_to_the_layout_the_phone_displayed() {
     let mut layout = Layout::default();
-    layout.cards[0].metric = "media.mixer".into();
+    layout.dashboards.portrait.pages[0].cards[0].metric = "media.mixer".into();
     let input: Input = serde_json::from_str(
         r#"{"type":"command","version":1,"id":12,"action":"mute","target":"session","value":1}"#,
     )
@@ -165,13 +165,14 @@ fn a_tap_belongs_to_the_layout_the_phone_displayed() {
 fn restricts_commands_to_published_controls() {
     let mut layout = Layout::default();
     assert!(!permitted(&layout, "play", "one", None));
-    layout.cards[0].metric = "media.player".into();
+    layout.dashboards.portrait.pages[0].cards[0].metric = "media.player".into();
     assert!(permitted(&layout, "seek", "one", Some(10)));
     assert!(!permitted(&layout, "volume", "one", Some(20)));
     assert!(!permitted(&layout, "play", "one", Some(1)));
-    layout.cards[1].metric = "media.mixer".into();
+    layout.dashboards.portrait.pages[0].cards[1].metric = "media.mixer".into();
     assert!(permitted(&layout, "volume", "one", Some(100)));
-    layout.landscape = Some(vec![layout.cards.remove(1)]);
+    layout.dashboards.landscape.pages[0].cards =
+        vec![layout.dashboards.portrait.pages[0].cards.remove(1)];
     assert!(permitted(&layout, "volume", "one", Some(100)));
     assert!(!permitted(&layout, "volume", "one", Some(101)));
     assert!(!permitted(&layout, "mute", "one", Some(2)));

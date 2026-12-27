@@ -2,6 +2,7 @@ use anyhow::{ensure, Result};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     path::Path,
     ptr::{null, null_mut},
 };
@@ -24,6 +25,11 @@ impl Orientation {
     }
 }
 
+pub const PANEL_PROTOCOL: u8 = 6;
+pub const MAX_LAYOUT_BYTES: usize = 1024 * 1024;
+const MAX_PAGES: usize = 32;
+const MAX_CARDS: usize = 12;
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Layout {
@@ -32,13 +38,47 @@ pub struct Layout {
     pub monitoring: crate::schedule::Settings,
     #[serde(default, skip_serializing_if = "Orientation::is_auto")]
     pub orientation: Orientation,
+    pub dashboards: Dashboards,
+    #[serde(skip)]
+    pub(crate) legacy: Option<LegacyLayout>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Dashboards {
+    pub portrait: Dashboard,
+    pub landscape: Dashboard,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Dashboard {
+    pub pages: Vec<Page>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    pub id: String,
+    pub name: String,
     pub cards: Vec<Card>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LegacyLayout {
+    version: u64,
+    #[serde(default, skip_serializing_if = "crate::schedule::Settings::is_default")]
+    monitoring: crate::schedule::Settings,
+    #[serde(default, skip_serializing_if = "Orientation::is_auto")]
+    orientation: Orientation,
+    cards: Vec<Card>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present"
     )]
-    pub landscape: Option<Vec<Card>>,
+    landscape: Option<Vec<Card>>,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, Debug)]
@@ -87,7 +127,7 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
-impl Default for Layout {
+impl Default for LegacyLayout {
     fn default() -> Self {
         let cards = [
             ("cpu", "Процессор", "#70e3ba"),
@@ -122,12 +162,16 @@ impl Card {
         }
     }
 }
-impl Layout {
-    pub fn all_cards(&self) -> impl Iterator<Item = &Card> {
-        self.cards.iter().chain(self.landscape.iter().flatten())
+impl Default for Layout {
+    fn default() -> Self {
+        let mut layout = Self::from_legacy(LegacyLayout::default());
+        layout.legacy = None;
+        layout
     }
+}
 
-    pub fn protocol(&self) -> u8 {
+impl LegacyLayout {
+    fn protocol(&self) -> u8 {
         if self.landscape.is_some() || self.cards.iter().any(|c| c.rect.is_some()) {
             return 5;
         }
@@ -147,6 +191,97 @@ impl Layout {
             1
         }
     }
+}
+
+impl Dashboard {
+    fn overview(id: &str, cards: Vec<Card>) -> Self {
+        Self {
+            pages: vec![Page {
+                id: id.into(),
+                name: "Обзор".into(),
+                cards,
+            }],
+        }
+    }
+}
+
+impl Layout {
+    fn from_legacy(legacy: LegacyLayout) -> Self {
+        let landscape = legacy.landscape.clone().unwrap_or_else(|| {
+            let ids: HashSet<_> = legacy.cards.iter().map(|card| card.id.as_str()).collect();
+            let mut copies = (1..)
+                .map(|index| format!("wide-{index}"))
+                .filter(|id| !ids.contains(id.as_str()));
+            legacy
+                .cards
+                .iter()
+                .cloned()
+                .map(|mut card| {
+                    card.id = copies.next().unwrap();
+                    card
+                })
+                .collect()
+        });
+        Self {
+            version: legacy.version,
+            monitoring: legacy.monitoring.clone(),
+            orientation: legacy.orientation.clone(),
+            dashboards: Dashboards {
+                portrait: Dashboard::overview("portrait", legacy.cards.clone()),
+                landscape: Dashboard::overview("landscape", landscape),
+            },
+            legacy: Some(legacy),
+        }
+    }
+
+    fn from_storage(data: &str) -> Result<Self> {
+        match serde_json::from_str::<Self>(data) {
+            Ok(layout) => Ok(layout),
+            Err(_) => {
+                let legacy = serde_json::from_str::<LegacyLayout>(data)?;
+                ensure!(
+                    !legacy.cards.is_empty()
+                        && legacy
+                            .landscape
+                            .as_ref()
+                            .is_none_or(|cards| !cards.is_empty()),
+                    "Повреждён макет в профиле"
+                );
+                Ok(Self::from_legacy(legacy))
+            }
+        }
+    }
+
+    fn snapshot(&self, legacy_client: bool) -> serde_json::Value {
+        if let Some(legacy) = self.legacy.as_ref().filter(|_| legacy_client) {
+            let mut wire = serde_json::json!(legacy);
+            wire["version"] = serde_json::json!(self.version);
+            wire
+        } else {
+            serde_json::json!(self)
+        }
+    }
+
+    pub fn for_client(&self, protocol: u8) -> serde_json::Value {
+        self.snapshot(protocol < PANEL_PROTOCOL)
+    }
+
+    fn dashboards(&self) -> [&Dashboard; 2] {
+        [&self.dashboards.portrait, &self.dashboards.landscape]
+    }
+
+    pub fn all_cards(&self) -> impl Iterator<Item = &Card> {
+        self.dashboards()
+            .into_iter()
+            .flat_map(|dashboard| &dashboard.pages)
+            .flat_map(|page| &page.cards)
+    }
+
+    pub fn protocol(&self) -> u8 {
+        self.legacy
+            .as_ref()
+            .map_or(PANEL_PROTOCOL, LegacyLayout::protocol)
+    }
     pub fn has(&self, metric: &str) -> bool {
         self.all_cards().any(|c| c.metric == metric)
     }
@@ -157,21 +292,28 @@ impl Layout {
             .collect()
     }
     pub fn valid(&self) -> bool {
-        let mut ids = std::collections::HashSet::new();
-        self.monitoring.valid()
-            && std::iter::once(&self.cards)
-                .chain(&self.landscape)
-                .all(|cards| {
-                    (1..=12).contains(&cards.len())
-                        && cards.iter().all(|c| {
-                            c.rect.is_some() == cards[0].rect.is_some()
-                                && c.rect.is_none_or(Rect::valid)
-                        })
-                })
+        let mut card_ids = HashSet::new();
+        let mut page_ids = HashSet::new();
+        (1..=9_007_199_254_740_991).contains(&self.version)
+            && self.monitoring.valid()
+            && self.dashboards().into_iter().all(|dashboard| {
+                (1..=MAX_PAGES).contains(&dashboard.pages.len())
+                    && dashboard.pages.iter().all(|page| {
+                        valid_id(&page.id)
+                            && page_ids.insert(&page.id)
+                            && !page.name.trim().is_empty()
+                            && page.name.chars().count() <= 64
+                            && !page.name.chars().any(char::is_control)
+                            && page.cards.len() <= MAX_CARDS
+                            && page.cards.iter().all(|card| {
+                                card.rect.is_some() == page.cards[0].rect.is_some()
+                                    && card.rect.is_none_or(Rect::valid)
+                            })
+                    })
+            })
             && self.all_cards().all(|c| {
-                (1..=47).contains(&c.id.len())
-                    && c.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                    && ids.insert(&c.id)
+                valid_id(&c.id)
+                    && card_ids.insert(&c.id)
                     && !c.label.trim().is_empty()
                     && c.label.chars().count() <= 32
                     && !c.label.chars().any(char::is_control)
@@ -195,6 +337,13 @@ impl Layout {
                     && c.color[1..].bytes().all(|v| v.is_ascii_hexdigit())
             })
     }
+}
+
+fn valid_id(id: &str) -> bool {
+    (1..=47).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
 // DPAPI owns the output buffer. Copy it before releasing it with LocalFree.
@@ -279,9 +428,9 @@ impl Profile {
             )
             .optional()?;
         let layout = match last {
-            Some(data) => serde_json::from_str(&data)?,
+            Some(data) => Layout::from_storage(&data)?,
             None => {
-                let l = Layout::default();
+                let l = Layout::from_legacy(LegacyLayout::default());
                 publish(&mut db, &l)?;
                 l
             }
@@ -301,7 +450,10 @@ pub fn publish(db: &mut Connection, layout: &Layout) -> Result<()> {
     let tx = db.transaction()?;
     tx.execute(
         "INSERT INTO publications(version,layout) VALUES(?1,?2)",
-        rusqlite::params![layout.version, serde_json::to_string(layout)?],
+        rusqlite::params![
+            layout.version,
+            serde_json::to_string(&layout.snapshot(true))?
+        ],
     )?;
     tx.execute(
         "DELETE FROM publications WHERE version <= ?1",
@@ -317,115 +469,77 @@ mod tests {
 
     #[test]
     fn reject_bad_layouts() {
-        let mut l = Layout::default();
-        assert!(l.valid());
-        l.cards.push(l.cards[0].clone());
-        assert!(!l.valid());
-        l.cards.pop();
-        l.cards[1].metric = "bogus".into();
-        assert!(!l.valid());
-        l.cards[1].metric = "cpu".into();
-        l.cards[1].color = "red".into();
-        assert!(!l.valid());
+        let mut layout = Layout::default();
+        assert!(layout.valid());
+        let cards = &mut layout.dashboards.portrait.pages[0].cards;
+        cards.push(cards[0].clone());
+        assert!(!layout.valid());
+        let cards = &mut layout.dashboards.portrait.pages[0].cards;
+        cards.pop();
+        cards[1].metric = "bogus".into();
+        assert!(!layout.valid());
+        let cards = &mut layout.dashboards.portrait.pages[0].cards;
+        cards[1].metric = "cpu".into();
+        cards[1].color = "red".into();
+        assert!(!layout.valid());
     }
 
     #[test]
-    fn freeform_and_landscape_raise_the_required_protocol_independently() -> Result<()> {
-        let mut layout = Layout::default();
+    fn migrated_layout_preserves_legacy_reads_until_first_publication() -> Result<()> {
+        let mut legacy = LegacyLayout::default();
+        legacy.cards[1].id = "wide-1".into();
+        let layout = Layout::from_storage(&serde_json::to_string(&legacy)?)?;
         assert_eq!(layout.protocol(), 1);
-        let legacy = serde_json::to_value(&layout)?;
-        assert!(legacy.get("landscape").is_none());
-        assert!(legacy["cards"][0].get("rect").is_none());
-        layout.orientation = Orientation::ReverseLandscape;
-        assert_eq!(layout.protocol(), 3);
-
-        let mut card = layout.cards[0].clone();
-        card.id = "wide-cpu".into();
-        layout.landscape = Some(vec![card]);
-        assert!(layout.valid());
-        assert_eq!(layout.protocol(), 5);
-        let json = serde_json::to_value(&layout)?;
-        assert_eq!(json["orientation"], "reverseLandscape");
-        assert_eq!(json["landscape"][0]["id"], "wide-cpu");
-        let decoded: Layout = serde_json::from_value(json)?;
-        assert!(decoded.valid());
-        assert_eq!(decoded.protocol(), 5);
-
-        layout.landscape = None;
-        for card in &mut layout.cards {
-            card.rect = Some(Rect {
-                x: 850,
-                y: 0,
-                w: 150,
-                h: 1000,
-            });
-        }
-        assert!(layout.valid());
-        assert_eq!(layout.protocol(), 5);
+        assert_eq!(layout.for_client(5), serde_json::to_value(legacy)?);
+        let json = layout.for_client(PANEL_PROTOCOL);
+        assert!(json.get("cards").is_none());
+        assert_eq!(
+            json["dashboards"]["landscape"]["pages"][0]["cards"][0]["id"],
+            "wide-2"
+        );
+        let publication: Layout = serde_json::from_value(json)?;
+        assert!(publication.valid());
+        assert_eq!(publication.protocol(), PANEL_PROTOCOL);
         Ok(())
     }
 
     #[test]
-    fn validates_card_counts_ids_and_rectangles_for_each_orientation() {
+    fn validates_card_rectangles_independently_per_page() {
         let mut layout = Layout::default();
-        let make_cards = |prefix: &str, count| {
-            (0..count)
-                .map(|i| {
-                    let mut card = Layout::default().cards.remove(0);
-                    card.id = format!("{prefix}-{i}");
-                    card
-                })
-                .collect::<Vec<_>>()
-        };
-        layout.cards = make_cards("portrait", 12);
-        layout.landscape = Some(make_cards("landscape", 12));
-        assert!(layout.valid());
-        let portrait_id = layout.cards[0].id.clone();
-        layout.landscape.as_mut().unwrap()[0].id = portrait_id;
-        assert!(!layout.valid());
-        layout.landscape = Some(make_cards("landscape", 13));
-        assert!(!layout.valid());
-        layout.landscape = Some(vec![]);
-        assert!(!layout.valid());
-
-        let mut cards = make_cards("landscape", 2);
         let rect = Rect {
             x: 516,
             y: 850,
             w: 484,
             h: 150,
         };
-        cards[0].rect = Some(rect);
-        layout.landscape = Some(cards.clone());
-        assert!(!layout.valid());
+        layout.dashboards.landscape.pages[0]
+            .cards
+            .iter_mut()
+            .for_each(|card| card.rect = Some(rect));
+        assert!(layout.valid());
         for invalid in [
             Rect { y: 851, ..rect },
             Rect { w: 149, ..rect },
             Rect { x: 65535, ..rect },
         ] {
-            cards[1].rect = Some(invalid);
-            layout.landscape = Some(cards.clone());
+            layout.dashboards.landscape.pages[0].cards[1].rect = Some(invalid);
             assert!(!layout.valid());
         }
-        cards[1].rect = Some(rect);
-        layout.landscape = Some(cards);
-        assert!(layout.valid());
+        layout.dashboards.landscape.pages[0].cards[1].rect = None;
+        assert!(!layout.valid());
     }
 
     #[test]
-    fn new_fields_accept_only_card_arrays_and_integer_rectangles() -> Result<()> {
+    fn layout_storage_validates_the_wire_shape_and_integer_rectangles() -> Result<()> {
         let mut wire = serde_json::to_value(Layout::default())?;
         for rect in [
             json!(null),
             json!({"x": 1.5, "y":0, "w":250,"h":250}),
             json!({"x":-1,"y":0,"w":250,"h":250}),
         ] {
-            wire["cards"][0]["rect"] = rect;
+            wire["dashboards"]["portrait"]["pages"][0]["cards"][0]["rect"] = rect;
             assert!(serde_json::from_value::<Layout>(wire.clone()).is_err());
         }
-        wire["cards"][0].as_object_mut().unwrap().remove("rect");
-        wire["landscape"] = json!(null);
-        assert!(serde_json::from_value::<Layout>(wire).is_err());
         Ok(())
     }
 

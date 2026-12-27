@@ -1,0 +1,69 @@
+package dev.phonebox.panel
+
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+
+internal data class PanelLayout(val version: Long, val json: JSONObject) {
+    fun firstPageCards(landscape: Boolean): JSONArray {
+        val orientation = if (landscape) "landscape" else "portrait"
+        if (json.has("dashboards")) {
+            return json.getJSONObject("dashboards").getJSONObject(orientation)
+                .getJSONArray("pages").getJSONObject(0).getJSONArray("cards")
+        }
+        return (if (landscape) json.optJSONArray("landscape") else null) ?: json.getJSONArray("cards")
+    }
+
+    companion object {
+        private val identifier = Regex("[A-Za-z0-9-]{1,47}")
+
+        fun decode(json: JSONObject, paged: Boolean): PanelLayout {
+            val version = when (val raw = json.opt("version")) {
+                is Int -> raw.toLong()
+                is Long -> raw
+                else -> 0L
+            }
+            if (version !in 1L..9_007_199_254_740_991L) throw JSONException("Invalid publication version")
+            val cardIds = mutableSetOf<String>()
+            if (paged) {
+                val dashboards = json.getJSONObject("dashboards")
+                if (dashboards.length() != 2 || json.has("cards") || json.has("landscape")) {
+                    throw JSONException("Invalid dashboard layout")
+                }
+                val pageIds = mutableSetOf<String>()
+                for (orientation in listOf("portrait", "landscape")) {
+                    val pages = dashboards.getJSONObject(orientation).getJSONArray("pages")
+                    if (pages.length() !in 1..32) throw JSONException("Invalid page count")
+                    for (index in 0 until pages.length()) {
+                        val page = pages.getJSONObject(index)
+                        checkId(page, pageIds)
+                        val name = page.opt("name") as? String ?: throw JSONException("Missing page name")
+                        if (name.isBlank() || name.codePointCount(0, name.length) > 64 ||
+                            name.any { Character.isISOControl(it) }) throw JSONException("Invalid page name")
+                        checkCards(page.getJSONArray("cards"), cardIds, allowEmpty = true)
+                    }
+                }
+            } else {
+                if (json.has("dashboards")) throw JSONException("Unexpected dashboard layout")
+                checkCards(json.getJSONArray("cards"), cardIds, allowEmpty = false)
+                if (json.has("landscape")) checkCards(json.getJSONArray("landscape"), cardIds, allowEmpty = false)
+            }
+            return PanelLayout(version, json)
+        }
+
+        private fun checkId(item: JSONObject, seen: MutableSet<String>) {
+            val id = item.opt("id") as? String ?: throw JSONException("Missing identifier")
+            if (!identifier.matches(id) || !seen.add(id)) throw JSONException("Invalid or duplicate identifier")
+        }
+
+        private fun checkCards(cards: JSONArray, seen: MutableSet<String>, allowEmpty: Boolean) {
+            if (cards.length() > 12 || (!allowEmpty && cards.length() == 0)) throw JSONException("Invalid card count")
+            for (index in 0 until cards.length()) {
+                val card = cards.getJSONObject(index)
+                checkId(card, seen)
+                if (card.opt("metric") !is String || card.opt("label") !is String ||
+                    card.opt("color") !is String || card.opt("bar") !is Boolean) throw JSONException("Invalid card")
+            }
+        }
+    }
+}

@@ -25,7 +25,8 @@ import javax.net.ssl.X509TrustManager
 private const val HOST = "127.0.0.1"
 private const val PORT = 43821
 private const val PROTOCOL_HEADER = "X-PhoneBox-Protocol"
-private const val CURRENT_PROTOCOL = "5"
+private const val CURRENT_PROTOCOL = "6"
+private const val PREVIOUS_PROTOCOL = "5"
 private const val LEGACY_PROTOCOL = "4"
 private const val MAX_LAYOUT_BYTES = 1_048_576L
 
@@ -97,10 +98,12 @@ internal class PanelTransport(private val pairing: Pairing, private val port: In
     }
 
     fun fetchLayout(): LayoutResponse {
-        // An agent from 0.4 treats an unknown protocol as version 1. Only
-        // retry a version mismatch, with the same pinned client and token.
-        val response = fetchLayout(CURRENT_PROTOCOL)
-        return if (response.code == 426) fetchLayout(LEGACY_PROTOCOL) else response
+        // Older agents treat unknown protocols as version 1.
+        for (protocol in listOf(CURRENT_PROTOCOL, PREVIOUS_PROTOCOL, LEGACY_PROTOCOL)) {
+            val response = fetchLayout(protocol)
+            if (response.code != 426 || protocol == LEGACY_PROTOCOL) return response
+        }
+        error("No layout protocol selected")
     }
 
     private fun fetchLayout(protocol: String): LayoutResponse {
@@ -110,10 +113,14 @@ internal class PanelTransport(private val pairing: Pairing, private val port: In
 
             val source = response.body?.source() ?: throw IOException("Missing layout body")
             if (source.request(MAX_LAYOUT_BYTES + 1)) throw IOException("Layout exceeds size limit")
-            val json = JSONObject(source.readUtf8())
-            json.getJSONArray("cards")
-            eventProtocol = if (response.header(PROTOCOL_HEADER) == CURRENT_PROTOCOL) CURRENT_PROTOCOL else LEGACY_PROTOCOL
-            LayoutResponse(response.code, PanelLayout(json.getLong("version"), json))
+            val negotiated = when (response.header(PROTOCOL_HEADER)) {
+                CURRENT_PROTOCOL -> CURRENT_PROTOCOL
+                PREVIOUS_PROTOCOL -> PREVIOUS_PROTOCOL
+                else -> LEGACY_PROTOCOL
+            }
+            val layout = PanelLayout.decode(JSONObject(source.readUtf8()), negotiated == CURRENT_PROTOCOL)
+            eventProtocol = negotiated
+            LayoutResponse(response.code, layout)
         }
     }
 
@@ -131,7 +138,6 @@ internal class PanelTransport(private val pairing: Pairing, private val port: In
     }
 }
 
-internal data class PanelLayout(val version: Long, val json: JSONObject)
 internal data class LayoutResponse(val code: Int, val layout: PanelLayout? = null)
 internal class ChangedCertificateException : CertificateException("The paired certificate changed")
 

@@ -6,11 +6,11 @@ import { arrangeCards, clampRect } from './geometry';
 import { Icon, metricIcon } from './icons';
 import { MonitoringDialog } from './monitoring-dialog';
 import {
-  cardLimit, cardsForView, colors, confirmPublication, defaultMonitoring, descriptorLabel, editCards, initialView,
+  addPage, cardLimit, colors, confirmPublication, defaultMonitoring, descriptorLabel, editCards, initialView,
   isDirty, isLayout, isProcessName, layoutForPublication, legacyCatalog, mergeMonitoring, metricGroupLabel,
-  moveCard, orientations, receiveLayout, recordEdit, requiredPanelProtocol, travelHistory, watchedProcessMetric,
+  moveCard, orientations, pageForView, pageLimit, panelProtocol, receiveLayout, recordEdit, travelHistory, watchedProcessMetric,
   type AgentState, type Card, type Draft, type DraftHistory, type Layout, type MetricDescriptor,
-  type Orientation, type Rect, type ViewOrientation,
+  type Orientation, type Page, type Rect, type ViewOrientation,
 } from './model';
 import './editor.css';
 
@@ -25,7 +25,8 @@ function Editor() {
   const orientation = draft?.orientation ?? 'auto';
   const view = history.view ?? initialView(draft?.saved.orientation);
   const landscape = view === 'landscape';
-  const [selection, setSelection] = useState<Partial<Record<ViewOrientation, string>>>({});
+  const [pageSelection, setPageSelection] = useState<Partial<Record<ViewOrientation, string>>>({});
+  const [selection, setSelection] = useState<Partial<Record<string, string>>>({});
   const [showGrid, setShowGrid] = useState(true);
   const [snap, setSnap] = useState(true);
   const [showPairing, setShowPairing] = useState(false);
@@ -72,18 +73,22 @@ function Editor() {
     };
   }, [client]);
 
-  const cards = draft ? cardsForView(draft, view) : [];
+  const pages = draft?.dashboards[view].pages ?? [];
+  const page = draft ? pageForView(draft, view, pageSelection[view]) : undefined;
+  const pageId = page?.id;
+  const cards = page?.cards ?? [];
+  const publishedCards = draft?.saved.dashboards[view].pages.find(item => item.id === pageId)?.cards ?? [];
   const positioned = !!cards[0]?.rect;
   const catalog = agent?.catalog ?? legacyCatalog;
   const monitorCatalog = catalog.filter(metric => metric.intervals);
-  const active = cards.find(card => card.id === selection[view]) ?? cards[0];
+  const active = cards.find(card => pageId && card.id === selection[pageId]) ?? cards[0];
   const activeIndex = cards.indexOf(active);
   const activeDescriptor = catalog.find(item => item.id === active?.metric);
   const pickerCard = picker?.mode === 'change' ? cards.find(card => card.id === picker.cardId) : undefined;
   const connected = connection === 'ready';
   const phoneOnline = connected && agent?.connected;
   const upgradeRequired = phoneOnline && agent?.panelProtocol != null
-    && !!draft && agent.panelProtocol < requiredPanelProtocol(draft.cards, orientation, draft.monitoring, draft.landscape);
+    && !!draft && agent.panelProtocol < panelProtocol;
   const dirty = !!draft && isDirty(draft);
   const canPublish = !!draft && dirty && connected && !publishing && !upgradeRequired
     && isLayout(layoutForPublication(draft));
@@ -116,7 +121,18 @@ function Editor() {
   }
 
   function setSelectedId(id?: string) {
-    setSelection(current => ({ ...current, [view]: id }));
+    if (pageId) setSelection(current => ({ ...current, [pageId]: id }));
+  }
+
+  function selectPage(id: string) {
+    editGroup.current.active = undefined;
+    setPageSelection(current => ({ ...current, [view]: id }));
+  }
+
+  function createPage() {
+    const id = crypto.randomUUID();
+    commit(current => addPage(current, view, id), view);
+    selectPage(id);
   }
 
   function commit(update: (draft: Draft) => Draft, editView?: ViewOrientation, group?: number) {
@@ -125,7 +141,7 @@ function Editor() {
   }
 
   function changeCards(update: (cards: Card[]) => Card[], group?: number) {
-    commit(current => editCards(current, view, update), view, group);
+    commit(current => editCards(current, view, update, pageId), view, group);
   }
 
   function chooseMetric(option: MetricDescriptor) {
@@ -163,10 +179,9 @@ function Editor() {
   }
 
   function removeCard(id: string) {
-    if (cards.length <= 1) return;
     const index = cards.findIndex(card => card.id === id);
     setSelectedId(cards[index + 1]?.id ?? cards[index - 1]?.id);
-    changeCards(current => current.length > 1 ? current.filter(card => card.id !== id) : current);
+    changeCards(current => current.filter(card => card.id !== id));
   }
 
   function reorderCard(id: string, to: number) {
@@ -284,8 +299,21 @@ function Editor() {
       </div>}
 
       <div className="workspace">
-        <CardList key={`list-${view}`} cards={cards} catalog={catalog} selected={active?.id} onSelect={setSelectedId}
-          onAdd={() => setPicker({ mode: 'add' })} onReorder={reorderCard} />
+        <aside className="workspace-side layout-sidebar" aria-label="Дашборд">
+          <div className="dashboard-editor">
+            <div className="orientation-controls" role="group" aria-label="Ориентация дашборда">
+              {(['portrait', 'landscape'] as const).map(option => <button type="button" key={option}
+                disabled={!draft} aria-pressed={view === option}
+                onClick={() => setHistory(current => ({ ...current, view: option }))}>
+                <Icon name="phone" size={17} className={option === 'landscape' ? 'phone-landscape' : undefined} />
+                {option === 'landscape' ? 'Горизонтальный' : 'Вертикальный'}
+              </button>)}
+            </div>
+            <PageList pages={pages} selected={pageId} onSelect={selectPage} onAdd={createPage} disabled={!draft} />
+          </div>
+          <CardList key={pageId} cards={cards} catalog={catalog} selected={active?.id} onSelect={setSelectedId}
+            onAdd={() => setPicker({ mode: 'add' })} onReorder={reorderCard} disabled={!draft} />
+        </aside>
         <section className="preview" aria-label="Предпросмотр">
           <div className="preview-toolbar">
             <span className="section-title"><Icon name="monitor" size={17} />Предпросмотр</span>
@@ -295,17 +323,6 @@ function Editor() {
             </div>
           </div>
           <div className="preview-settings">
-            <div className="preview-setting">
-              <span id="view-label">Редактируемый вид</span>
-              <div className="orientation-controls" role="group" aria-labelledby="view-label">
-                {(['portrait', 'landscape'] as const).map(option => <button type="button" key={option}
-                  disabled={!draft} aria-pressed={view === option}
-                  onClick={() => setHistory(current => ({ ...current, view: option }))}>
-                  <Icon name="phone" size={17} className={option === 'landscape' ? 'phone-landscape' : undefined} />
-                  {option === 'landscape' ? 'Горизонтальный' : 'Вертикальный'}
-                </button>)}
-              </div>
-            </div>
             <label className="preview-setting">Поворот телефона
               <select disabled={!draft} value={orientation} onChange={event => {
                 const next = event.currentTarget.value as Orientation;
@@ -316,7 +333,7 @@ function Editor() {
             </label>
             <div className="preview-setting placement-setting">
               <label>Размещение
-                <select disabled={!draft} value={positioned ? 'free' : 'auto'}
+                <select disabled={!cards.length} value={positioned ? 'free' : 'auto'}
                   onChange={event => setPositioned(event.currentTarget.value === 'free')}>
                   <option value="auto">Автоматическое</option><option value="free">Свободное</option>
                 </select>
@@ -331,7 +348,7 @@ function Editor() {
           </div>
           <div className={`preview-stage ${view}${positioned ? ' free-placement' : ''}`}>
             <div className="device-shell"><div className="device-screen">
-              {draft ? <Dashboard key={view} cards={cards} catalog={catalog} published={cardsForView(draft.saved, view)}
+              {draft ? <Dashboard key={pageId} cards={cards} catalog={catalog} published={publishedCards}
                 monitoring={draft.saved.monitoring}
                 metrics={connected ? agent?.metrics ?? null : null} media={connected ? agent?.media ?? null : null}
                 selected={active?.id} onSelect={setSelectedId} landscape={landscape}
@@ -343,8 +360,8 @@ function Editor() {
             {dirty ? 'Есть неопубликованные изменения' : draft ? 'Макет опубликован' : 'Ожидание макета'}
           </div>
         </section>
-        <Inspector key={`inspector-${view}`} card={active} descriptor={activeDescriptor} processInput={processInput}
-          canRemove={cards.length > 1} index={activeIndex} count={cards.length}
+        <Inspector key={pageId} card={active} descriptor={activeDescriptor} processInput={processInput}
+          canRemove={cards.length > 0} index={activeIndex} count={cards.length}
           onRectChange={updateRect} onEditStart={() => { editGroup.current.active = ++editGroup.current.count; }}
           onEditEnd={() => { editGroup.current.active = undefined; }}
           onChooseMetric={cardId => setPicker({ mode: 'change', cardId })} onChange={updateCard} onMove={reorderCard} onRemove={removeCard} />
@@ -385,15 +402,33 @@ function errorText(error: unknown, fallback: string) {
   return error instanceof AgentError && error.message ? error.message : fallback;
 }
 
-function CardList({ cards, catalog, selected, onSelect, onAdd, onReorder }: {
+function PageList({ pages, selected, onSelect, onAdd, disabled }: {
+  pages: Page[]; selected?: string; onSelect: (id: string) => void; onAdd: () => void; disabled: boolean;
+}) {
+  return <section aria-labelledby="pages-title">
+    <div className="side-heading">
+      <h2 className="section-title" id="pages-title">Страницы</h2>
+      <button type="button" className="icon-button" title="Добавить страницу" aria-label="Добавить страницу"
+        disabled={disabled || pages.length >= pageLimit} onClick={onAdd}><Icon name="plus" size={17} /></button>
+    </div>
+    <ul className="page-list">
+      {pages.map(page => <li key={page.id}>
+        <button type="button" className="page-option" aria-pressed={page.id === selected}
+          onClick={() => onSelect(page.id)}>{page.name}</button>
+      </li>)}
+    </ul>
+  </section>;
+}
+
+function CardList({ cards, catalog, selected, onSelect, onAdd, onReorder, disabled }: {
   cards: Card[]; catalog: MetricDescriptor[]; selected?: string; onSelect: (id: string) => void;
-  onAdd: () => void; onReorder: (id: string, index: number) => void;
+  onAdd: () => void; onReorder: (id: string, index: number) => void; disabled: boolean;
 }) {
   const [dragId, setDragId] = useState<string>();
   const [dragTarget, setDragTarget] = useState<string>();
   const closeDrag = () => { setDragId(undefined); setDragTarget(undefined); };
 
-  return <section className="workspace-side cards-panel" aria-labelledby="cards-title">
+  return <section className="cards-panel" aria-labelledby="cards-title">
     <div className="side-heading"><h2 className="section-title" id="cards-title"><Icon name="grid" size={17} />Карточки</h2><span className="card-count">{cards.length} / {cardLimit}</span></div>
     <ul className="card-list">
       {cards.map((card, index) => <li key={card.id} draggable
@@ -422,7 +457,7 @@ function CardList({ cards, catalog, selected, onSelect, onAdd, onReorder }: {
         </button>
       </li>)}
     </ul>
-    <button type="button" className="button add-button" disabled={!cards.length || cards.length >= cardLimit}
+    <button type="button" className="button add-button" disabled={disabled || cards.length >= cardLimit}
       aria-haspopup="dialog" onClick={onAdd}><Icon name="plus" size={17} />Добавить карточку</button>
   </section>;
 }

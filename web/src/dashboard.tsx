@@ -13,10 +13,10 @@ export type ObserveMetric = (element: HTMLElement, id: string) => () => void;
 type OnArrange = (cards: Card[], changedId: string) => void;
 
 export function Dashboard({ cards, metrics, media = null, mediaControls, selected, onSelect, catalog = legacyCatalog,
-  published, monitoring = defaultMonitoring, observeMetric, landscape = false, snap = false, showGrid = false, onArrange }: {
+  published, monitoring = defaultMonitoring, observeMetric, landscape = false, snap = false, showGrid = false, onArrange, navigation }: {
   cards: Card[]; metrics: Metrics | null; media?: MediaState | null; mediaControls?: MediaControls;
   selected?: string; onSelect?: (id: string) => void; catalog?: MetricDescriptor[]; published?: Card[];
-  monitoring?: Monitoring; observeMetric?: ObserveMetric; landscape?: boolean; snap?: boolean; showGrid?: boolean; onArrange?: OnArrange;
+  monitoring?: Monitoring; observeMetric?: ObserveMetric; landscape?: boolean; snap?: boolean; showGrid?: boolean; onArrange?: OnArrange; navigation?: ReactNode;
 }) {
   const publishedKeys = published && new Set(published.map(metricKey));
   const publishedCharts = published && new Set(published.filter(card => card.chart).map(metricKey));
@@ -39,7 +39,7 @@ export function Dashboard({ cards, metrics, media = null, mediaControls, selecte
       selected={selected === card.id} onClick={select} minutes={monitoring.minutes}
       chartWaiting={chartWaiting} observeMetric={observeMetric} />;
   });
-  return <section className={`dashboard${landscape ? ' is-landscape' : ''}${positioned ? ' is-positioned' : ''}`} aria-label="Панель мониторинга">
+  return <section className={`dashboard${landscape ? ' is-landscape' : ''}${positioned ? ' is-positioned' : ''}${navigation ? ' has-page-navigation' : ''}`} aria-label="Панель мониторинга">
     <header className="dashboard-header">
       <div className="dashboard-title"><Icon name="logo" size={23} />Phone Box</div>
       <span className={`dashboard-status${live ? ' is-live' : ''}`}>
@@ -51,6 +51,7 @@ export function Dashboard({ cards, metrics, media = null, mediaControls, selecte
       : <div className={`dashboard-field${cards.length >= 4 ? ' is-dense' : ''}`}>
         <div className={cards.length >= 4 ? 'dashboard-grid dense' : 'dashboard-grid'} data-count={cards.length}>{contents}</div>
       </div>}
+    {navigation}
   </section>;
 }
 

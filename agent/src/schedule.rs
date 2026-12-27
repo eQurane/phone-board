@@ -334,10 +334,10 @@ mod tests {
             .unwrap(),
             ..Default::default()
         };
-        let mut gpu = l.cards[0].clone();
+        let mut gpu = l.dashboards.portrait.pages[0].cards[0].clone();
         gpu.metric = "gpu".into();
         gpu.id = "new".into();
-        l.cards.push(gpu);
+        l.dashboards.portrait.pages[0].cards.push(gpu);
         let mut view = Viewport {
             visible: true,
             cards: ["ram".into(), "new".into()].into(),
@@ -361,17 +361,16 @@ mod tests {
         assert!(!awaiting.display);
         assert_eq!(ids(&awaiting), ["cpu", "net.rx"]);
         assert_eq!(ids(&Plan::new(&l, Screen::Disconnected)), ["cpu", "net.rx"]);
-        assert_eq!(l.protocol(), 4);
     }
 
     #[test]
     fn orientation_switch_replaces_visible_sources_and_keeps_always_sources() {
         let mut layout = Layout::default();
-        let mut wide = layout.cards[0].clone();
+        let mut wide = layout.dashboards.portrait.pages[0].cards[0].clone();
         wide.id = "wide-network".into();
         wide.metric = "net.rx".into();
         wide.chart = true;
-        layout.landscape = Some(vec![wide]);
+        layout.dashboards.landscape.pages[0].cards = vec![wide];
         layout.monitoring.rules.insert(
             "cpu".into(),
             Rule {
@@ -404,12 +403,13 @@ mod tests {
     #[test]
     fn custom_intervals_deduplicate_and_do_not_drift() {
         let mut l = Layout::default();
-        l.cards[0].metric = "net.rx".into();
-        l.cards[1].metric = "net.tx".into();
+        l.dashboards.landscape.pages[0].cards.clear();
+        l.dashboards.portrait.pages[0].cards[0].metric = "net.rx".into();
+        l.dashboards.portrait.pages[0].cards[1].metric = "net.tx".into();
         for i in 0..4 {
-            let mut copy = l.cards[0].clone();
+            let mut copy = l.dashboards.portrait.pages[0].cards[0].clone();
             copy.id = format!("c{i}");
-            l.cards.push(copy);
+            l.dashboards.portrait.pages[0].cards.push(copy);
         }
         l.monitoring = serde_json::from_value(json!({"profile":"custom","rules":{
             "net.rx":{"mode":"visible","intervalMs":500},
@@ -455,17 +455,15 @@ mod tests {
             assert!(!settings.valid());
         }
         let mut l = Layout::default();
-        assert_eq!(l.protocol(), 1);
-        l.cards[0].chart = true;
+        l.dashboards.portrait.pages[0].cards[0].chart = true;
         assert!(l.valid());
-        assert_eq!(l.protocol(), 4);
-        l.cards[0].metric = "cpu.model".into();
+        l.dashboards.portrait.pages[0].cards[0].metric = "cpu.model".into();
         assert!(!l.valid());
     }
     #[test]
     fn pause_removes_stale_values_and_splits_history() {
         let mut l = Layout::default();
-        l.cards[1].chart = true;
+        l.dashboards.portrait.pages[0].cards[1].chart = true;
         let plan = Plan::new(&l, Screen::All);
         let mut store = Store::default();
         let data = Values::from([("ram".into(), json!({"value":51.0,"unit":"%"}))]);

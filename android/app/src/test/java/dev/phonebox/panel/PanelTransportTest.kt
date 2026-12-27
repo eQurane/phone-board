@@ -71,7 +71,7 @@ class PanelTransportTest {
                 assertEquals(version, next("layout").getLong("version"))
                 val published = requireNotNull(transport.fetchLayout().layout)
                 assertEquals(version, published.version)
-                val cards = published.json.getJSONArray("cards")
+                val cards = published.firstPageCards(false)
                 val ids = JSONArray()
                 for (index in 0 until cards.length()) ids.put(cards.getJSONObject(index).getString("id"))
                 val request = JSONObject().put("type", "visibility").put("version", published.version)
@@ -80,27 +80,27 @@ class PanelTransportTest {
                 return published
             }
             subscribeToLayout(1L)
-            assertEquals(5, admin("state").getInt("panelProtocol"))
+            assertEquals(6, admin("state").getInt("panelProtocol"))
             val metrics = next("metrics").getJSONObject("metrics")
             assertTrue(metrics.getDouble("cpu") in 0.0..100.0)
             assertTrue(metrics.getLong("totalMiB") > 0)
-            layout.json.getJSONArray("cards").getJSONObject(0)
+            layout.firstPageCards(false).getJSONObject(0)
                 .put("metric", "ram.used").put("label", "Проверка").put("chart", true)
-            val wide = JSONObject(layout.json.getJSONArray("cards").getJSONObject(0).toString())
+            val wide = JSONObject(layout.firstPageCards(false).getJSONObject(0).toString())
                 .put("id", "wide").put("rect", JSONObject("""{"x":100,"y":0,"w":900,"h":1000}"""))
-            layout.json.put("landscape", JSONArray().put(wide))
+            layout.json.getJSONObject("dashboards").getJSONObject("landscape")
+                .getJSONArray("pages").getJSONObject(0).put("cards", JSONArray().put(wide))
             admin("publish", layout.json)
             val published = subscribeToLayout(2L)
-            assertEquals(900, published.json.getJSONArray("landscape").getJSONObject(0).getJSONObject("rect").getInt("w"))
+            assertEquals(900, published.firstPageCards(true).getJSONObject(0).getJSONObject("rect").getInt("w"))
             val ram = generateSequence { next("metrics").getJSONObject("metrics").getJSONObject("values") }
                 .take(5).mapNotNull { it.optJSONObject("ram.used") }.first()
             assertTrue(ram.getDouble("value") > 0)
             assertEquals("ГиБ", ram.getString("unit"))
             assertNotNull(ram.getJSONArray("series"))
-            assertEquals("Проверка", published.json
-                .getJSONArray("cards").getJSONObject(0).getString("label"))
+            assertEquals("Проверка", published.firstPageCards(false).getJSONObject(0).getString("label"))
             val mediaLayout = published.json
-            mediaLayout.getJSONArray("cards").getJSONObject(0)
+            published.firstPageCards(false).getJSONObject(0)
                 .put("metric", "media.mixer").put("bar", false).put("chart", false)
             admin("publish", mediaLayout)
             subscribeToLayout(3L)
@@ -112,6 +112,33 @@ class PanelTransportTest {
             val ack = next("ack")
             assertEquals(5, ack.getInt("id"))
             assertFalse(ack.getBoolean("ok"))
+            fun makeDashboard(prefix: String): JSONObject {
+                val pages = JSONArray()
+                repeat(32) { page ->
+                    val cards = JSONArray()
+                    repeat(12) { card ->
+                        cards.put(JSONObject().put("id", "$prefix-$page-$card").put("metric", "cpu")
+                            .put("label", "Загрузка процессора").put("color", "#70e3ba").put("bar", true))
+                    }
+                    pages.put(JSONObject().put("id", "$prefix-$page").put("name", "Страница "+(page + 1)).put("cards", cards))
+                }
+                return JSONObject().put("pages", pages)
+            }
+            val maximum = JSONObject().put("version", 3).put("dashboards",
+                JSONObject().put("portrait", makeDashboard("portrait")).put("landscape", makeDashboard("landscape")))
+            assertTrue(maximum.toString().toByteArray().size > 32_768)
+            admin("publish", maximum)
+            val full = subscribeToLayout(4L)
+            val dashboards = full.json.getJSONObject("dashboards")
+            for (view in listOf("portrait", "landscape")) {
+                val pages = dashboards.getJSONObject(view).getJSONArray("pages")
+                assertEquals(32, pages.length())
+                repeat(pages.length()) { page ->
+                    val cards = pages.getJSONObject(page).getJSONArray("cards")
+                    assertEquals(12, cards.length())
+                    assertEquals("$view-$page-11", cards.getJSONObject(11).getString("id"))
+                }
+            }
             ws.cancel()
             val wrong = PanelTransport(Pairing(pair.token, byteArrayOf(0)), port)
             try {
