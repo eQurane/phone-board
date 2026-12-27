@@ -12,6 +12,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -25,7 +26,7 @@ class PanelTransportTest {
         val exe = System.getenv("PHONEBOX_EXE")
         assumeTrue(!exe.isNullOrEmpty())
         val dir = Files.createTempDirectory("phonebox-jvm").toFile()
-        val agent = ProcessBuilder(exe, "--headless", "--no-adb")
+        val agent = ProcessBuilder(exe, "--headless", "--no-adb", "--exit-on-eof")
             .redirectError(ProcessBuilder.Redirect.INHERIT)
             .apply { environment()["PHONEBOX_TEST_PROFILE"] = dir.absolutePath }.start()
         var client: PanelTransport? = null
@@ -66,20 +67,51 @@ class PanelTransportTest {
                 }
                 error("Expected $type")
             }
-            assertEquals(1L, next("layout").getLong("version"))
+            fun subscribeToLayout(version: Long): PanelLayout {
+                assertEquals(version, next("layout").getLong("version"))
+                val published = requireNotNull(transport.fetchLayout().layout)
+                assertEquals(version, published.version)
+                val cards = published.json.getJSONArray("cards")
+                val ids = JSONArray()
+                for (index in 0 until cards.length()) ids.put(cards.getJSONObject(index).getString("id"))
+                val request = JSONObject().put("type", "visibility").put("version", published.version)
+                    .put("visible", true).put("cards", ids)
+                assertTrue(ws.send(requireNotNull(PanelMediaProtocol.request(request.toString()))))
+                return published
+            }
+            subscribeToLayout(1L)
+            assertEquals(5, admin("state").getInt("panelProtocol"))
             val metrics = next("metrics").getJSONObject("metrics")
             assertTrue(metrics.getDouble("cpu") in 0.0..100.0)
             assertTrue(metrics.getLong("totalMiB") > 0)
             layout.json.getJSONArray("cards").getJSONObject(0)
-                .put("metric", "ram.used").put("label", "Проверка")
+                .put("metric", "ram.used").put("label", "Проверка").put("chart", true)
+            val wide = JSONObject(layout.json.getJSONArray("cards").getJSONObject(0).toString())
+                .put("id", "wide").put("rect", JSONObject("""{"x":100,"y":0,"w":900,"h":1000}"""))
+            layout.json.put("landscape", JSONArray().put(wide))
             admin("publish", layout.json)
-            assertEquals(2L, next("layout").getLong("version"))
-            val values = generateSequence { next("metrics").getJSONObject("metrics").getJSONObject("values") }
-                .take(5).first { it.has("ram.used") }
-            assertTrue(values.getJSONObject("ram.used").getDouble("value") > 0)
-            assertEquals("ГиБ", values.getJSONObject("ram.used").getString("unit"))
-            assertEquals("Проверка", transport.fetchLayout().layout!!.json
+            val published = subscribeToLayout(2L)
+            assertEquals(900, published.json.getJSONArray("landscape").getJSONObject(0).getJSONObject("rect").getInt("w"))
+            val ram = generateSequence { next("metrics").getJSONObject("metrics").getJSONObject("values") }
+                .take(5).mapNotNull { it.optJSONObject("ram.used") }.first()
+            assertTrue(ram.getDouble("value") > 0)
+            assertEquals("ГиБ", ram.getString("unit"))
+            assertNotNull(ram.getJSONArray("series"))
+            assertEquals("Проверка", published.json
                 .getJSONArray("cards").getJSONObject(0).getString("label"))
+            val mediaLayout = published.json
+            mediaLayout.getJSONArray("cards").getJSONObject(0)
+                .put("metric", "media.mixer").put("bar", false).put("chart", false)
+            admin("publish", mediaLayout)
+            subscribeToLayout(3L)
+            assertTrue(next("media").getJSONObject("media").has("mixer"))
+            val command = PanelMediaProtocol.request(
+                """{"type":"command","id":5,"version":3,"action":"volume","target":"missing-session","value":50}"""
+            )
+            assertTrue(ws.send(requireNotNull(command)))
+            val ack = next("ack")
+            assertEquals(5, ack.getInt("id"))
+            assertFalse(ack.getBoolean("ok"))
             ws.cancel()
             val wrong = PanelTransport(Pairing(pair.token, byteArrayOf(0)), port)
             try {
@@ -91,7 +123,12 @@ class PanelTransportTest {
             editorClient.connectionPool.evictAll()
             client?.close()
             if (!agent.isAlive) error("Phone Box exited unexpectedly: ${agent.exitValue()}")
-            agent.destroyForcibly().waitFor(4, TimeUnit.SECONDS)
+            agent.outputStream.close()
+            if (!agent.waitFor(8, TimeUnit.SECONDS)) {
+                agent.destroyForcibly().waitFor(4, TimeUnit.SECONDS)
+                fail("Agent shutdown timed out")
+            }
+            assertEquals(0, agent.exitValue())
             File(dir, "profile.db").delete()
             dir.delete()
         }

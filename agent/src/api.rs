@@ -1,4 +1,5 @@
 use crate::{
+    controller::{Input, Request as MediaRequest},
     monitor::Metrics,
     profile::{self, Layout},
     App,
@@ -50,7 +51,7 @@ pub fn editor(app: App) -> Router {
         .route_layer(middleware::from_fn_with_state(app.clone(), editor_auth));
     private
         .fallback(assets)
-        .layer(DefaultBodyLimit::max(16384))
+        .layer(DefaultBodyLimit::max(32768))
         .with_state(app)
 }
 pub fn phone(app: App) -> Router {
@@ -110,6 +111,9 @@ async fn assets(uri: Uri) -> Response {
 }
 async fn state(State(app): State<App>) -> Json<Value> {
     let mut s = app.data.lock().await;
+    if s.paired.is_none() && !s.active() {
+        let _ = app.wake.try_send(());
+    }
     s.last_editor = Some(Instant::now());
     let pending = s
         .pending
@@ -118,7 +122,8 @@ async fn state(State(app): State<App>) -> Json<Value> {
         .map(|p| json!({"code":p.code,"name":p.name}));
     Json(
         json!({"layout":s.layout,"metrics":*app.metrics.borrow(),"adb":s.adb,"paired":s.paired.is_some(),"connected":s.connected,"pending":pending,
-            "panelProtocol":s.panel_protocol,"catalog":crate::catalog::all().collect::<Vec<_>>()}),
+            "panelProtocol":s.panel_protocol,"panelVisible":s.viewport.as_ref().map(|v|v.visible),
+            "media":*app.controller.state.borrow(),"catalog":crate::catalog::all().map(|d|d.wire()).collect::<Vec<_>>()}),
     )
 }
 async fn publish(State(app): State<App>, Json(mut layout): Json<Layout>) -> Reply {
@@ -129,14 +134,21 @@ async fn publish(State(app): State<App>, Json(mut layout): Json<Layout>) -> Repl
     if s.layout.version != layout.version {
         return Err((StatusCode::CONFLICT, "Обновите страницу. Макет уже изменён"));
     }
-    if s.panel_protocol == Some(1) && layout.needs_v2() {
-        return Err(UPGRADE);
+    let required = layout.protocol();
+    if s.panel_protocol.is_some_and(|p| p < required) {
+        return Err(upgrade(required));
     }
     layout.version += 1;
     profile::publish(&mut s.db, &layout).map_err(|_| STORAGE)?;
     app.metrics.send_replace(None);
+    app.controller.state.send_replace(None);
     app.version.send_replace(layout.version);
+    // A background phone cannot acknowledge a new viewport before resuming.
+    if s.viewport.as_ref().is_some_and(|v| v.visible) {
+        s.viewport = None;
+    }
     s.layout = layout;
+    let _ = app.wake.try_send(());
     Ok(Json(json!({"version":s.layout.version})))
 }
 #[derive(Deserialize)]
@@ -203,6 +215,7 @@ async fn approve(State(app): State<App>, Json(req): Json<Approval>) -> Reply {
     s.db.execute("INSERT INTO kv(name,data) VALUES('pair',?1)", [&hash])
         .map_err(|_| STORAGE)?;
     s.paired = Some(hash);
+    let _ = app.wake.try_send(());
     s.pending = None;
     Ok(Json(json!({})))
 }
@@ -214,18 +227,29 @@ async fn revoke(State(app): State<App>) -> Reply {
     s.pending = None;
     s.connected = false;
     s.panel_protocol = None;
+    s.viewport = None;
+    let _ = app.wake.try_send(());
     app.session.send_modify(|n| *n += 1);
     Ok(Json(json!({})))
 }
-const UPGRADE: Error = (
-    StatusCode::UPGRADE_REQUIRED,
-    "Для новых метрик обновите APK до 0.2",
-);
-fn protocol(headers: &HeaderMap) -> u8 {
-    if headers.get("x-phonebox-protocol").is_some_and(|h| h == "2") {
-        2
+const PROTOCOL_HEADER: &str = "x-phonebox-protocol";
+
+fn upgrade(required: u8) -> Error {
+    let message = if required == 5 {
+        "Для этого макета обновите APK до 0.5"
     } else {
-        1
+        "Для этого макета обновите APK до 0.4"
+    };
+    (StatusCode::UPGRADE_REQUIRED, message)
+}
+
+fn protocol(headers: &HeaderMap) -> u8 {
+    match headers.get(PROTOCOL_HEADER).and_then(|v| v.to_str().ok()) {
+        Some("5") => 5,
+        Some("4") => 4,
+        Some("3") => 3,
+        Some("2") => 2,
+        _ => 1,
     }
 }
 async fn layout(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoResponse, Error> {
@@ -234,11 +258,12 @@ async fn layout(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoR
     if s.paired.as_ref() != Some(&hash) {
         return Err(FORBIDDEN);
     }
-    if protocol(&headers) == 1 && s.layout.needs_v2() {
-        return Err(UPGRADE);
+    let required = s.layout.protocol();
+    if protocol(&headers) < required {
+        return Err(upgrade(required));
     }
     Ok((
-        [(header::CACHE_CONTROL, "no-store")],
+        [("cache-control", "no-store"), (PROTOCOL_HEADER, "5")],
         Json(s.layout.clone()),
     ))
 }
@@ -257,8 +282,9 @@ async fn events(
     if s.paired.as_ref() != Some(&hash) {
         return Err(FORBIDDEN);
     }
-    if panel_protocol == 1 && s.layout.needs_v2() {
-        return Err(UPGRADE);
+    let required = s.layout.protocol();
+    if panel_protocol < required {
+        return Err(upgrade(required));
     }
     drop(s);
     Ok(ws
@@ -278,22 +304,49 @@ fn reading(m: Option<Metrics>) -> Option<Message> {
 fn revision(v: u64) -> Message {
     Message::Text(json!({"type":"layout","version":v}).to_string().into())
 }
+fn ack(id: u64, ok: bool) -> Message {
+    Message::Text(json!({"type":"ack","id":id,"ok":ok}).to_string().into())
+}
+
+type Frames = tokio::sync::watch::Receiver<Vec<u8>>;
+async fn next_frame(frames: &mut Option<Frames>) -> Option<Message> {
+    let Some(rx) = frames.as_mut() else {
+        return std::future::pending().await;
+    };
+    if rx.changed().await.is_err() {
+        *frames = None;
+        return None;
+    }
+    Some(Message::Binary(rx.borrow_and_update().clone().into()))
+}
+
 async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u8) {
+    // Subscribe before waking the sampler: static sources only emit once.
+    let mut metrics = app.metrics.subscribe();
     let (mut generation, id) = {
         let mut s = app.data.lock().await;
-        if s.paired.as_ref() != Some(&hash) || (panel_protocol == 1 && s.layout.needs_v2()) {
+        if s.paired.as_ref() != Some(&hash) || panel_protocol < s.layout.protocol() {
             return;
         }
         app.session.send_modify(|n| *n += 1);
         s.connected = true;
         s.panel_protocol = Some(panel_protocol);
+        s.viewport = None;
+        let _ = app.wake.try_send(());
         (app.session.subscribe(), *app.session.borrow())
     };
     let mut version = app.version.subscribe();
-    let mut metrics = app.metrics.subscribe();
+    let mut media = app.controller.state.subscribe();
+    media.mark_changed();
+    let mut frames = None;
+    let mut visible_version = None;
+    let (reply, mut acks) = tokio::sync::mpsc::channel(8);
+    let mut previous = 0;
+    let mut command_time = None;
     let mut ping = tokio::time::interval(Duration::from_secs(8));
     let mut pong = Instant::now();
     let mut msg = Some(revision(*version.borrow_and_update()));
+    let reports_visibility = panel_protocol >= 4;
     loop {
         if let Some(m) = msg {
             if *generation.borrow() != id
@@ -307,8 +360,19 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
         }
         msg = tokio::select! {
             _=generation.changed()=>break,
-            _=version.changed()=>Some(revision(*version.borrow_and_update())),
-            _=metrics.changed()=>reading(metrics.borrow_and_update().clone()),
+            _=version.changed()=>{
+                if !app.data.lock().await.layout.has("media.spectrum") ||
+                    (reports_visibility && visible_version!=Some(*app.version.borrow())) {frames=None;}
+                Some(revision(*version.borrow_and_update()))
+            },
+            Some((id,ok))=acks.recv()=>Some(ack(id,ok)),
+            _=media.changed(), if panel_protocol>=3 && (!reports_visibility || visible_version==Some(*app.version.borrow()))=>{
+                media.borrow_and_update().as_ref().map(|state|Message::Text(
+                    json!({"type":"media","media":state}).to_string().into()
+                ))
+            },
+            frame=next_frame(&mut frames), if !reports_visibility || visible_version==Some(*app.version.borrow())=>frame,
+            _=metrics.changed(), if !reports_visibility || visible_version==Some(*app.version.borrow())=>reading(metrics.borrow_and_update().clone()),
             _=ping.tick()=>{
                 if pong.elapsed()>Duration::from_secs(25){break}
                 Some(Message::Ping(Default::default()))
@@ -316,6 +380,46 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
             r=socket.recv()=>match r{
                 Some(Ok(Message::Pong(_)))=>{pong=Instant::now();None},
                 Some(Ok(Message::Ping(_)))=>None,
+                Some(Ok(Message::Text(text))) if panel_protocol>=3 && text.len()<=1024=>{
+                    match serde_json::from_str::<Input>(&text) {
+                        Ok(Input::Visibility{version:shown,visible,cards}) if reports_visibility=>{
+                            let mut s=app.data.lock().await;
+                            if *generation.borrow()!=id {break}
+                            let count=cards.len();
+                            let ids=cards.into_iter().collect::<std::collections::BTreeSet<_>>();
+                            if s.layout.version==shown && count==ids.len() && count<=12 &&
+                                ids.iter().all(|key|s.layout.all_cards().any(|c|c.id==*key)){
+                                let last=s.viewport.take().unwrap_or_default();
+                                s.viewport=Some(crate::schedule::Viewport{visible,cards:if visible{ids}else{last.cards}});
+                                visible_version=visible.then_some(shown);
+                                if !visible {frames=None;} else {media.mark_changed();}
+                                let _=app.wake.try_send(());
+                            }
+                            None
+                        }
+                        Ok(Input::Visibility{..})=>None,
+                        Ok(Input::Spectrum{visible})=>{
+                            if !visible {frames=None;}
+                            else if frames.is_none() && (!reports_visibility || visible_version==Some(*app.version.borrow())) && app.data.lock().await.layout.has("media.spectrum")
+                                && *generation.borrow()==id {
+                                frames=Some(crate::spectrum::subscribe());
+                            }
+                            None
+                        }
+                        Ok(input @ Input::Command{id:serial,..})=>{
+                            let now=Instant::now();
+                            let fresh=serial>previous && serial<=9_007_199_254_740_991;
+                            if fresh {previous=serial;}
+                            let permit=fresh && command_time.is_none_or(|t:Instant|t.elapsed()>=Duration::from_millis(30));
+                            let request=MediaRequest{session:id,received:now,input,reply:reply.clone()};
+                            if permit && app.controller.commands.try_send(request).is_ok(){
+                                command_time=Some(now);
+                                None
+                            } else {Some(ack(serial,false))}
+                        },
+                        Err(_)=>None
+                    }
+                },
                 _=>break
             }
         }
@@ -324,5 +428,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
     if *app.session.borrow() == id {
         s.connected = false;
         s.panel_protocol = None;
+        s.viewport = None;
+        let _ = app.wake.try_send(());
     }
 }

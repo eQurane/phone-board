@@ -1,6 +1,9 @@
 export type Metric = string;
 export const watchedProcessMetric = 'process.watch';
+export const mediaMetrics = ['media.player', 'media.mixer', 'media.spectrum'] as const;
+export type MediaMetric = typeof mediaMetrics[number];
 
+export type Rect = { x: number; y: number; w: number; h: number };
 export type Card = {
   id: string;
   label: string;
@@ -8,16 +11,48 @@ export type Card = {
   color: string;
   bar: boolean;
   process?: string;
+  chart?: boolean;
+  rect?: Rect;
 };
 
-export type Layout = { version: number; cards: Card[] };
-export type MetricDescriptor = { id: Metric; label: string; group: string; color: string; bar: boolean };
+export const orientations = {
+  auto: 'Авто (как в системе)',
+  portrait: 'Вертикально',
+  landscape: 'Горизонтально',
+  reversePortrait: 'Вертикально (180°)',
+  reverseLandscape: 'Горизонтально (обратно)',
+};
+export type Orientation = keyof typeof orientations;
+export type ViewOrientation = 'portrait' | 'landscape';
+export const monitoringProfiles = ['eco', 'standard', 'fast', 'custom'] as const;
+export const hiddenPolicies = ['hybrid', 'pause', 'continue'] as const;
+export const monitoringModes = ['always', 'visible', 'off'] as const;
+export type MonitoringRule = { mode: typeof monitoringModes[number]; intervalMs?: number };
+export type Monitoring = {
+  profile: typeof monitoringProfiles[number];
+  minutes: number;
+  hidden: typeof hiddenPolicies[number];
+  disconnected: boolean;
+  rules: Record<Metric, MonitoringRule>;
+};
+export const defaultMonitoring: Monitoring = {
+  profile: 'standard', minutes: 15, hidden: 'hybrid', disconnected: false, rules: {},
+};
+
+type OrientedCards = { cards: Card[]; landscape?: Card[] };
+export type Layout = OrientedCards & { version: number; orientation?: Orientation; monitoring?: Monitoring };
+export type MetricDescriptor = {
+  id: Metric; label: string; group: string; color: string; bar: boolean;
+  intervals?: [number, number, number]; chartable?: boolean;
+};
+export type SeriesPoint = [number, number | null];
 export type MetricReading = {
   value: number | string | null;
   unit: string;
   detail?: string;
   percent?: number;
   rows?: { label: string; value: string }[];
+  series?: SeriesPoint[];
 };
 export type Metrics = {
   cpu: number;
@@ -26,22 +61,46 @@ export type Metrics = {
   totalMiB: number;
   values?: Record<string, MetricReading>;
 };
+export type MediaPlayer = {
+  id: string;
+  title: string;
+  artist: string;
+  playing: boolean;
+  positionMs: number;
+  durationMs: number;
+  controls: string[];
+};
+export type MixerChannel = { id: string; label: string; volume: number; muted: boolean };
+export type MediaState = { player: MediaPlayer | null; mixer: { master: MixerChannel; apps: MixerChannel[] } | null };
+export type MediaAction = 'play' | 'pause' | 'previous' | 'next' | 'seek' | 'volume' | 'mute';
+export type MediaCommand = { action: MediaAction; target: string; value?: number };
+export type PanelRequest =
+  | ({ type: 'command'; id: number; version: number } & MediaCommand)
+  | { type: 'spectrum'; visible: boolean }
+  | { type: 'visibility'; version: number; visible: boolean; cards: string[] };
+
 export type Pending = { code: string; name: string };
 export type AgentState = {
   layout: Layout;
   metrics: Metrics | null;
+  media?: MediaState | null;
   adb: string;
   paired: boolean;
   connected: boolean;
   pending: Pending | null;
   catalog?: MetricDescriptor[];
   panelProtocol?: number | null;
+  panelVisible?: boolean | null;
 };
 
 export type PanelUpdate =
   | { type: 'layout'; layout: Layout }
   | { type: 'metrics'; metrics: Metrics }
-  | { type: 'offline' };
+  | { type: 'media'; media: MediaState }
+  | { type: 'spectrum'; bins: number[] }
+  | { type: 'ack'; id: number; ok: boolean }
+  | { type: 'offline' }
+  | { type: 'foreground' };
 
 export const cardLimit = 12;
 
@@ -50,11 +109,39 @@ export const legacyCatalog: MetricDescriptor[] = [
   { id: 'ram', label: 'Оперативная память', group: 'RAM', color: '#a9a3fa', bar: true },
 ];
 
+export function isMediaMetric(metric: Metric): metric is MediaMetric {
+  return mediaMetrics.some(item => item === metric);
+}
+
+export function initialView(orientation?: Orientation): ViewOrientation {
+  return orientation === 'landscape' || orientation === 'reverseLandscape' ? 'landscape' : 'portrait';
+}
+
+export function cardsForView(layout: OrientedCards, view: ViewOrientation): Card[] {
+  return view === 'landscape' ? layout.landscape ?? layout.cards : layout.cards;
+}
+
+export function requiredPanelProtocol(cards: Card[], orientation: Orientation, monitoring?: Monitoring, landscape?: Card[]): number {
+  if (landscape || cards.some(card => card.rect)) return 5;
+  if (cards.some(card => card.chart) || normalizeMonitoring(monitoring)) return 4;
+  if (orientation !== 'auto' || cards.some(card => isMediaMetric(card.metric))) return 3;
+  if (cards.some(card => !legacyCatalog.some(item => item.id === card.metric))) return 2;
+  return 1;
+}
+
 export const colors = ['#70e3ba', '#78cffe', '#a9a3fa', '#f0a4cd', '#ffb888', '#e6d187'];
 const numberFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
 
 export function formatMetricNumber(value: number): string {
   return numberFormat.format(value);
+}
+
+export function formatMediaTime(milliseconds: number): string {
+  const seconds = Math.floor(milliseconds / 1000);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds % 3600 / 60);
+  const tail = String(seconds % 60).padStart(2, '0');
+  return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${tail}` : `${minutes}:${tail}`;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -69,6 +156,45 @@ function isMetric(value: unknown): value is Metric {
   return typeof value === 'string' && /^[a-z][a-z0-9_.]{0,47}$/.test(value);
 }
 
+export function minimumInterval(metric: Metric): number {
+  return metric.startsWith('process.') || metric.startsWith('processes.') ? 1000 : 500;
+}
+
+export function isMonitoringInterval(metric: Metric, value: unknown): value is number {
+  return typeof value === 'number' && value >= minimumInterval(metric) && value <= 60000 && value % 500 === 0;
+}
+
+export function monitoringRule(monitoring: Monitoring, metric: Metric): MonitoringRule {
+  return Object.hasOwn(monitoring.rules, metric) ? monitoring.rules[metric] : { mode: 'visible' };
+}
+
+export function monitoringInterval(monitoring: Monitoring, metric: MetricDescriptor): number {
+  const intervals = metric.intervals ?? [0, 0, 0];
+  if (monitoring.profile === 'custom') return monitoringRule(monitoring, metric.id).intervalMs ?? intervals[1];
+  return intervals[monitoringProfiles.indexOf(monitoring.profile)];
+}
+
+export function normalizeMonitoring(monitoring?: Monitoring): Monitoring | undefined {
+  if (!monitoring) return;
+  const rules = Object.fromEntries(Object.entries(monitoring.rules).filter(([, rule]) =>
+    rule.mode !== 'visible' || rule.intervalMs !== undefined));
+  if (monitoring.profile === 'standard' && monitoring.minutes === 15 && monitoring.hidden === 'hybrid'
+    && !monitoring.disconnected && !Object.keys(rules).length) return;
+  return { ...monitoring, rules };
+}
+
+function isOneOf<T extends string>(value: unknown, options: readonly T[]): value is T {
+  return typeof value === 'string' && options.some(option => option === value);
+}
+
+function isMonitoring(value: unknown): value is Monitoring {
+  return isObject(value) && isOneOf(value.profile, monitoringProfiles) && isOneOf(value.hidden, hiddenPolicies)
+    && typeof value.minutes === 'number' && Number.isInteger(value.minutes) && value.minutes >= 1 && value.minutes <= 60
+    && typeof value.disconnected === 'boolean' && isObject(value.rules)
+    && Object.entries(value.rules).every(([id, rule]) => isMetric(id) && !isMediaMetric(id) && isObject(rule)
+      && isOneOf(rule.mode, monitoringModes) && (rule.intervalMs === undefined || isMonitoringInterval(id, rule.intervalMs)));
+}
+
 export function isProcessName(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value === value.trim() && [...value].length <= 80
     && !/[\p{Cc}<>:"/\\|?*]/u.test(value);
@@ -76,14 +202,30 @@ export function isProcessName(value: unknown): value is string {
 
 export function isLayout(value: unknown): value is Layout {
   if (!isObject(value) || !Number.isSafeInteger(value.version) || Number(value.version) < 0) return false;
-  const cards = value.cards;
-  if (!Array.isArray(cards) || cards.length < 1 || cards.length > cardLimit) return false;
+  if (value.orientation !== undefined && (typeof value.orientation !== 'string'
+    || !Object.prototype.hasOwnProperty.call(orientations, value.orientation))) return false;
+  if (value.monitoring !== undefined && !isMonitoring(value.monitoring)) return false;
   const ids = new Set<string>();
+  return isCardList(value.cards, ids) && (value.landscape === undefined || isCardList(value.landscape, ids));
+}
+
+function isRect(value: unknown): value is Rect {
+  if (!isObject(value) || Object.keys(value).length !== 4) return false;
+  const { x, y, w, h } = value;
+  return inRange(x, 1000) && inRange(y, 1000) && inRange(w, 1000) && inRange(h, 1000)
+    && [x, y, w, h].every(Number.isInteger) && w >= 150 && h >= 150 && x + w <= 1000 && y + h <= 1000;
+}
+
+function isCardList(cards: unknown, ids: Set<string>): cards is Card[] {
+  if (!Array.isArray(cards) || cards.length < 1 || cards.length > cardLimit) return false;
+  const positioned = isObject(cards[0]) && cards[0].rect !== undefined;
   for (const card of cards) {
     if (!isObject(card) || typeof card.id !== 'string' || !/^[a-z0-9-]{1,47}$/i.test(card.id) || ids.has(card.id)) return false;
     if (typeof card.label !== 'string' || !card.label.trim() || [...card.label].length > 32) return false;
     if (!isMetric(card.metric) || !isColor(card.color) || typeof card.bar !== 'boolean') return false;
+    if (card.chart !== undefined && (typeof card.chart !== 'boolean' || (card.chart && isMediaMetric(card.metric)))) return false;
     if (card.metric === watchedProcessMetric ? !isProcessName(card.process) : card.process !== undefined) return false;
+    if (positioned ? !isRect(card.rect) : card.rect !== undefined) return false;
     ids.add(card.id);
   }
   return true;
@@ -99,6 +241,9 @@ function isReading(value: unknown): value is MetricReading {
     && typeof value.unit === 'string'
     && (value.detail === undefined || typeof value.detail === 'string')
     && (value.percent === undefined || Number.isFinite(value.percent))
+    && (value.series === undefined || (Array.isArray(value.series) && value.series.every((point, index, series) =>
+      Array.isArray(point) && point.length === 2 && inRange(point[0], 1000)
+      && (index === 0 || point[0] >= series[index - 1][0]) && (point[1] === null || Number.isFinite(point[1])))))
     && (value.rows === undefined || (Array.isArray(value.rows) && value.rows.every(row =>
       isObject(row) && typeof row.label === 'string' && typeof row.value === 'string')));
 }
@@ -109,13 +254,34 @@ export function isMetrics(value: unknown): value is Metrics {
     && (value.values === undefined || (isObject(value.values) && Object.values(value.values).every(isReading)));
 }
 
+function isMixerChannel(value: unknown): value is MixerChannel {
+  return isObject(value) && typeof value.id === 'string' && value.id.length > 0
+    && typeof value.label === 'string' && Number.isInteger(value.volume) && inRange(value.volume, 100)
+    && typeof value.muted === 'boolean';
+}
+
+function isMediaState(value: unknown): value is MediaState {
+  if (!isObject(value)) return false;
+  const { player, mixer } = value;
+  return (player === null || (isObject(player) && typeof player.id === 'string' && player.id.length > 0
+      && typeof player.title === 'string' && typeof player.artist === 'string' && typeof player.playing === 'boolean'
+      && Number.isSafeInteger(player.positionMs) && inRange(player.positionMs, Number.MAX_SAFE_INTEGER)
+      && Number.isSafeInteger(player.durationMs) && inRange(player.durationMs, Number.MAX_SAFE_INTEGER)
+      && Array.isArray(player.controls) && player.controls.every(control => typeof control === 'string')))
+    && (mixer === null || (isObject(mixer) && isMixerChannel(mixer.master)
+      && Array.isArray(mixer.apps) && mixer.apps.every(isMixerChannel)));
+}
+
 function isCatalog(value: unknown): value is MetricDescriptor[] {
   if (!Array.isArray(value)) return false;
   const ids = new Set<string>();
   for (const item of value) {
     if (!isObject(item) || !isMetric(item.id) || ids.has(item.id) || typeof item.label !== 'string'
       || !item.label.trim() || typeof item.group !== 'string' || !item.group.trim()
-      || !isColor(item.color) || typeof item.bar !== 'boolean') return false;
+      || !isColor(item.color) || typeof item.bar !== 'boolean'
+      || (item.chartable !== undefined && typeof item.chartable !== 'boolean')
+      || (item.intervals !== undefined && (!Array.isArray(item.intervals) || item.intervals.length !== 3
+        || !item.intervals.every(interval => typeof interval === 'number' && Number.isSafeInteger(interval) && interval >= 0)))) return false;
     ids.add(item.id);
   }
   return true;
@@ -123,8 +289,10 @@ function isCatalog(value: unknown): value is MetricDescriptor[] {
 
 export function isAgentState(value: unknown): value is AgentState {
   return isObject(value) && isLayout(value.layout) && (value.metrics === null || isMetrics(value.metrics))
+    && (value.media == null || isMediaState(value.media))
     && typeof value.adb === 'string' && typeof value.paired === 'boolean' && typeof value.connected === 'boolean'
     && (value.catalog === undefined || isCatalog(value.catalog))
+    && (value.panelVisible == null || typeof value.panelVisible === 'boolean')
     && (value.panelProtocol == null || (Number.isSafeInteger(value.panelProtocol) && Number(value.panelProtocol) > 0))
     && (value.pending === null || (isObject(value.pending)
       && typeof value.pending.name === 'string' && typeof value.pending.code === 'string'));
@@ -133,7 +301,7 @@ export function isAgentState(value: unknown): value is AgentState {
 export function readingFor(card: Card, metrics: Metrics | null): MetricReading | undefined {
   if (!metrics) return;
   const key = metricKey(card);
-  if (metrics.values && Object.hasOwn(metrics.values, key)) return metrics.values[key];
+  if (metrics.values) return Object.hasOwn(metrics.values, key) ? metrics.values[key] : undefined;
   if (card.metric === 'cpu') return { value: metrics.cpu, unit: '%', percent: metrics.cpu };
   if (card.metric === 'ram') return {
     value: metrics.ram, unit: '%', percent: metrics.ram,
@@ -145,8 +313,23 @@ export function metricKey(card: Card): string {
   return card.metric === watchedProcessMetric ? `${card.metric}:${card.process ?? ''}` : card.metric;
 }
 
+export function panelVisibility(layout: Layout, visible: boolean, intersecting: ReadonlySet<string>,
+  view: ViewOrientation = 'portrait'): Extract<PanelRequest, { type: 'visibility' }> {
+  const cards = visible ? cardsForView(layout, view).filter(card => !isMediaMetric(card.metric) && intersecting.has(card.id)) : [];
+  return { type: 'visibility', version: layout.version, visible, cards: cards.slice(0, cardLimit).map(card => card.id) };
+}
+
 export function descriptorLabel(descriptor: MetricDescriptor): string {
   return [...descriptor.label].slice(0, 32).join('');
+}
+
+const groupLabels: Record<string, string> = {
+  CPU: 'Процессор', GPU: 'Видеокарта', RAM: 'Оперативная память',
+  Storage: 'Накопители', Network: 'Сеть', Processes: 'Процессы', Media: 'Медиа',
+};
+
+export function metricGroupLabel(group: string): string {
+  return Object.hasOwn(groupLabels, group) ? groupLabels[group] : group;
 }
 
 export function parsePanelUpdate(data: unknown): PanelUpdate | null {
@@ -159,31 +342,175 @@ export function parsePanelUpdate(data: unknown): PanelUpdate | null {
   }
   if (!isObject(value)) return null;
   if (value.type === 'offline') return { type: 'offline' };
+  if (value.type === 'foreground') return { type: 'foreground' };
   if (value.type === 'layout' && isLayout(value.layout)) return { type: 'layout', layout: value.layout };
   if (value.type === 'metrics' && isMetrics(value.metrics)) return { type: 'metrics', metrics: value.metrics };
+  if (value.type === 'media' && isMediaState(value.media)) return { type: 'media', media: value.media };
+  if (value.type === 'spectrum' && Array.isArray(value.bins) && (value.bins.length === 0
+    || (value.bins.length === 32 && value.bins.every(bin => Number.isInteger(bin) && inRange(bin, 255))))) {
+    return { type: 'spectrum', bins: value.bins };
+  }
+  if (value.type === 'ack' && typeof value.id === 'number' && Number.isSafeInteger(value.id) && value.id > 0
+    && typeof value.ok === 'boolean') return { type: 'ack', id: value.id, ok: value.ok };
   return null;
 }
 
-export type Draft = { saved: Layout; cards: Card[] };
+export type Draft = OrientedCards & { saved: Layout; orientation: Orientation; monitoring?: Monitoring };
 
 export function isDirty(draft: Draft): boolean {
-  return draft.saved.cards.length !== draft.cards.length || draft.cards.some((card, index) => {
-    const saved = draft.saved.cards[index];
-    return card.id !== saved.id || card.label !== saved.label || card.metric !== saved.metric
-      || card.color !== saved.color || card.bar !== saved.bar || card.process !== saved.process;
+  return draft.orientation !== (draft.saved.orientation ?? 'auto') || cardsChanged(draft.cards, draft.saved.cards)
+    || cardsChanged(draft.landscape, draft.saved.landscape)
+    || monitoringChanged(draft.monitoring, draft.saved.monitoring);
+}
+
+export function sameRect(first?: Rect, second?: Rect): boolean {
+  return first === second || (!!first && !!second
+    && first.x === second.x && first.y === second.y && first.w === second.w && first.h === second.h);
+}
+
+function cardsChanged(current?: Card[], previous?: Card[]): boolean {
+  if (current === previous) return false;
+  if (!current || !previous || current.length !== previous.length) return true;
+  return current.some((card, index) => {
+    const before = previous[index];
+    return card.id !== before.id || card.label !== before.label || card.metric !== before.metric
+      || card.color !== before.color || card.bar !== before.bar || card.process !== before.process
+      || !!card.chart !== !!before.chart || !sameRect(card.rect, before.rect);
+  });
+}
+
+function separateCards(cards: Card[], reserved: Card[], copyAll = false): Card[] {
+  const used = new Set(reserved.map(card => card.id));
+  if (!copyAll && !cards.some(card => used.has(card.id))) return cards;
+  const ids = new Set([...used, ...cards.map(card => card.id)]);
+  return cards.map(card => {
+    if (!copyAll && !used.has(card.id)) return card;
+    const stem = card.id.slice(0, 37);
+    let index = 1;
+    let id = `${stem}-copy-${index}`;
+    while (ids.has(id)) id = `${stem}-copy-${++index}`;
+    ids.add(id);
+    return { ...card, id, ...(card.rect && { rect: { ...card.rect } }) };
+  });
+}
+
+export function editCards(draft: Draft, view: ViewOrientation, update: (cards: Card[]) => Card[]): Draft {
+  const previous = cardsForView(draft, view);
+  const edited = update(previous);
+  if (!cardsChanged(edited, previous)) return draft;
+  if (view === 'landscape') {
+    const cards = draft.landscape ? draft.cards : separateCards(previous, edited, true);
+    return { ...draft, cards, landscape: edited };
+  }
+  return { ...draft, cards: edited, landscape: draft.landscape ?? separateCards(previous, edited, true) };
+}
+
+function monitoringChanged(current = defaultMonitoring, saved = defaultMonitoring): boolean {
+  if (current === saved) return false;
+  return current.profile !== saved.profile || current.minutes !== saved.minutes || current.hidden !== saved.hidden
+    || current.disconnected !== saved.disconnected || [...Object.keys(current.rules), ...Object.keys(saved.rules)].some(id => {
+      const next = monitoringRule(current, id);
+      const previous = monitoringRule(saved, id);
+      return next.mode !== previous.mode || next.intervalMs !== previous.intervalMs;
+    });
+}
+
+export function mergeMonitoring(before = defaultMonitoring, edited = defaultMonitoring, latest = defaultMonitoring): Monitoring | undefined {
+  const useEdit = <T,>(original: T, edit: T, remote: T) => original === edit ? remote : edit;
+  const ids = new Set([...Object.keys(before.rules), ...Object.keys(edited.rules), ...Object.keys(latest.rules)]);
+  const rules = Object.fromEntries([...ids].map(id => {
+    const prior = monitoringRule(before, id);
+    const local = monitoringRule(edited, id);
+    const remote = monitoringRule(latest, id);
+    return [id, {
+      mode: useEdit(prior.mode, local.mode, remote.mode),
+      intervalMs: useEdit(prior.intervalMs, local.intervalMs, remote.intervalMs),
+    }];
+  }));
+  return normalizeMonitoring({
+    profile: useEdit(before.profile, edited.profile, latest.profile),
+    minutes: useEdit(before.minutes, edited.minutes, latest.minutes),
+    hidden: useEdit(before.hidden, edited.hidden, latest.hidden),
+    disconnected: useEdit(before.disconnected, edited.disconnected, latest.disconnected),
+    rules,
   });
 }
 
 export function receiveLayout(draft: Draft | null, saved: Layout): Draft {
-  if (!draft) return { saved, cards: saved.cards };
-  if (saved.version <= draft.saved.version) return draft;
-  return { saved, cards: isDirty(draft) ? draft.cards : saved.cards };
+  if (draft && saved.version <= draft.saved.version) return draft;
+  const monitoring = normalizeMonitoring(saved.monitoring);
+  const latest: Draft = {
+    saved,
+    cards: saved.cards,
+    ...(saved.landscape && { landscape: saved.landscape }),
+    orientation: saved.orientation ?? 'auto',
+    ...(monitoring && { monitoring }),
+  };
+  return draft ? applyDraftChanges(draft.saved, draft, latest) : latest;
+}
+
+export function applyDraftChanges(before: Layout | Draft, edited: Draft, latest: Draft): Draft {
+  const portraitEdited = cardsChanged(edited.cards, before.cards);
+  const landscapeEdited = cardsChanged(edited.landscape, before.landscape);
+  let cards = portraitEdited ? edited.cards : latest.cards;
+  let landscape = landscapeEdited ? edited.landscape : latest.landscape;
+  if (portraitEdited && !landscapeEdited && !landscape && edited.landscape) {
+    landscape = separateCards(latest.cards, cards, true);
+  }
+  if (landscape && landscapeEdited && !portraitEdited) cards = separateCards(cards, landscape);
+  else if (landscape) landscape = separateCards(landscape, cards);
+  const orientation = edited.orientation !== (before.orientation ?? 'auto') ? edited.orientation : latest.orientation;
+  const monitoring = mergeMonitoring(before.monitoring, edited.monitoring, latest.monitoring);
+  return { saved: latest.saved, cards, orientation, ...(landscape && { landscape }), ...(monitoring && { monitoring }) };
+}
+
+export function layoutForPublication(draft: Draft): Layout {
+  const monitoring = normalizeMonitoring(draft.monitoring);
+  const cleanCards = (cards: Card[]) => cards.map(({ chart, ...card }) => chart ? { ...card, chart } : card);
+  return {
+    version: draft.saved.version,
+    cards: cleanCards(draft.cards),
+    ...(draft.landscape && { landscape: cleanCards(draft.landscape) }),
+    orientation: draft.orientation,
+    ...(monitoring && { monitoring }),
+  };
 }
 
 export function confirmPublication(draft: Draft, sent: Layout): Draft {
   const published = { ...sent, version: sent.version + 1 };
   if (draft.saved.version > published.version) return draft;
-  return { saved: published, cards: draft.cards };
+  return { ...draft, saved: published };
+}
+
+type DraftEdit = { before: Draft; after: Draft; view?: ViewOrientation; group?: number };
+export type DraftHistory = { draft: Draft | null; past: DraftEdit[]; future: DraftEdit[]; view?: ViewOrientation };
+const undoLimit = 100;
+
+export function recordEdit(history: DraftHistory, update: (draft: Draft) => Draft,
+  view?: ViewOrientation, group?: number): DraftHistory {
+  if (!history.draft) return history;
+  const draft = update(history.draft);
+  if (draft === history.draft || !isDirty({ ...draft, saved: layoutForPublication(history.draft) })) return history;
+  const last = history.past.at(-1);
+  const past = group !== undefined && group === last?.group && last.after === history.draft
+    ? [...history.past.slice(0, -1), { ...last, after: draft }]
+    : [...history.past.slice(1 - undoLimit), { before: history.draft, after: draft, view, group }];
+  return { ...history, draft, past, future: [] };
+}
+
+export function travelHistory(history: DraftHistory, direction: 'undo' | 'redo'): DraftHistory {
+  const undo = direction === 'undo';
+  const source = undo ? history.past : history.future;
+  const entry = source.at(-1);
+  if (!history.draft || !entry) return history;
+  const draft = undo ? applyDraftChanges(entry.after, entry.before, history.draft)
+    : applyDraftChanges(entry.before, entry.after, history.draft);
+  return {
+    draft,
+    past: undo ? source.slice(0, -1) : [...history.past, entry],
+    future: undo ? [...history.future, entry] : source.slice(0, -1),
+    view: entry.view ?? history.view,
+  };
 }
 
 export function moveCard(cards: Card[], from: number, to: number): Card[] {

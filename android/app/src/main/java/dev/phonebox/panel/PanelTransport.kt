@@ -24,6 +24,9 @@ import javax.net.ssl.X509TrustManager
 
 private const val HOST = "127.0.0.1"
 private const val PORT = 43821
+private const val PROTOCOL_HEADER = "X-PhoneBox-Protocol"
+private const val CURRENT_PROTOCOL = "5"
+private const val LEGACY_PROTOCOL = "4"
 private const val MAX_LAYOUT_BYTES = 1_048_576L
 
 internal class Pairing(val token: String, val leaf: ByteArray) {
@@ -63,6 +66,7 @@ internal fun probeLeaf(port: Int = PORT): ByteArray {
 }
 
 internal class PanelTransport(private val pairing: Pairing, private val port: Int = PORT) {
+    private var eventProtocol = CURRENT_PROTOCOL
     private val trust = LeafTrust { certificate ->
         if (!MessageDigest.isEqual(certificate.encoded, pairing.leaf)) {
             throw ChangedCertificateException()
@@ -93,7 +97,14 @@ internal class PanelTransport(private val pairing: Pairing, private val port: In
     }
 
     fun fetchLayout(): LayoutResponse {
-        val request = authorized("https://$HOST:$port/layout").build()
+        // An agent from 0.4 treats an unknown protocol as version 1. Only
+        // retry a version mismatch, with the same pinned client and token.
+        val response = fetchLayout(CURRENT_PROTOCOL)
+        return if (response.code == 426) fetchLayout(LEGACY_PROTOCOL) else response
+    }
+
+    private fun fetchLayout(protocol: String): LayoutResponse {
+        val request = authorized("https://$HOST:$port/layout", protocol).build()
         return client.newCall(request).execute().use { response ->
             if (response.code != 200) return LayoutResponse(response.code)
 
@@ -101,12 +112,13 @@ internal class PanelTransport(private val pairing: Pairing, private val port: In
             if (source.request(MAX_LAYOUT_BYTES + 1)) throw IOException("Layout exceeds size limit")
             val json = JSONObject(source.readUtf8())
             json.getJSONArray("cards")
+            eventProtocol = if (response.header(PROTOCOL_HEADER) == CURRENT_PROTOCOL) CURRENT_PROTOCOL else LEGACY_PROTOCOL
             LayoutResponse(response.code, PanelLayout(json.getLong("version"), json))
         }
     }
 
     fun openEvents(listener: WebSocketListener): WebSocket {
-        return client.newWebSocket(authorized("wss://$HOST:$port/events").build(), listener)
+        return client.newWebSocket(authorized("wss://$HOST:$port/events", eventProtocol).build(), listener)
     }
 
     fun close() {
@@ -114,8 +126,8 @@ internal class PanelTransport(private val pairing: Pairing, private val port: In
         client.connectionPool.evictAll()
     }
 
-    private fun authorized(url: String): Request.Builder {
-        return Request.Builder().url(url).header("X-PhoneBox-Protocol", "2").header("Authorization", "Bearer ${pairing.token}")
+    private fun authorized(url: String, protocol: String): Request.Builder {
+        return Request.Builder().url(url).header(PROTOCOL_HEADER, protocol).header("Authorization", "Bearer ${pairing.token}")
     }
 }
 

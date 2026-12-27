@@ -9,6 +9,15 @@ const paths = {
   network: <><path d="M5 20v-4m5 4v-8m5 8V8m5 12V4"/></>,
   processes: <><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></>,
   activity: <path d="M3 12h4l3-6 4 12 3-6h4"/>,
+  music: <><path d="M9 18V6l12-3v12M9 10l12-3"/><ellipse cx="6" cy="18" rx="3" ry="2"/><ellipse cx="18" cy="15" rx="3" ry="2"/></>,
+  mixer: <><path d="M5 3v5m0 4v9m7-18v10m0 4v4m7-18v3m0 4v11"/><path d="M3 8h4v4H3zm7 5h4v4h-4zm7-7h4v4h-4z"/></>,
+  spectrum: <path d="M3 10v4m4-7v10m5-14v18m5-15v12m4-9v6"/>,
+  play: <path d="M8 5l11 7-11 7z" fill="currentColor"/>,
+  pause: <><rect x="7" y="5" width="3" height="14" rx=".6" fill="currentColor"/><rect x="14" y="5" width="3" height="14" rx=".6" fill="currentColor"/></>,
+  previous: <><path d="M7 6v12"/><path d="m18 6-9 6 9 6z" fill="currentColor"/></>,
+  next: <><path d="M17 6v12"/><path d="m6 6 9 6-9 6z" fill="currentColor"/></>,
+  volume: <><path d="M3 9h4l5-4v14l-5-4H3z"/><path d="M16 9a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12"/></>,
+  muted: <><path d="M3 9h4l5-4v14l-5-4H3zm13 1 4 4m0-4-4 4"/></>,
   search: <><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4.5 4.5"/></>,
   plus: <path d="M12 5v14M5 12h14"/>,
   close: <path d="m6 6 12 12m0-12L6 18"/>,
@@ -33,6 +42,9 @@ const paths = {
 export type IconName = keyof typeof paths;
 
 export function metricIcon(metric: string, group?: string): IconName {
+  if (metric === 'media.player') return 'music';
+  if (metric === 'media.mixer') return 'mixer';
+  if (metric === 'media.spectrum') return 'spectrum';
   switch (group?.toLowerCase() ?? metric.split('.')[0]) {
     case 'cpu': return 'cpu';
     case 'gpu': return 'gpu';

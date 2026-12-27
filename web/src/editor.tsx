@@ -2,10 +2,15 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type Ref } fr
 import { createRoot } from 'react-dom/client';
 import { AgentError, agentClient, getEditorToken } from './agent';
 import { Dashboard } from './dashboard';
+import { arrangeCards, clampRect } from './geometry';
 import { Icon, metricIcon } from './icons';
+import { MonitoringDialog } from './monitoring-dialog';
 import {
-  cardLimit, colors, confirmPublication, descriptorLabel, isDirty, isLayout, isProcessName, legacyCatalog,
-  moveCard, receiveLayout, watchedProcessMetric, type AgentState, type Card, type Draft, type MetricDescriptor,
+  cardLimit, cardsForView, colors, confirmPublication, defaultMonitoring, descriptorLabel, editCards, initialView,
+  isDirty, isLayout, isProcessName, layoutForPublication, legacyCatalog, mergeMonitoring, metricGroupLabel,
+  moveCard, orientations, receiveLayout, recordEdit, requiredPanelProtocol, travelHistory, watchedProcessMetric,
+  type AgentState, type Card, type Draft, type DraftHistory, type Layout, type MetricDescriptor,
+  type Orientation, type Rect, type ViewOrientation,
 } from './model';
 import './editor.css';
 
@@ -15,15 +20,23 @@ function Editor() {
   const client = useMemo(() => agentClient(token), []);
   const [agent, setAgent] = useState<AgentState | null>(null);
   const [connection, setConnection] = useState<'loading' | 'ready' | 'offline' | 'denied'>(token ? 'loading' : 'denied');
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const [selectedId, setSelectedId] = useState<string>();
-  const [view, setView] = useState<'portrait' | 'landscape'>('portrait');
+  const [history, setHistory] = useState<DraftHistory>({ draft: null, past: [], future: [] });
+  const draft = history.draft;
+  const orientation = draft?.orientation ?? 'auto';
+  const view = history.view ?? initialView(draft?.saved.orientation);
+  const landscape = view === 'landscape';
+  const [selection, setSelection] = useState<Partial<Record<ViewOrientation, string>>>({});
+  const [showGrid, setShowGrid] = useState(true);
+  const [snap, setSnap] = useState(true);
   const [showPairing, setShowPairing] = useState(false);
+  const [showMonitoring, setShowMonitoring] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
   const [picker, setPicker] = useState<{ mode: 'add' } | { mode: 'change'; cardId: string }>();
   const processInput = useRef<HTMLInputElement>(null);
   const focusProcess = useRef(false);
+  const publishRequest = useRef<{ latest?: Layout } | null>(null);
+  const editGroup = useRef<{ count: number; active?: number }>({ count: 0 });
 
   useEffect(() => {
     if (!token) return;
@@ -35,7 +48,12 @@ function Editor() {
         const next = await client.state(controller.signal);
         if (controller.signal.aborted) return;
         setAgent(next);
-        setDraft(previous => receiveLayout(previous, next.layout));
+        const pending = publishRequest.current;
+        if (pending) {
+          if (!pending.latest || pending.latest.version < next.layout.version) pending.latest = next.layout;
+        } else {
+          setHistory(current => syncHistory(current, next.layout));
+        }
         setConnection('ready');
       } catch (error) {
         if (controller.signal.aborted) return;
@@ -54,19 +72,21 @@ function Editor() {
     };
   }, [client]);
 
-  const cards = draft?.cards ?? [];
+  const cards = draft ? cardsForView(draft, view) : [];
+  const positioned = !!cards[0]?.rect;
   const catalog = agent?.catalog ?? legacyCatalog;
-  const active = cards.find(card => card.id === selectedId) ?? cards[0];
+  const monitorCatalog = catalog.filter(metric => metric.intervals);
+  const active = cards.find(card => card.id === selection[view]) ?? cards[0];
   const activeIndex = cards.indexOf(active);
   const activeDescriptor = catalog.find(item => item.id === active?.metric);
   const pickerCard = picker?.mode === 'change' ? cards.find(card => card.id === picker.cardId) : undefined;
   const connected = connection === 'ready';
   const phoneOnline = connected && agent?.connected;
-  const upgradeRequired = phoneOnline && agent?.panelProtocol === 1
-    && cards.some(card => !legacyCatalog.some(item => item.id === card.metric));
+  const upgradeRequired = phoneOnline && agent?.panelProtocol != null
+    && !!draft && agent.panelProtocol < requiredPanelProtocol(draft.cards, orientation, draft.monitoring, draft.landscape);
   const dirty = !!draft && isDirty(draft);
   const canPublish = !!draft && dirty && connected && !publishing && !upgradeRequired
-    && isLayout({ version: draft.saved.version, cards });
+    && isLayout(layoutForPublication(draft));
 
   useEffect(() => {
     if (picker || !focusProcess.current) return;
@@ -74,9 +94,38 @@ function Editor() {
     processInput.current?.focus();
   }, [picker]);
 
-  function changeCards(update: (cards: Card[]) => Card[]) {
-    setDraft(current => current && { ...current, cards: update(current.cards) });
+  useEffect(() => {
+    if (picker || showMonitoring || showPairing) return;
+    function onKey(event: KeyboardEvent) {
+      if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.defaultPrevented) return;
+      if (event.target instanceof HTMLElement
+        && (event.target.matches('input[type="text"], input[type="number"], input[type="search"], textarea') || event.target.isContentEditable)) return;
+      const key = event.code === 'KeyZ' ? 'z' : event.code === 'KeyY' ? 'y' : event.key.toLowerCase();
+      if (key !== 'z' && key !== 'y') return;
+      event.preventDefault();
+      travel(key === 'y' || event.shiftKey ? 'redo' : 'undo');
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [picker, showMonitoring, showPairing]);
+
+  function travel(direction: 'undo' | 'redo') {
+    editGroup.current.active = undefined;
+    setHistory(current => travelHistory(current, direction));
     setNotice(undefined);
+  }
+
+  function setSelectedId(id?: string) {
+    setSelection(current => ({ ...current, [view]: id }));
+  }
+
+  function commit(update: (draft: Draft) => Draft, editView?: ViewOrientation, group?: number) {
+    setHistory(current => recordEdit(current, update, editView, group));
+    setNotice(undefined);
+  }
+
+  function changeCards(update: (cards: Card[]) => Card[], group?: number) {
+    commit(current => editCards(current, view, update), view, group);
   }
 
   function chooseMetric(option: MetricDescriptor) {
@@ -86,7 +135,11 @@ function Editor() {
     if (picker?.mode === 'add') {
       if (cards.length >= cardLimit) return;
       const card = { id: crypto.randomUUID(), ...defaults, process: nextProcess };
-      changeCards(current => current.length < cardLimit ? [...current, card] : current);
+      changeCards(current => {
+        if (current.length >= cardLimit) return current;
+        const next = [...current, card];
+        return current[0]?.rect ? arrangeCards(next, landscape) : next;
+      });
       setSelectedId(card.id);
     } else {
       if (!pickerCard || pickerCard.metric === option.id) return;
@@ -98,13 +151,15 @@ function Editor() {
           ? defaults.label : pickerCard.label,
         color: previous && pickerCard.color.toLowerCase() === previous.color.toLowerCase() ? defaults.color : pickerCard.color,
         bar: previous && pickerCard.bar === previous.bar ? defaults.bar : pickerCard.bar,
+        chart: option.chartable ? pickerCard.chart : undefined,
       });
     }
     focusProcess.current = option.id === watchedProcessMetric;
   }
 
-  function updateCard(id: string, update: Partial<Omit<Card, 'id'>>) {
-    changeCards(current => current.map(card => card.id === id ? { ...card, ...update } : card));
+  function updateCard(id: string, update: Partial<Omit<Card, 'id'>>, grouped?: boolean) {
+    changeCards(current => current.map(card => card.id === id ? { ...card, ...update } : card),
+      grouped ? editGroup.current.active : undefined);
   }
 
   function removeCard(id: string) {
@@ -118,24 +173,52 @@ function Editor() {
     changeCards(current => moveCard(current, current.findIndex(card => card.id === id), to));
   }
 
+  function setPositioned(enabled: boolean) {
+    changeCards(current => enabled ? arrangeCards(current, landscape) : current.map(({ rect, ...card }) => card));
+  }
+
+  function arrange(next: Card[], changedId: string) {
+    const rect = next.find(card => card.id === changedId)?.rect;
+    if (rect) changeCards(current => current.map(card => card.id === changedId && card.rect ? { ...card, rect } : card));
+  }
+
+  function updateRect(id: string, key: keyof Rect, value: number) {
+    changeCards(current => current.map(card => {
+      if (card.id !== id || !card.rect) return card;
+      const limit = key === 'w' ? 1000 - card.rect.x : key === 'h' ? 1000 - card.rect.y : 1000;
+      return { ...card, rect: clampRect({ ...card.rect, [key]: Math.min(value, limit) }) };
+    }));
+  }
+
   async function publish() {
-    if (!draft || !canPublish) return;
-    const sent = { version: draft.saved.version, cards: draft.cards };
+    if (!draft || !canPublish || publishRequest.current) return;
+    const sent = layoutForPublication(draft);
+    const request: { latest?: Layout } = {};
+    publishRequest.current = request;
     setPublishing(true);
     setNotice(undefined);
+    let published = false;
     try {
       await client.publish(sent);
-      setDraft(current => current && confirmPublication(current, sent));
+      published = true;
       setNotice({ text: 'Макет опубликован', error: false });
     } catch (error) {
       if (error instanceof AgentError && error.status === 409) {
         const latest = await client.state(AbortSignal.timeout(3000)).catch(() => null);
-        if (latest) setDraft(current => receiveLayout(current, latest.layout));
+        if (latest && (!request.latest || latest.layout.version > request.latest.version)) request.latest = latest.layout;
         setNotice({ text: 'Версия макета изменилась. Ваши правки сохранены в редакторе. Попробуйте опубликовать ещё раз.', error: true });
       } else {
         setNotice({ text: errorText(error, 'Не удалось опубликовать макет.'), error: true });
       }
     } finally {
+      publishRequest.current = null;
+      const latest = request.latest;
+      setHistory(current => {
+        const observed = latest?.version === sent.version + 1 && !isDirty({ ...receiveLayout(null, sent), saved: latest });
+        const confirmed = (published || observed) && current.draft
+          ? { ...current, draft: confirmPublication(current.draft, sent) } : current;
+        return latest ? syncHistory(confirmed, latest) : confirmed;
+      });
       setPublishing(false);
     }
   }
@@ -161,11 +244,27 @@ function Editor() {
     <main className="editor-main">
       <div className="workspace-heading">
         <div><h1>Панель мониторинга</h1><p>Настройте экран с показателями ПК для телефона.</p></div>
-        <div className="agent-status"><span className={`status-dot${connected ? ' online' : ''}`} />
-          {connected ? 'Агент на связи' : connection === 'loading' ? 'Подключение к агенту' : 'Агент недоступен'}
+        <div className="workspace-actions">
+          <div className="agent-status"><span className={`status-dot${connected ? ' online' : ''}`} />
+            {connected ? 'Агент на связи' : connection === 'loading' ? 'Подключение к агенту' : 'Агент недоступен'}
+          </div>
+          {!!monitorCatalog.length && <button type="button" className="button monitor-button" aria-haspopup="dialog"
+            disabled={!draft} onClick={() => setShowMonitoring(true)}><Icon name="activity" size={17} />Сбор данных</button>}
         </div>
       </div>
 
+      {connected && agent?.paired && !phoneOnline && <div className="notice pairing-notice" role="status">
+        <Icon name="phone" size={17} />
+        {agent.layout.monitoring?.disconnected
+          ? 'Телефон отключён. Сбор продолжается только для показателей «Всегда».'
+          : 'Телефон отключён. Сбор показателей приостановлен до подключения.'}
+      </div>}
+      {phoneOnline && agent?.panelVisible === false && <div className="notice pairing-notice" role="status">
+        <Icon name="phone" size={17} />
+        {agent.layout.monitoring?.hidden === 'pause' ? 'Панель скрыта. Сбор показателей приостановлен.'
+          : agent.layout.monitoring?.hidden === 'continue' ? 'Панель скрыта. Сбор показателей продолжается.'
+          : 'Панель скрыта. Сбор продолжается только для показателей «Всегда».'}
+      </div>}
       {pending && !showPairing && <div className="notice pairing-notice" role="status">
         <Icon name="phone" size={17} /><span>{pending.name || 'Телефон'} запрашивает подключение.</span>
         <button className="text-button" type="button" onClick={() => setShowPairing(true)}>Сверить код</button>
@@ -177,7 +276,7 @@ function Editor() {
         <Icon name="alert" size={17} />Связь с агентом потеряна. Повторяем подключение.
       </div>}
       {upgradeRequired && <div className="notice pairing-notice" role="status">
-        <Icon name="phone" size={17} />Обновите Phone Box на телефоне, чтобы опубликовать макет с новыми показателями.
+        <Icon name="phone" size={17} />Обновите Phone Box на телефоне, чтобы опубликовать этот макет.
       </div>}
       {notice && <div className={`notice${notice.error ? ' error-notice' : ' success-notice'}`} role={notice.error ? 'alert' : 'status'}>
         <Icon name={notice.error ? 'alert' : 'check'} size={17} /><span>{notice.text}</span>
@@ -185,20 +284,58 @@ function Editor() {
       </div>}
 
       <div className="workspace">
-        <CardList cards={cards} catalog={catalog} selected={active?.id} onSelect={setSelectedId}
+        <CardList key={`list-${view}`} cards={cards} catalog={catalog} selected={active?.id} onSelect={setSelectedId}
           onAdd={() => setPicker({ mode: 'add' })} onReorder={reorderCard} />
         <section className="preview" aria-label="Предпросмотр">
           <div className="preview-toolbar">
             <span className="section-title"><Icon name="monitor" size={17} />Предпросмотр</span>
-            <div className="orientation-controls" aria-label="Ориентация экрана">
-              <button type="button" title="Вертикальный экран" aria-label="Вертикальный экран" aria-pressed={view === 'portrait'} onClick={() => setView('portrait')}><Icon name="phone" size={17} /></button>
-              <button type="button" title="Горизонтальный экран" aria-label="Горизонтальный экран" aria-pressed={view === 'landscape'} onClick={() => setView('landscape')}><Icon name="phone" size={17} className="phone-landscape" /></button>
+            <div className="history-controls" role="group" aria-label="История изменений">
+              <HistoryButton direction="undo" disabled={!history.past.length} onClick={() => travel('undo')} />
+              <HistoryButton direction="redo" disabled={!history.future.length} onClick={() => travel('redo')} />
             </div>
           </div>
-          <div className={`preview-stage ${view}`}>
+          <div className="preview-settings">
+            <div className="preview-setting">
+              <span id="view-label">Редактируемый вид</span>
+              <div className="orientation-controls" role="group" aria-labelledby="view-label">
+                {(['portrait', 'landscape'] as const).map(option => <button type="button" key={option}
+                  disabled={!draft} aria-pressed={view === option}
+                  onClick={() => setHistory(current => ({ ...current, view: option }))}>
+                  <Icon name="phone" size={17} className={option === 'landscape' ? 'phone-landscape' : undefined} />
+                  {option === 'landscape' ? 'Горизонтальный' : 'Вертикальный'}
+                </button>)}
+              </div>
+            </div>
+            <label className="preview-setting">Поворот телефона
+              <select disabled={!draft} value={orientation} onChange={event => {
+                const next = event.currentTarget.value as Orientation;
+                commit(current => ({ ...current, orientation: next }));
+              }}>
+                {Object.entries(orientations).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </label>
+            <div className="preview-setting placement-setting">
+              <label>Размещение
+                <select disabled={!draft} value={positioned ? 'free' : 'auto'}
+                  onChange={event => setPositioned(event.currentTarget.value === 'free')}>
+                  <option value="auto">Автоматическое</option><option value="free">Свободное</option>
+                </select>
+              </label>
+              {positioned && <div className="placement-controls" role="group" aria-label="Сетка размещения">
+                <label><input type="checkbox" checked={showGrid} onChange={event => setShowGrid(event.currentTarget.checked)} />Сетка</label>
+                <label title="Шаг привязки при перемещении и изменении размера — 2,5 %">
+                  <input type="checkbox" checked={snap} onChange={event => setSnap(event.currentTarget.checked)} />Привязка
+                </label>
+              </div>}
+            </div>
+          </div>
+          <div className={`preview-stage ${view}${positioned ? ' free-placement' : ''}`}>
             <div className="device-shell"><div className="device-screen">
-              {draft ? <Dashboard cards={cards} catalog={catalog} published={draft.saved.cards}
-                metrics={connected ? agent?.metrics ?? null : null} selected={active?.id} onSelect={setSelectedId} />
+              {draft ? <Dashboard key={view} cards={cards} catalog={catalog} published={cardsForView(draft.saved, view)}
+                monitoring={draft.saved.monitoring}
+                metrics={connected ? agent?.metrics ?? null : null} media={connected ? agent?.media ?? null : null}
+                selected={active?.id} onSelect={setSelectedId} landscape={landscape}
+                onArrange={positioned ? arrange : undefined} snap={snap} showGrid={showGrid} />
                 : <span className="preview-empty">{connection === 'loading' ? 'Загрузка макета…' : 'Макет недоступен'}</span>}
             </div></div>
           </div>
@@ -206,8 +343,10 @@ function Editor() {
             {dirty ? 'Есть неопубликованные изменения' : draft ? 'Макет опубликован' : 'Ожидание макета'}
           </div>
         </section>
-        <Inspector card={active} descriptor={activeDescriptor} processInput={processInput}
+        <Inspector key={`inspector-${view}`} card={active} descriptor={activeDescriptor} processInput={processInput}
           canRemove={cards.length > 1} index={activeIndex} count={cards.length}
+          onRectChange={updateRect} onEditStart={() => { editGroup.current.active = ++editGroup.current.count; }}
+          onEditEnd={() => { editGroup.current.active = undefined; }}
           onChooseMetric={cardId => setPicker({ mode: 'change', cardId })} onChange={updateCard} onMove={reorderCard} onRemove={removeCard} />
       </div>
     </main>
@@ -215,7 +354,31 @@ function Editor() {
       onChoose={chooseMetric} onClose={() => setPicker(undefined)} />}
     {showPairing && <PairingDialog agent={connected ? agent : null} pending={pending} paired={!!paired} online={!!phoneOnline}
       onClose={() => setShowPairing(false)} onApprove={client.approve} onRevoke={client.revoke} />}
+    {showMonitoring && draft && <MonitoringDialog catalog={monitorCatalog}
+      initial={draft.monitoring ?? defaultMonitoring} published={draft.saved.monitoring ?? defaultMonitoring}
+      onApply={(before, monitoring) => {
+        commit(current => ({ ...current, monitoring: mergeMonitoring(before, monitoring, current.monitoring) }));
+      }} onClose={() => setShowMonitoring(false)} />}
   </div>;
+}
+
+function syncHistory(history: DraftHistory, layout: Layout): DraftHistory {
+  const draft = receiveLayout(history.draft, layout);
+  return draft === history.draft ? history : { ...history, draft, view: history.view ?? initialView(draft.orientation) };
+}
+
+function HistoryButton({ direction, disabled, onClick }: {
+  direction: 'undo' | 'redo'; disabled: boolean; onClick: () => void;
+}) {
+  const undo = direction === 'undo';
+  const label = undo ? 'Отменить изменение' : 'Повторить изменение';
+  return <button className="icon-button" type="button" title={`${label} (${undo ? 'Ctrl+Z' : 'Ctrl+Y'})`}
+    aria-label={label} aria-keyshortcuts={undo ? 'Control+Z Meta+Z' : 'Control+Y Control+Shift+Z Meta+Shift+Z'}
+    disabled={disabled} onClick={onClick}>
+    <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65"
+      strokeLinecap="round" strokeLinejoin="round"><path d={undo ? 'm8 4-5 5 5 5M3 9h11a5 5 0 0 1 0 10h-3'
+        : 'm16 4 5 5-5 5m5-5H10a5 5 0 0 0 0 10h3'} /></svg>
+  </button>;
 }
 
 function errorText(error: unknown, fallback: string) {
@@ -264,10 +427,13 @@ function CardList({ cards, catalog, selected, onSelect, onAdd, onReorder }: {
   </section>;
 }
 
-function Inspector({ card, descriptor, processInput, canRemove, index, count, onChooseMetric, onChange, onMove, onRemove }: {
+function Inspector({ card, descriptor, processInput, canRemove, index, count, onChooseMetric, onChange,
+  onRectChange, onEditStart, onEditEnd, onMove, onRemove }: {
   card?: Card; descriptor?: MetricDescriptor; processInput: Ref<HTMLInputElement>;
   canRemove: boolean; index: number; count: number; onChooseMetric: (id: string) => void;
-  onChange: (id: string, update: Partial<Omit<Card, 'id'>>) => void;
+  onChange: (id: string, update: Partial<Omit<Card, 'id'>>, grouped?: boolean) => void;
+  onRectChange: (id: string, key: keyof Rect, value: number) => void;
+  onEditStart: () => void; onEditEnd: () => void;
   onMove: (id: string, index: number) => void; onRemove: (id: string) => void;
 }) {
   const name = card?.process ?? '';
@@ -276,7 +442,8 @@ function Inspector({ card, descriptor, processInput, canRemove, index, count, on
     <div className="side-heading"><h2 className="section-title" id="inspector-title"><Icon name="tune" size={17} />Настройки</h2></div>
     {!card ? <p className="inspector-empty">Выберите карточку</p> : <>
       <label className="field">Название
-        <input type="text" value={card.label} maxLength={32} onChange={event => onChange(card.id, { label: event.target.value })}
+        <input type="text" value={card.label} maxLength={32} onFocus={onEditStart} onBlur={onEditEnd}
+          onChange={event => onChange(card.id, { label: event.target.value }, true)}
           placeholder={descriptor?.label ?? card.metric} aria-invalid={!card.label.trim()}
           aria-describedby={card.label.trim() ? undefined : 'label-error'} />
         {!card.label.trim() && <span id="label-error" className="field-error">Введите название карточки.</span>}
@@ -291,7 +458,8 @@ function Inspector({ card, descriptor, processInput, canRemove, index, count, on
       </div>
       {card.metric === watchedProcessMetric && <label className="field">Имя процесса
         <input type="text" ref={processInput} value={name} placeholder="chrome.exe" autoComplete="off" spellCheck={false}
-          aria-invalid={invalidName} aria-describedby="process-hint" onChange={event => onChange(card.id, { process: event.target.value })} />
+          onFocus={onEditStart} onBlur={onEditEnd} aria-invalid={invalidName} aria-describedby="process-hint"
+          onChange={event => onChange(card.id, { process: event.target.value }, true)} />
         <span id="process-hint" className={invalidName ? 'field-error' : 'field-hint'}>
           {invalidName && name ? 'Введите имя файла без пути и пробелов по краям. До 80 символов.' : 'Укажите имя файла, например chrome.exe.'}
         </span>
@@ -306,16 +474,21 @@ function Inspector({ card, descriptor, processInput, canRemove, index, count, on
           </button>)}
           <label className="custom-color" title="Свой цвет" style={{ '--swatch': card.color } as CSSProperties}>
             <Icon name="plus" size={15} /><input type="color" aria-label="Свой цвет" value={card.color}
-              onChange={event => onChange(card.id, { color: event.target.value })} />
+              onFocus={onEditStart} onBlur={onEditEnd} onChange={event => onChange(card.id, { color: event.target.value }, true)} />
           </label>
         </div>
       </fieldset>
       {descriptor?.bar && <label className="toggle-row">Шкала показателя<input type="checkbox" checked={card.bar}
         onChange={event => onChange(card.id, { bar: event.target.checked })} /><span className="toggle" aria-hidden="true" /></label>}
-      <div className="reorder-row"><span>Порядок</span><div>
-        <button type="button" className="icon-button" title="Переместить выше" aria-label="Переместить выше" disabled={index <= 0}
+      {descriptor?.chartable && <label className="toggle-row">График истории<input type="checkbox" checked={!!card.chart}
+        onChange={event => onChange(card.id, { chart: event.target.checked })} /><span className="toggle" aria-hidden="true" /></label>}
+      {card.rect && <RectInspector key={card.id} rect={card.rect} onChange={(key, value) => onRectChange(card.id, key, value)} />}
+      <div className="reorder-row"><span>{card.rect ? 'Слой' : 'Порядок'}</span><div>
+        <button type="button" className="icon-button" title={card.rect ? 'На слой назад' : 'Переместить выше'}
+          aria-label={card.rect ? 'На слой назад' : 'Переместить выше'} disabled={index <= 0}
           onClick={() => onMove(card.id, index - 1)}><Icon name="arrowUp" size={16} /></button>
-        <button type="button" className="icon-button" title="Переместить ниже" aria-label="Переместить ниже" disabled={index >= count - 1}
+        <button type="button" className="icon-button" title={card.rect ? 'На слой вперёд' : 'Переместить ниже'}
+          aria-label={card.rect ? 'На слой вперёд' : 'Переместить ниже'} disabled={index >= count - 1}
           onClick={() => onMove(card.id, index + 1)}><Icon name="arrowDown" size={16} /></button>
       </div></div>
       <button type="button" className="button delete-button" disabled={!canRemove}
@@ -324,10 +497,33 @@ function Inspector({ card, descriptor, processInput, canRemove, index, count, on
   </section>;
 }
 
-const groupLabels: Record<string, string> = {
-  CPU: 'Процессор', GPU: 'Видеокарта', RAM: 'Оперативная память',
-  Storage: 'Накопители', Network: 'Сеть', Processes: 'Процессы',
-};
+function RectInspector({ rect, onChange }: { rect: Rect; onChange: (key: keyof Rect, value: number) => void }) {
+  return <fieldset className="rect-field">
+    <legend>Положение и размер</legend>
+    <div className="rect-fields">
+      <RectInput label="Слева, %" value={rect.x} max={1000 - rect.w} onCommit={value => onChange('x', value)} />
+      <RectInput label="Сверху, %" value={rect.y} max={1000 - rect.h} onCommit={value => onChange('y', value)} />
+      <RectInput label="Ширина, %" value={rect.w} min={150} max={1000 - rect.x} onCommit={value => onChange('w', value)} />
+      <RectInput label="Высота, %" value={rect.h} min={150} max={1000 - rect.y} onCommit={value => onChange('h', value)} />
+    </div>
+  </fieldset>;
+}
+
+function RectInput({ label, value, min = 0, max, onCommit }: {
+  label: string; value: number; min?: number; max: number; onCommit: (value: number) => void;
+}) {
+  const [input, setInput] = useState<string>();
+  return <label className="field">{label}
+    <input type="number" inputMode="decimal" min={min / 10} max={max / 10} step={0.1} value={input ?? value / 10}
+      onChange={event => setInput(event.currentTarget.value)} onBlur={() => {
+        if (input && Number.isFinite(Number(input))) onCommit(Math.round(Number(input) * 10));
+        setInput(undefined);
+      }} onKeyDown={event => {
+        if (event.key === 'Enter') event.currentTarget.blur();
+        if (event.key === 'Escape') setInput(undefined);
+      }} />
+  </label>;
+}
 
 function MetricPicker({ catalog, selected, add, onChoose, onClose }: {
   catalog: MetricDescriptor[]; selected?: string; add: boolean;
@@ -345,7 +541,7 @@ function MetricPicker({ catalog, selected, add, onChoose, onClose }: {
   const terms = query.trim().toLocaleLowerCase('ru-RU').split(/\s+/);
   const groups = new Map<string, MetricDescriptor[]>();
   for (const option of catalog) {
-    const group = Object.hasOwn(groupLabels, option.group) ? groupLabels[option.group] : option.group;
+    const group = metricGroupLabel(option.group);
     const haystack = `${option.label} ${option.id} ${option.group} ${group}`.toLocaleLowerCase('ru-RU');
     if (!terms.every(term => haystack.includes(term))) continue;
     const options = groups.get(group);

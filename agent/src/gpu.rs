@@ -3,6 +3,7 @@
 use crate::monitor::Values;
 use serde_json::json;
 use std::{
+    cell::OnceCell,
     collections::BTreeSet,
     ffi::{c_char, c_void},
     ptr::null_mut,
@@ -55,7 +56,8 @@ struct Nvml {
     _library: Library,
     device: Device,
     shutdown: Init,
-    model: Option<String>,
+    model_query: Option<Model>,
+    model: OnceCell<Option<String>>,
     memory: Option<ReadMem>,
     util: Option<ReadUtil>,
     power: Option<Query>,
@@ -93,17 +95,11 @@ impl Nvml {
                 shutdown();
                 return None;
             }
-            let mut name = [0u8; 128];
-            let model = symbol!(lib, "nvmlDeviceGetName", Model).and_then(|query| {
-                (query(device, name.as_mut_ptr().cast(), name.len() as u32) == 0).then(|| {
-                    String::from_utf8_lossy(name.split(|&b| b == 0).next().unwrap_or_default())
-                        .into_owned()
-                })
-            });
             Some(Self {
                 device,
                 shutdown,
-                model,
+                model_query: symbol!(lib, "nvmlDeviceGetName", Model),
+                model: OnceCell::new(),
                 memory: symbol!(lib, "nvmlDeviceGetMemoryInfo", ReadMem),
                 util: symbol!(lib, "nvmlDeviceGetUtilizationRates", ReadUtil),
                 power: symbol!(lib, "nvmlDeviceGetPowerUsage", Query),
@@ -114,9 +110,25 @@ impl Nvml {
             })
         }
     }
+
+    fn model(&self) -> Option<&str> {
+        self.model
+            .get_or_init(|| {
+                let query = self.model_query?;
+                let mut name = [0u8; 128];
+                let status =
+                    unsafe { query(self.device, name.as_mut_ptr().cast(), name.len() as u32) };
+                (status == 0).then(|| {
+                    String::from_utf8_lossy(name.split(|&b| b == 0).next().unwrap_or_default())
+                        .into_owned()
+                })
+            })
+            .as_deref()
+    }
+
     fn read(&self, wanted: &BTreeSet<String>, v: &mut Values) {
         if wanted.contains("gpu.model") {
-            if let Some(name) = &self.model {
+            if let Some(name) = self.model() {
                 v.insert("gpu.model".into(), json!({"value":name,"unit":""}));
             }
         }
@@ -152,7 +164,7 @@ impl Nvml {
                 && self.util.is_some_and(|f| f(dev, &mut util) == 0)
                 && util.gpu <= 100
             {
-                v.insert("gpu".into(),json!({"value":util.gpu,"unit":"%","percent":util.gpu,"detail":self.model.as_deref().unwrap_or("NVIDIA")}));
+                v.insert("gpu".into(),json!({"value":util.gpu,"unit":"%","percent":util.gpu,"detail":self.model().unwrap_or("NVIDIA")}));
             }
             let mut n = 0;
             if wanted.contains("gpu.temp")
@@ -185,12 +197,18 @@ pub struct Gpu {
     attempted: bool,
 }
 impl Gpu {
-    pub fn collect(&mut self, wanted: &BTreeSet<String>, values: &mut Values) {
-        if !wanted
-            .iter()
-            .any(|id| id == "gpu" || id.starts_with("gpu."))
-        {
+    pub fn collect(
+        &mut self,
+        due: &BTreeSet<String>,
+        active: &BTreeSet<String>,
+        values: &mut Values,
+    ) {
+        if !active.iter().any(|id| is_gpu(id)) {
             *self = Self::default();
+            return;
+        }
+        let mut keys = due.iter().filter(|id| is_gpu(id)).peekable();
+        if keys.peek().is_none() {
             return;
         }
         if !self.attempted {
@@ -198,13 +216,14 @@ impl Gpu {
             self.attempted = true;
         }
         if let Some(driver) = &self.driver {
-            driver.read(wanted, values);
+            driver.read(due, values);
         }
-        for key in wanted
-            .iter()
-            .filter(|id| id.as_str() == "gpu" || id.starts_with("gpu."))
-        {
+        for key in keys {
             values.entry(key.clone()).or_insert_with(||json!({"value":null,"unit":"","detail":if self.driver.is_some(){"Датчик недоступен"}else{"Нет устройства NVIDIA или NVML"}}));
         }
     }
+}
+
+fn is_gpu(id: &str) -> bool {
+    id == "gpu" || id.starts_with("gpu.")
 }

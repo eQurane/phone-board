@@ -2,16 +2,21 @@
 
 mod api;
 mod catalog;
+mod controller;
 mod desktop;
 mod gpu;
+mod history;
 mod io_metrics;
+mod media;
 mod monitor;
 mod profile;
+mod schedule;
 mod sensors;
+mod spectrum;
 mod usb;
 
 use anyhow::{Context, Result};
-use monitor::{Metrics, Sampler};
+use monitor::Metrics;
 use profile::{Layout, Profile};
 use std::{
     net::{Ipv4Addr, TcpListener},
@@ -23,6 +28,8 @@ use tokio::sync::{watch, Mutex};
 
 type App = Arc<Agent>;
 struct Agent {
+    wake: std::sync::mpsc::SyncSender<()>,
+    controller: controller::Controller,
     data: Mutex<Data>,
     metrics: watch::Sender<Option<Metrics>>,
     version: watch::Sender<u64>,
@@ -32,6 +39,7 @@ struct Agent {
     cert: Vec<u8>,
 }
 struct Data {
+    viewport: Option<schedule::Viewport>,
     db: rusqlite::Connection,
     layout: Layout,
     paired: Option<String>,
@@ -41,43 +49,26 @@ struct Data {
     panel_protocol: Option<u8>,
     last_editor: Option<Instant>,
 }
+impl Data {
+    fn reports_visibility(&self) -> bool {
+        self.panel_protocol.is_some_and(|v| v >= 4)
+    }
+
+    fn streaming(&self) -> bool {
+        self.connected
+            && (!self.reports_visibility() || self.viewport.as_ref().is_some_and(|v| v.visible))
+    }
+    fn active(&self) -> bool {
+        self.connected
+            || self
+                .last_editor
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(4))
+    }
+}
 fn random() -> Result<String> {
     let mut buf = [0; 32];
     getrandom::fill(&mut buf).map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(hex::encode(buf))
-}
-fn monitor(app: App, quit: watch::Receiver<bool>) {
-    // Windows provider handles stay on this one thread. Do not hold the
-    // application mutex while calling the driver or enumerating processes.
-    let mut sampler = Sampler::default();
-    let mut active = false;
-    while !*quit.borrow() {
-        let start = Instant::now();
-        let selection = {
-            let data = app.data.blocking_lock();
-            (data.connected
-                || data
-                    .last_editor
-                    .is_some_and(|t| t.elapsed() < Duration::from_secs(4)))
-            .then(|| (data.layout.version, data.layout.selected()))
-        };
-        if let Some((version, wanted)) = selection {
-            active = true;
-            let result = sampler.measure(&wanted);
-            if app.data.blocking_lock().layout.version == version {
-                app.metrics.send_replace(result);
-            }
-        } else if active {
-            sampler = Sampler::default();
-            app.metrics.send_replace(None);
-            active = false;
-        }
-        std::thread::sleep(
-            Duration::from_secs(1)
-                .saturating_sub(start.elapsed())
-                .max(Duration::from_millis(50)),
-        );
-    }
 }
 async fn run(headless: bool) -> Result<()> {
     let manual = std::env::args().any(|s| s == "--no-adb");
@@ -99,7 +90,11 @@ async fn run(headless: bool) -> Result<()> {
     let host = editor.local_addr()?.to_string();
     let p = Profile::open(&dir)?;
     let tls = axum_server::tls_rustls::RustlsConfig::from_der(vec![p.cert.clone()], p.key).await?;
+    let (controller, requests) = controller::Controller::new();
+    let (wake, alarms) = std::sync::mpsc::sync_channel(1);
     let app = Arc::new(Agent {
+        wake,
+        controller,
         host,
         admin: random()?,
         cert: p.cert,
@@ -107,6 +102,7 @@ async fn run(headless: bool) -> Result<()> {
         version: watch::channel(p.layout.version).0,
         session: watch::channel(0).0,
         data: Mutex::new(Data {
+            viewport: None,
             db: p.db,
             layout: p.layout,
             paired: p.paired,
@@ -124,6 +120,17 @@ async fn run(headless: bool) -> Result<()> {
     });
     let url = format!("http://{}/#{}", app.host, app.admin);
     let (stop, mut quit) = watch::channel(false);
+    // A disposable integration-test process follows its parent's pipe. This
+    // also releases temporary profiles if the test runner exits unexpectedly.
+    if testing && std::env::args().any(|s| s == "--exit-on-eof") {
+        let stop = stop.clone();
+        std::thread::Builder::new()
+            .name("test-lifetime".into())
+            .spawn(move || {
+                let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+                stop.send_replace(true);
+            })?;
+    }
     let mobile = axum_server::from_tcp_rustls(phone, tls)?
         .serve(api::phone(app.clone()).into_make_service());
     let local = axum::serve(editor, api::editor(app.clone()));
@@ -132,7 +139,14 @@ async fn run(headless: bool) -> Result<()> {
         let stop = quit.clone();
         std::thread::Builder::new()
             .name("telemetry".into())
-            .spawn(move || monitor(app, stop))?
+            .spawn(move || schedule::run(app, stop, alarms))?
+    };
+    let media_worker = {
+        let app = app.clone();
+        let stop = quit.clone();
+        std::thread::Builder::new()
+            .name("media".into())
+            .spawn(move || controller::run(app, requests, stop))?
     };
     let usb = if !manual {
         Some(tokio::spawn(usb::run(app.clone(), quit.clone())))
@@ -157,6 +171,9 @@ async fn run(headless: bool) -> Result<()> {
         _=tokio::signal::ctrl_c()=>{}
     }
     stop.send_replace(true);
+    let _ = app.wake.try_send(());
+    app.session.send_modify(|n| *n += 1);
+    let _ = media_worker.join();
     let _ = monitoring.join();
     if let Some(job) = usb {
         let _ = tokio::time::timeout(Duration::from_secs(6), job).await;

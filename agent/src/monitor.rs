@@ -1,6 +1,9 @@
 use serde::Serialize;
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Instant,
+};
 use windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory;
 pub type Values = BTreeMap<String, serde_json::Value>;
 use windows_sys::Win32::{
@@ -10,6 +13,46 @@ use windows_sys::Win32::{
         Threading::GetSystemTimes,
     },
 };
+
+#[derive(Clone, Copy)]
+pub struct IntervalAverage {
+    sum: f64,
+    seconds: f64,
+    complete: bool,
+}
+
+impl Default for IntervalAverage {
+    fn default() -> Self {
+        Self {
+            sum: 0.0,
+            seconds: 0.0,
+            complete: true,
+        }
+    }
+}
+
+impl IntervalAverage {
+    pub fn record(&mut self, sample: Option<f64>, seconds: f64) {
+        if let Some(sample) = sample.filter(|_| seconds > 0.0) {
+            self.sum += sample * seconds;
+            self.seconds += seconds;
+        } else {
+            self.complete = false;
+        }
+    }
+
+    pub fn value(self) -> Option<f64> {
+        (self.complete && self.seconds > 0.0).then_some(self.sum / self.seconds)
+    }
+}
+
+pub fn sample_seconds(previous: &mut Option<Instant>, current: Option<Instant>) -> f64 {
+    std::mem::replace(previous, current)
+        .zip(current)
+        .map_or(0.0, |(old, now)| {
+            now.saturating_duration_since(old).as_secs_f64()
+        })
+}
 
 #[derive(Clone, Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -24,7 +67,7 @@ pub struct Metrics {
 }
 
 #[derive(Clone, Copy)]
-pub struct Sample {
+struct Sample {
     idle: u64,
     total: u64,
 }
@@ -32,7 +75,7 @@ fn ticks(t: FILETIME) -> u64 {
     (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64
 }
 impl Sample {
-    pub fn read() -> Option<Self> {
+    fn read() -> Option<Self> {
         let (mut idle, mut kernel, mut user) = Default::default();
         if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
             return None;
@@ -51,7 +94,16 @@ impl Sample {
         let busy = elapsed.saturating_sub(self.idle.checked_sub(prev.idle)?);
         Some(percent(busy, elapsed))
     }
-    pub fn metrics(self, prev: Self) -> Option<Metrics> {
+}
+
+struct Memory {
+    used: u64,
+    total: u64,
+    percent: f64,
+}
+
+impl Memory {
+    fn read() -> Option<Self> {
         let mut mem = MEMORYSTATUSEX {
             dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
             ..Default::default()
@@ -60,13 +112,39 @@ impl Sample {
             return None;
         }
         let used = mem.ullTotalPhys.saturating_sub(mem.ullAvailPhys);
-        Some(Metrics {
-            cpu: self.percent(prev)?,
-            ram: percent(used, mem.ullTotalPhys),
+        Some(Self {
+            percent: percent(used, mem.ullTotalPhys),
             used: used >> 20,
             total: mem.ullTotalPhys >> 20,
-            values: Values::new(),
         })
+    }
+
+    fn collect(&self, due: &BTreeSet<String>, values: &mut Values) {
+        if due.contains("ram") {
+            values.insert(
+                "ram".into(),
+                json!({
+                    "value": self.percent,
+                    "unit": "%",
+                    "percent": self.percent,
+                    "detail": format!("{:.1} из {:.1} ГиБ", self.used as f64 / 1024., self.total as f64 / 1024.).replace('.', ","),
+                    "usedMiB": self.used,
+                    "totalMiB": self.total,
+                }),
+            );
+        }
+        for (id, mb, percent) in [
+            ("ram.used", self.used, self.percent),
+            ("ram.free", self.total - self.used, 100. - self.percent),
+            ("ram.total", self.total, 100.),
+        ] {
+            if due.contains(id) {
+                values.insert(
+                    id.into(),
+                    json!({"value": mb as f64 / 1024., "unit": "ГиБ", "percent": percent}),
+                );
+            }
+        }
     }
 }
 #[derive(Default)]
@@ -78,30 +156,31 @@ pub struct Sampler {
     io: crate::io_metrics::IoMetrics,
 }
 impl Sampler {
-    pub fn measure(&mut self, wanted: &BTreeSet<String>) -> Option<Metrics> {
-        let now = Sample::read();
-        let prev = std::mem::replace(&mut self.previous, now);
-        let mut m = now?.metrics(prev?)?;
-        let v = &mut m.values;
-        v.insert(
-            "cpu".into(),
-            json!({"value":m.cpu,"unit":"%","percent":m.cpu}),
-        );
-        v.insert("ram".into(),json!({"value":m.ram,"unit":"%","percent":m.ram,
-            "detail":format!("{:.1} из {:.1} ГиБ",m.used as f64/1024.,m.total as f64/1024.).replace('.',",")}));
-        for (id, mb, percent) in [
-            ("ram.used", m.used, m.ram),
-            ("ram.free", m.total - m.used, 100. - m.ram),
-            ("ram.total", m.total, 100.),
-        ] {
-            if wanted.contains(id) {
-                v.insert(
-                    id.into(),
-                    json!({"value":mb as f64/1024.,"unit":"ГиБ","percent":percent}),
-                );
+    pub fn measure(&mut self, due: &BTreeSet<String>, active: &BTreeSet<String>) -> Values {
+        debug_assert!(due.is_subset(active));
+        let mut values = Values::new();
+        if !active.contains("cpu") {
+            self.previous = None;
+        }
+        if due.contains("cpu") {
+            let now = Sample::read();
+            let previous = std::mem::replace(&mut self.previous, now);
+            let cpu = now.zip(previous).and_then(|(now, old)| now.percent(old));
+            let mut reading = json!({"value": cpu, "unit": "%"});
+            if let Some(cpu) = cpu {
+                reading["percent"] = json!(cpu);
+            }
+            values.insert("cpu".into(), reading);
+        }
+        if ["ram", "ram.used", "ram.free", "ram.total"]
+            .iter()
+            .any(|&id| due.contains(id))
+        {
+            if let Some(memory) = Memory::read() {
+                memory.collect(due, &mut values);
             }
         }
-        if wanted.contains("ram.installed") {
+        if due.contains("ram.installed") {
             let kb = *self.installed.get_or_insert_with(|| {
                 let mut size = 0;
                 if unsafe { GetPhysicallyInstalledSystemMemory(&mut size) } != 0 {
@@ -111,20 +190,44 @@ impl Sampler {
                 }
             });
             if kb > 0 {
-                v.insert(
+                values.insert(
                     "ram.installed".into(),
                     json!({"value":kb as f64/1048576.,"unit":"ГиБ"}),
                 );
             }
         }
-        self.gpu.collect(wanted, v);
-        self.io.collect(wanted, v);
-        self.sensors.collect(wanted, v);
-        for key in wanted {
-            v.entry(key.clone())
+        self.gpu.collect(due, active, &mut values);
+        self.io.collect(due, active, &mut values);
+        self.sensors.collect(due, active, &mut values);
+        for key in due {
+            values
+                .entry(key.clone())
                 .or_insert_with(|| json!({"value":null,"unit":"","detail":"Нет данных"}));
         }
-        Some(m)
+        values
+    }
+
+    pub fn snapshot(mut values: Values) -> Metrics {
+        let cpu = values
+            .get("cpu")
+            .and_then(|reading| reading["value"].as_f64());
+        let ram = values
+            .get_mut("ram")
+            .and_then(serde_json::Value::as_object_mut);
+        let (ram, used, total) = ram.map_or((None, None, None), |reading| {
+            (
+                reading.get("value").and_then(serde_json::Value::as_f64),
+                reading.remove("usedMiB").and_then(|value| value.as_u64()),
+                reading.remove("totalMiB").and_then(|value| value.as_u64()),
+            )
+        });
+        Metrics {
+            cpu: cpu.unwrap_or_default(),
+            ram: ram.unwrap_or_default(),
+            used: used.unwrap_or_default(),
+            total: total.unwrap_or_default(),
+            values,
+        }
     }
 }
 fn percent(n: u64, d: u64) -> f64 {
@@ -145,4 +248,35 @@ fn kernel_includes_idle() {
         .percent(a),
         Some(40.)
     );
+}
+
+#[test]
+fn sample_time_after_a_gap_starts_a_new_baseline() {
+    use std::time::Duration;
+
+    let start = Instant::now();
+    let time = |seconds| start + Duration::from_secs(seconds);
+    let mut previous = None;
+    assert_eq!(sample_seconds(&mut previous, Some(time(0))), 0.0);
+    assert_eq!(sample_seconds(&mut previous, Some(time(1))), 1.0);
+    assert_eq!(sample_seconds(&mut previous, None), 0.0);
+    assert_eq!(sample_seconds(&mut previous, Some(time(3))), 0.0);
+    assert_eq!(sample_seconds(&mut previous, Some(time(5))), 2.0);
+}
+
+#[test]
+fn snapshot_uses_cached_ram_counters_and_preserves_explicit_nulls() {
+    let snapshot = Sampler::snapshot(Values::from([
+        ("cpu".into(), json!({"value": null, "unit": "%"})),
+        (
+            "ram".into(),
+            json!({"value": 60.0, "unit": "%", "usedMiB": 60, "totalMiB": 100}),
+        ),
+    ]));
+    assert_eq!(snapshot.cpu, 0.0);
+    assert_eq!(snapshot.ram, 60.0);
+    assert_eq!(snapshot.used, 60);
+    assert_eq!(snapshot.total, 100);
+    assert_eq!(snapshot.values["cpu"], json!({"value": null, "unit": "%"}));
+    assert_eq!(snapshot.values["ram"], json!({"value": 60.0, "unit": "%"}));
 }

@@ -56,6 +56,32 @@ button.metric-card:hover { border-color: #59666d; }
 .metric-unit { font-size: .43em; font-weight: 550; letter-spacing: -.02em; opacity: .8; }
 .metric-bar { flex: none; height: clamp(4px, 1.7cqi, 8px); margin-top: auto; background: #353c45; border-radius: 10px; overflow: hidden; }
 .metric-bar span { display: block; height: 100%; width: var(--value); border-radius: inherit; background: var(--accent); transition: width .35s ease; }
+.metric-history {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 5px;
+  row-gap: 2px;
+  margin-top: auto;
+  padding-top: 5px;
+  color: #b6c0c8;
+  font-size: clamp(9px, 2.4cqi, 12px);
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+.metric-bar + .metric-history { margin-top: 0; padding-top: 9px; }
+.metric-history-plot { position: relative; display: block; min-width: 0; height: clamp(65px, 17cqi, 94px); }
+.metric-history-plot canvas { display: block; width: 100%; height: 100%; }
+.metric-history-wait {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  background: #1b1f2478;
+  text-align: center;
+  padding: 4px;
+}
+.metric-history-scale { display: flex; flex-direction: column; justify-content: space-between; max-width: 10ch; overflow-wrap: anywhere; }
+.metric-history-time { display: flex; justify-content: space-between; gap: 3px; grid-column: 1; }
 .metric-detail { margin-top: 9px; color: #b1b9c4; font-size: clamp(10px, 2.7cqi, 14px); overflow-wrap: anywhere; }
 .metric-rows { display: grid; margin-top: 6px; font-size: clamp(11px, 2.7cqi, 14px); }
 .metric-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); align-items: baseline; gap: 8px; padding: 4px 0; border-top: 1px solid #353c45; overflow-wrap: anywhere; }
@@ -72,6 +98,9 @@ button.metric-card:hover { border-color: #59666d; }
 .dense .metric-value.is-compact { font-size: 17px; }
 .dense .metric-detail { margin-top: 6px; font-size: 11px; }
 .dense .metric-bar { height: 4px; }
+.dense .metric-history { font-size: 9px; }
+.dense .metric-history-plot { height: 47px; }
+.dense .metric-history-scale { max-width: 8ch; }
 @container (min-width: 252px) and (max-width: 399px) {
   .dense .metric-card:has(.metric-rows) { grid-column: 1 / -1; }
 }
@@ -87,10 +116,101 @@ button.metric-card:hover { border-color: #59666d; }
   .dense .metric-value { font-size: 28px; margin: 6px 0; }
   .dense .metric-rows { font-size: 12px; }
   .dense .metric-row { padding: 2px 0; }
-  .dashboard-header:has(+ .dense) { margin-bottom: 14px; }
+  .dashboard-header:has(+ .is-dense) { margin-bottom: 14px; }
 }
 @container (min-width: 208px) {
   .metric-rows.cores { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 14px; font-size: 12px; }
   .cores .metric-row { gap: 2px; }
 }
+
+.dashboard:is(.is-positioned, .is-landscape) {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  padding: 12px;
+  overflow: hidden;
+}
+.panel-screen .dashboard:is(.is-positioned, .is-landscape) { height: 100vh; height: 100dvh; }
+.dashboard:is(.is-positioned, .is-landscape) .dashboard-header { margin-bottom: 10px; }
+.dashboard:is(.is-positioned, .is-landscape) .dashboard-title { font-size: clamp(15px, 4cqi, 21px); }
+.dashboard:is(.is-positioned, .is-landscape) .dashboard-title svg { width: 20px; height: 20px; }
+.dashboard:is(.is-positioned, .is-landscape) .dashboard-status { font-size: clamp(10px, 2.6cqi, 13px); }
+.dashboard-field { min-height: 0; min-width: 0; }
+.dashboard.is-landscape .dashboard-field { container-type: size; overflow: auto; scrollbar-width: thin; }
+.dashboard.is-positioned .positioned-field { position: relative; container-type: size; overflow: hidden; }
+.positioned-field.has-guide {
+  background-image: linear-gradient(#819b9738 1px, transparent 1px), linear-gradient(90deg, #819b9738 1px, transparent 1px);
+  background-size: 2.5% 2.5%;
+}
+.dashboard-card-position { position: absolute; isolation: isolate; }
+.dashboard-card-position.is-arrangeable { cursor: grab; touch-action: none; user-select: none; }
+.dashboard-card-position.is-arrangeable > .metric-card { cursor: inherit; }
+.dashboard-card-position.is-arrangeable:active { cursor: grabbing; }
+.dashboard-resize {
+  position: absolute;
+  z-index: 1;
+  right: 2px;
+  bottom: 2px;
+  width: 21px;
+  height: 21px;
+  border-radius: 5px;
+  background: #202e31;
+  color: #a2eed7;
+  cursor: nwse-resize;
+}
+.dashboard-resize::after {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  border-right: 2px solid;
+  border-bottom: 2px solid;
+  border-bottom-right-radius: 1px;
+}
+
+.is-landscape .dashboard-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: max(152px, 100cqb);
+  gap: 10px;
+}
+.is-landscape .dashboard-grid[data-count='1'] { grid-template-columns: minmax(0, 1fr); }
+.is-landscape .dashboard-grid[data-count='2'] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.is-landscape .dashboard-grid.dense { grid-auto-rows: max(138px, calc((100cqb - 10px) / 2)); }
+.is-landscape .dashboard-grid > .metric-card { grid-column: auto; }
+
+:is(.dashboard-card-position, .is-landscape .dashboard-grid) > .metric-card {
+  container: card / inline-size;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: clamp(6px, 2cqi, 14px);
+  overflow: auto;
+  scrollbar-width: thin;
+  border-radius: 12px;
+}
+:is(.dashboard-card-position, .is-landscape .dashboard-grid) .metric-header { flex-shrink: 0; gap: clamp(4px, 4cqi, 8px); }
+:is(.dashboard-card-position, .is-landscape .dashboard-grid) .metric-icon {
+  width: clamp(19px, 12cqi, 32px);
+  height: clamp(19px, 12cqi, 32px);
+  border-radius: 7px;
+}
+:is(.dashboard-card-position, .is-landscape .dashboard-grid) .metric-icon svg { width: 62%; height: 62%; }
+:is(.dashboard-card-position, .is-landscape .dashboard-grid) .metric-label { font-size: clamp(10px, 6cqi, 16px); }
+:is(.dashboard-card-position, .is-landscape .dashboard-grid) .metric-value {
+  flex-shrink: 0;
+  margin: 8px 0 6px;
+  font-size: clamp(18px, 18cqi, 52px);
+}
+:is(.dashboard-card-position, .is-landscape .dashboard-grid) .metric-value.is-number { white-space: nowrap; }
+:is(.dashboard-card-position, .is-landscape .dashboard-grid) .metric-value.is-compact { font-size: clamp(14px, 11cqi, 25px); }
+:is(.dashboard-card-position, .is-landscape .dashboard-grid) .metric-bar { height: clamp(3px, 2cqi, 7px); }
+:is(.dashboard-card-position, .is-landscape .dashboard-grid) .metric-detail { margin-top: 6px; font-size: 11px; }
+:is(.dashboard-card-position, .is-landscape .dashboard-grid) .metric-history {
+  flex: 1 0 auto;
+  grid-template-rows: minmax(35px, 1fr) auto;
+  font-size: 10px;
+}
+:is(.dashboard-card-position, .is-landscape .dashboard-grid) .metric-history-plot { height: auto; min-height: 35px; }
+.dashboard-card-position .metric-card:focus-visible { outline-offset: -3px; }
+
 @media (prefers-reduced-motion: reduce) { .metric-bar span { transition: none; } }

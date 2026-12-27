@@ -6,8 +6,8 @@ import android.os.SystemClock
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
 import org.json.JSONException
-import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledFuture
@@ -29,6 +29,13 @@ internal class PanelConnection(private val store: PanelStore, private val listen
         fun statusChanged(status: PanelStatus)
         fun layoutReceived(layout: PanelLayout)
         fun metricsReceived(metrics: String)
+        fun panelEventReceived(message: String)
+    }
+
+    private class EventSession {
+        @Volatile var socket: WebSocket? = null
+        @Volatile var isOpen = false
+        @Volatile var media: String? = null
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -44,7 +51,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
     private var scheduled: ScheduledFuture<*>? = null
 
     @Volatile private var transport: PanelTransport? = null
-    @Volatile private var events: WebSocket? = null
+    @Volatile private var events: EventSession? = null
     @Volatile private var stopped = false
 
     fun start() = execute {
@@ -77,11 +84,16 @@ internal class PanelConnection(private val store: PanelStore, private val listen
 
     fun stop() {
         stopped = true
-        events?.cancel()
+        closeEvents()
         transport?.close()
         worker.shutdownNow()
         main.removeCallbacksAndMessages(null)
     }
+
+    fun sendPanelRequest(message: String): Boolean =
+        events?.takeIf { !stopped && it.isOpen }?.socket?.send(message) == true
+
+    fun currentMedia(): String? = events?.takeIf { it.isOpen }?.media
 
     private fun findAgent() {
         try {
@@ -185,42 +197,72 @@ internal class PanelConnection(private val store: PanelStore, private val listen
     private fun openEvents(client: PanelTransport) {
         if (stopped) return
         show(PanelStatus.Connecting)
-        events = client.openEvents(object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) = withEvents(webSocket) {
-                retryDelay = 1_000L
-                show(PanelStatus.Connected)
-            }
-
-            override fun onMessage(webSocket: WebSocket, text: String) = withEvents(webSocket) {
-                receiveEvent(client, text)
-            }
-
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = withEvents(webSocket) {
-                reconnect("Связь с компьютером прервалась.")
-            }
-
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = withEvents(webSocket) {
-                when {
-                    response?.code == 401 || response?.code == 403 -> {
-                        requireReset("Компьютер отозвал доступ. Подключите телефон заново.")
+        val session = EventSession()
+        events = session
+        val socket = client.openEvents(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                session.isOpen = true
+                withEvents(session) {
+                    if (session.isOpen) {
+                        retryDelay = 1_000L
+                        show(PanelStatus.Connected)
                     }
-                    !handleChangedCertificate(t) -> reconnect("Связь с компьютером прервалась.")
+                }
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (text.length <= PanelMediaProtocol.MAX_EVENT_LENGTH) {
+                    withEvents(session) {
+                        if (session.isOpen) receiveEvent(client, session, text)
+                    }
+                }
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                PanelMediaProtocol.spectrum(bytes)?.let { deliverPanelEvent(session, it) }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                session.isOpen = false
+                withEvents(session) { reconnect("Связь с компьютером прервалась.") }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                session.isOpen = false
+                withEvents(session) {
+                    when {
+                        response?.code == 401 || response?.code == 403 -> {
+                            requireReset("Компьютер отозвал доступ. Подключите телефон заново.")
+                        }
+                        !handleChangedCertificate(t) -> reconnect("Связь с компьютером прервалась.")
+                    }
                 }
             }
         })
+        session.socket = socket
+        if (stopped) socket.cancel()
     }
 
-    private fun receiveEvent(client: PanelTransport, text: String) {
-        val event = try {
-            JSONObject(text)
-        } catch (_: JSONException) {
-            return
-        }
+    private fun receiveEvent(client: PanelTransport, session: EventSession, text: String) {
+        val event = PanelMediaProtocol.parse(text) ?: return
         when (event.optString("type")) {
-            "metrics" -> if (event.optJSONObject("metrics") != null) deliver { metricsReceived(text) }
+            "metrics" -> if (event.optJSONObject("metrics") != null) deliver {
+                if (events === session && session.isOpen) metricsReceived(text)
+            }
             "layout" -> if (event.optLong("version", -1) != latestLayout?.version) {
                 fetchLayout(client)?.let(::publishLayout)
             }
+            "media" -> if (event.optJSONObject("media") != null) {
+                session.media = text
+                deliverPanelEvent(session, text)
+            }
+            "ack" -> if (PanelMediaProtocol.validAck(event)) deliverPanelEvent(session, text)
+        }
+    }
+
+    private fun deliverPanelEvent(session: EventSession, message: String) {
+        deliver {
+            if (events === session && session.isOpen) panelEventReceived(message)
         }
     }
 
@@ -261,7 +303,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
     private fun closeEvents() {
         val oldEvents = events
         events = null
-        oldEvents?.cancel()
+        oldEvents?.socket?.cancel()
     }
 
     private fun show(next: PanelStatus) {
@@ -274,8 +316,8 @@ internal class PanelConnection(private val store: PanelStore, private val listen
         main.post { if (!stopped) listener.block() }
     }
 
-    private fun withEvents(socket: WebSocket, block: () -> Unit) = execute {
-        if (events === socket) block()
+    private fun withEvents(session: EventSession, block: () -> Unit) = execute {
+        if (events === session) block()
     }
 
     private fun execute(block: () -> Unit) {

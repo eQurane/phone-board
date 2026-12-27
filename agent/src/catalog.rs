@@ -73,17 +73,52 @@ const GROUPS: &[&[Descriptor]] = &[
         ("process.watch", "Выбранный процесс", false),
         ("processes.count", "Количество процессов", false)
     ),
+    group!(
+        "Media",
+        "#70e3ba",
+        ("media.player", "Медиаплеер", false),
+        ("media.mixer", "Микшер громкости", false),
+        ("media.spectrum", "Аудиоспектр", false)
+    ),
 ];
 
 pub fn all() -> impl Iterator<Item = &'static Descriptor> {
     GROUPS.iter().flat_map(|g| g.iter())
+}
+
+impl Descriptor {
+    // One source of truth for the scheduler, layout validation and editor.
+    pub fn intervals(&self) -> [u64; 3] {
+        match self.id {
+            "cpu.model" | "gpu.model" | "gpu.total" | "ram.installed" | "ram.total"
+            | "disk.letter" | "disk.total" => [0; 3],
+            _ => match self.group {
+                "RAM" => [5000, 2000, 1000],
+                "Storage" => [3000, 1000, 500],
+                "Processes" => [5000, 3000, 1000],
+                "Media" => [0; 3],
+                _ => [2000, 1000, 500],
+            },
+        }
+    }
+    pub fn wire(&self) -> serde_json::Value {
+        let mut item = serde_json::to_value(self).expect("static descriptor");
+        if self.group != "Media" {
+            item["intervals"] = serde_json::json!(self.intervals());
+            item["chartable"] = (self.intervals()[1] != 0).into();
+        }
+        item
+    }
+}
+pub fn sensor(id: &str) -> Option<&'static Descriptor> {
+    all().find(|d| d.id == id && d.group != "Media")
 }
 #[test]
 fn catalog_is_unique() {
     let keys = all()
         .map(|d| d.id)
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(keys.len(), 35);
-    assert_eq!(all().count(), 35);
+    assert_eq!(keys.len(), 38);
+    assert_eq!(all().count(), 38);
     assert!(all().all(|d| d.label.chars().count() <= 32 && d.color.len() == 7));
 }

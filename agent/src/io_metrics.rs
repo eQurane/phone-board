@@ -1,10 +1,11 @@
-use crate::monitor::Values;
+use crate::monitor::{sample_seconds, IntervalAverage, Values};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     mem::size_of,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::{null, null_mut},
+    sync::Arc,
     time::Instant,
 };
 use windows_sys::Win32::{
@@ -36,57 +37,59 @@ use windows_sys::Win32::{
 const MIB: f64 = (1_u64 << 20) as f64;
 const GIB: f64 = (1_u64 << 30) as f64;
 const RATE_UNIT: &str = "МиБ/с";
+const NETWORK_IDS: [&str; 2] = ["net.rx", "net.tx"];
 const DISK_IDS: [&str; 3] = ["disk.read", "disk.write", "disk.active"];
+const CAPACITY_IDS: [&str; 4] = ["disk.total", "disk.used", "disk.free", "disk.percent"];
 
 #[derive(Default)]
 pub struct IoMetrics {
-    network: Option<NetworkSample>,
+    network: Network,
     volume: Option<SystemVolume>,
     disk: Option<DiskSampler>,
 }
 
 impl IoMetrics {
-    pub fn collect(&mut self, wanted: &BTreeSet<String>, values: &mut Values) {
-        let network_ids = ["net.rx", "net.tx"];
-        if network_ids.iter().any(|&id| wanted.contains(id)) {
-            let current = NetworkSample::read();
-            let rates = current
-                .as_ref()
-                .zip(self.network.as_ref())
-                .map_or([None; 2], |(current, previous)| current.rates(previous));
-            self.network = current;
-            for (id, rate) in network_ids.into_iter().zip(rates) {
-                if wanted.contains(id) {
-                    values.insert(id.into(), metric(json!(rate), RATE_UNIT, None, None));
-                }
+    pub fn collect(
+        &mut self,
+        due: &BTreeSet<String>,
+        active: &BTreeSet<String>,
+        values: &mut Values,
+    ) {
+        self.network
+            .retain(NETWORK_IDS.map(|id| active.contains(id)));
+        let network_due = NETWORK_IDS.map(|id| due.contains(id));
+        let rates = self.network.sample(network_due, NetworkSample::read);
+        for ((id, rate), due) in NETWORK_IDS.into_iter().zip(rates).zip(network_due) {
+            if due {
+                values.insert(id.into(), metric(json!(rate), RATE_UNIT, None, None));
             }
-        } else {
-            self.network = None;
         }
 
-        let volume_ids = [
-            "disk.letter",
-            "disk.total",
-            "disk.used",
-            "disk.free",
-            "disk.percent",
-        ];
-        let want_volume = volume_ids.iter().any(|&id| wanted.contains(id));
-        let want_disk = DISK_IDS.iter().any(|&id| wanted.contains(id));
-        if (want_volume || want_disk) && self.volume.is_none() {
+        let volume_due =
+            due.contains("disk.letter") || CAPACITY_IDS.iter().any(|&id| due.contains(id));
+        let disk_due = DISK_IDS.map(|id| due.contains(id));
+        let disk_active = DISK_IDS.map(|id| active.contains(id));
+        if !disk_active.contains(&true) {
+            self.disk = None;
+        } else if let Some(disk) = &mut self.disk {
+            for (window, active) in disk.windows.iter_mut().zip(disk_active) {
+                if !active {
+                    *window = None;
+                }
+            }
+        }
+        if (volume_due || disk_due.contains(&true)) && self.volume.is_none() {
             self.volume = SystemVolume::read();
         }
         let volume = self.volume.as_ref();
-        if want_volume {
-            collect_capacity(volume, wanted, values);
+        if volume_due {
+            collect_capacity(volume, due, values);
         }
-        if want_disk {
+        if disk_due.contains(&true) {
             if self.disk.is_none() {
                 self.disk = volume.map(DiskSampler::open);
             }
-            collect_disk_activity(self.disk.as_mut(), wanted, values);
-        } else {
-            self.disk = None;
+            collect_disk_activity(self.disk.as_mut(), disk_due, values);
         }
     }
 }
@@ -100,6 +103,39 @@ fn metric(value: Value, unit: &str, percent: Option<f64>, detail: Option<&str>) 
         metric["detail"] = json!(detail);
     }
     metric
+}
+
+#[derive(Default)]
+struct Network {
+    previous: [Option<Arc<NetworkSample>>; 2],
+}
+
+impl Network {
+    fn retain(&mut self, active: [bool; 2]) {
+        for (sample, active) in self.previous.iter_mut().zip(active) {
+            if !active {
+                *sample = None;
+            }
+        }
+    }
+
+    fn sample(
+        &mut self,
+        due: [bool; 2],
+        read: impl FnOnce() -> Option<NetworkSample>,
+    ) -> [Option<f64>; 2] {
+        if !due.contains(&true) {
+            return [None; 2];
+        }
+        let current = read().map(Arc::new);
+        std::array::from_fn(|direction| {
+            if !due[direction] {
+                return None;
+            }
+            let previous = std::mem::replace(&mut self.previous[direction], current.clone());
+            current.as_ref()?.rate(previous.as_ref()?, direction)
+        })
+    }
 }
 
 struct NetworkSample {
@@ -139,27 +175,25 @@ impl NetworkSample {
         Some(Self { time, interfaces })
     }
 
-    fn rates(&self, previous: &Self) -> [Option<f64>; 2] {
+    fn rate(&self, previous: &Self, direction: usize) -> Option<f64> {
         let elapsed = self
             .time
             .saturating_duration_since(previous.time)
             .as_secs_f64();
         if elapsed == 0.0 {
-            return [None; 2];
+            return None;
         }
-        let mut totals = [None; 2];
+        let mut total = None;
         for (id, counters) in &self.interfaces {
-            if let Some(old_counters) = previous.interfaces.get(id) {
-                for (total, (&new, &old)) in
-                    totals.iter_mut().zip(counters.iter().zip(old_counters))
-                {
-                    if let Some(delta) = new.checked_sub(old) {
-                        *total.get_or_insert(0.0) += delta as f64;
-                    }
-                }
+            let delta = previous
+                .interfaces
+                .get(id)
+                .and_then(|old| counters[direction].checked_sub(old[direction]));
+            if let Some(delta) = delta {
+                *total.get_or_insert(0.0) += delta as f64;
             }
         }
-        totals.map(|total| total.map(|bytes| bytes / elapsed / MIB))
+        total.map(|bytes| bytes / elapsed / MIB)
     }
 }
 
@@ -223,14 +257,19 @@ impl SystemVolume {
 }
 
 fn collect_capacity(volume: Option<&SystemVolume>, wanted: &BTreeSet<String>, values: &mut Values) {
-    let capacity = volume.and_then(SystemVolume::capacity);
     let name = volume.map(|volume| volume.name.as_str());
+    if wanted.contains("disk.letter") {
+        values.insert("disk.letter".into(), metric(json!(name), "", None, None));
+    }
+    if !CAPACITY_IDS.iter().any(|&id| wanted.contains(id)) {
+        return;
+    }
+    let capacity = volume.and_then(SystemVolume::capacity);
     let total = capacity.map(|(total, _)| total as f64 / GIB);
     let used = capacity.map(|(total, free)| (total - free) as f64 / GIB);
     let free = capacity.map(|(_, free)| free as f64 / GIB);
     let used_percent = capacity.map(|(total, free)| (total - free) as f64 / total as f64 * 100.0);
     for (id, value, unit, percent, detail) in [
-        ("disk.letter", json!(name), "", None, None),
         ("disk.total", json!(total), "ГиБ", None, name),
         ("disk.used", json!(used), "ГиБ", used_percent, name),
         (
@@ -252,9 +291,17 @@ struct DiskSampler {
     physical: Option<DiskDevice>,
     volume: Option<DiskDevice>,
     pdh: Option<DiskQuery>,
+    pdh_previous: Option<Instant>,
+    windows: [Option<[IntervalAverage; 4]>; 3],
 }
 
 type DiskReading<'a> = (Option<f64>, Option<&'a str>);
+
+struct DiskSample<'a> {
+    values: [Option<f64>; 3],
+    elapsed: f64,
+    label: &'a str,
+}
 
 impl DiskSampler {
     fn open(volume: &SystemVolume) -> Self {
@@ -273,48 +320,64 @@ impl DiskSampler {
             physical,
             volume: volume_device,
             pdh: DiskQuery::open(volume),
+            pdh_previous: None,
+            windows: Default::default(),
         }
     }
 
-    fn sample(&mut self) -> [DiskReading<'_>; 3] {
+    fn sample(&mut self, due: [bool; 3]) -> [DiskReading<'_>; 3] {
         let physical = self.physical.as_mut().map(DiskDevice::sample);
         let volume = self.volume.as_mut().map(DiskDevice::sample);
-        let pdh_ok = self
+        let pdh_time = self
             .pdh
             .as_ref()
-            .is_some_and(|pdh| unsafe { PdhCollectQueryData(pdh.query) } == 0);
+            .filter(|pdh| unsafe { PdhCollectQueryData(pdh.query) } == 0)
+            .map(|_| Instant::now());
+        let elapsed = sample_seconds(&mut self.pdh_previous, pdh_time);
         let pdh_physical = self.pdh.as_ref().and_then(|pdh| pdh.physical.as_ref());
         let pdh_logical = self.pdh.as_ref().map(|pdh| &pdh.logical);
+        let needed: [bool; 3] = std::array::from_fn(|index| self.windows[index].is_some());
+        let sources = [
+            pdh_physical.map(|source| source.sample(elapsed, needed)),
+            physical,
+            pdh_logical.map(|source| source.sample(elapsed, needed)),
+            volume,
+        ];
         std::array::from_fn(|index| {
-            let sources = [
-                pdh_physical.map(|source| {
-                    (
-                        pdh_ok.then(|| source.value(index)).flatten(),
-                        source.label.as_str(),
-                    )
-                }),
-                physical
-                    .as_ref()
-                    .map(|(values, label)| (values[index], *label)),
-                pdh_logical.map(|source| {
-                    (
-                        pdh_ok.then(|| source.value(index)).flatten(),
-                        source.label.as_str(),
-                    )
-                }),
-                volume
-                    .as_ref()
-                    .map(|(values, label)| (values[index], *label)),
-            ];
-            let (value, label) = sources
-                .into_iter()
-                .flatten()
-                .find(|(value, _)| value.is_some())
-                .or_else(|| sources.into_iter().flatten().next())
-                .unzip();
-            (value.flatten(), label)
+            disk_average(&mut self.windows[index], &sources, index, due[index])
         })
     }
+}
+
+fn disk_average<'a>(
+    window: &mut Option<[IntervalAverage; 4]>,
+    sources: &[Option<DiskSample<'a>>; 4],
+    index: usize,
+    due: bool,
+) -> DiskReading<'a> {
+    if let Some(averages) = window {
+        for (average, source) in averages.iter_mut().zip(sources) {
+            let (sample, elapsed) = source
+                .as_ref()
+                .map_or((None, 0.0), |source| (source.values[index], source.elapsed));
+            average.record(sample, elapsed);
+        }
+    }
+    if !due {
+        return (None, None);
+    }
+    // Choose one source with data covering the whole interval.
+    let averages = window.replace(Default::default()).unwrap_or_default();
+    let mut detail = None;
+    for (average, source) in averages.into_iter().zip(sources) {
+        if let Some(source) = source {
+            if let Some(value) = average.value() {
+                return (Some(value), Some(source.label));
+            }
+            detail.get_or_insert(source.label);
+        }
+    }
+    (None, detail)
 }
 
 struct DiskDevice {
@@ -369,7 +432,7 @@ impl DiskDevice {
             .then_some(extents.Extents[0].DiskNumber)
     }
 
-    fn sample(&mut self) -> ([Option<f64>; 3], &str) {
+    fn sample(&mut self) -> DiskSample<'_> {
         let mut current = DISK_PERFORMANCE::default();
         let mut bytes = 0;
         let size = size_of::<DISK_PERFORMANCE>() as u32;
@@ -394,11 +457,17 @@ impl DiskDevice {
         }
         let previous = self.previous.take();
         self.previous = (ok != 0 && bytes == size && current.QueryTime > 0).then_some(current);
-        let values = self
+        let (elapsed, values) = self
             .previous
             .zip(previous)
-            .map_or([None; 3], |(now, previous)| disk_rates(now, previous));
-        (values, &self.label)
+            .map_or((0.0, [None; 3]), |(now, previous)| {
+                disk_rates(now, previous)
+            });
+        DiskSample {
+            elapsed,
+            values,
+            label: &self.label,
+        }
     }
 
     fn release_reference(&self) {
@@ -426,13 +495,13 @@ impl Drop for DiskDevice {
     }
 }
 
-fn disk_rates(current: DISK_PERFORMANCE, previous: DISK_PERFORMANCE) -> [Option<f64>; 3] {
+fn disk_rates(current: DISK_PERFORMANCE, previous: DISK_PERFORMANCE) -> (f64, [Option<f64>; 3]) {
     let Some(elapsed_ticks) = current
         .QueryTime
         .checked_sub(previous.QueryTime)
         .filter(|&ticks| ticks > 0)
     else {
-        return [None; 3];
+        return (0.0, [None; 3]);
     };
     let delta = |now: i64, old: i64| {
         now.checked_sub(old)
@@ -440,11 +509,15 @@ fn disk_rates(current: DISK_PERFORMANCE, previous: DISK_PERFORMANCE) -> [Option<
             .map(|value| value as f64)
     };
     let elapsed = elapsed_ticks as f64 / 10_000_000.0;
-    [
-        delta(current.BytesRead, previous.BytesRead).map(|bytes| bytes / elapsed),
-        delta(current.BytesWritten, previous.BytesWritten).map(|bytes| bytes / elapsed),
-        delta(current.IdleTime, previous.IdleTime).map(|idle| idle / elapsed_ticks as f64 * 100.0),
-    ]
+    (
+        elapsed,
+        [
+            delta(current.BytesRead, previous.BytesRead).map(|bytes| bytes / elapsed),
+            delta(current.BytesWritten, previous.BytesWritten).map(|bytes| bytes / elapsed),
+            delta(current.IdleTime, previous.IdleTime)
+                .map(|idle| idle / elapsed_ticks as f64 * 100.0),
+        ],
+    )
 }
 
 struct DiskQuery {
@@ -509,24 +582,33 @@ impl DiskSource {
         let value = unsafe { value.Anonymous.doubleValue };
         (value.is_finite() && value >= 0.0).then_some(value)
     }
+
+    fn sample(&self, elapsed: f64, needed: [bool; 3]) -> DiskSample<'_> {
+        DiskSample {
+            elapsed,
+            values: std::array::from_fn(|index| {
+                (needed[index] && elapsed > 0.0)
+                    .then(|| self.value(index))
+                    .flatten()
+            }),
+            label: &self.label,
+        }
+    }
 }
 
-fn collect_disk_activity(
-    disk: Option<&mut DiskSampler>,
-    wanted: &BTreeSet<String>,
-    values: &mut Values,
-) {
-    let readings = disk.map_or([(None, None); 3], DiskSampler::sample);
-    for (id, (value, detail)) in DISK_IDS.into_iter().zip(readings) {
-        if wanted.contains(id) {
-            let rendered = if id == "disk.active" {
-                let busy = value.map(|idle| (100.0 - idle).clamp(0.0, 100.0));
-                metric(json!(busy), "%", busy, detail)
-            } else {
-                metric(json!(value.map(|rate| rate / MIB)), RATE_UNIT, None, detail)
-            };
-            values.insert(id.into(), rendered);
+fn collect_disk_activity(disk: Option<&mut DiskSampler>, due: [bool; 3], values: &mut Values) {
+    let readings = disk.map_or([(None, None); 3], |disk| disk.sample(due));
+    for (index, (id, (value, detail))) in DISK_IDS.into_iter().zip(readings).enumerate() {
+        if !due[index] {
+            continue;
         }
+        let rendered = if id == "disk.active" {
+            let busy = value.map(|idle| (100.0 - idle).clamp(0.0, 100.0));
+            metric(json!(busy), "%", busy, detail)
+        } else {
+            metric(json!(value.map(|rate| rate / MIB)), RATE_UNIT, None, detail)
+        };
+        values.insert(id.into(), rendered);
     }
 }
 
@@ -610,15 +692,129 @@ mod tests {
             ]
             .into(),
         };
-        assert_eq!(current.rates(&previous), [Some(2.0), Some(1.0)]);
-        assert_eq!(previous.rates(&previous), [None, None]);
+        assert_eq!(current.rate(&previous, 0), Some(2.0));
+        assert_eq!(current.rate(&previous, 1), Some(1.0));
+        assert_eq!(previous.rate(&previous, 0), None);
         assert_eq!(
             NetworkSample {
                 time: current.time,
                 interfaces: BTreeMap::new()
             }
-            .rates(&previous),
+            .rate(&previous, 1),
+            None
+        );
+    }
+
+    #[test]
+    fn network_directions_keep_independent_baselines_and_share_due_reads() {
+        let start = Instant::now();
+        let mut network = Network::default();
+        let mut reads = 0;
+        let mut sample = |ms: u64, rx: u64, tx: u64| {
+            reads += 1;
+            Some(NetworkSample {
+                time: start + Duration::from_millis(ms),
+                interfaces: [(1, [rx * (1 << 20), tx * (1 << 20)])].into(),
+            })
+        };
+        assert_eq!(
+            network.sample([true, true], || sample(0, 0, 0)),
             [None, None]
+        );
+        for step in 1..4 {
+            assert_eq!(
+                network.sample([true, false], || sample(step * 500, step, 8)),
+                [Some(2.0), None]
+            );
+        }
+        assert_eq!(
+            network.sample([true, true], || sample(2000, 4, 10)),
+            [Some(2.0), Some(5.0)]
+        );
+        network.retain([true, false]);
+        assert_eq!(
+            network.sample([false, false], || panic!("nothing due")),
+            [None, None]
+        );
+        assert_eq!(
+            network.sample([true, true], || sample(2500, 5, 12)),
+            [Some(2.0), None]
+        );
+        assert_eq!(reads, 6);
+    }
+
+    #[test]
+    fn disk_windows_use_elapsed_time_and_emit_only_at_their_own_deadline() {
+        let mut windows = [None; 3];
+        let mut sample = |due: [bool; 3], elapsed, values| {
+            let sources = [
+                Some(DiskSample {
+                    values,
+                    elapsed,
+                    label: "physical",
+                }),
+                None,
+                None,
+                None,
+            ];
+            std::array::from_fn::<_, 3, _>(|index| {
+                disk_average(&mut windows[index], &sources, index, due[index]).0
+            })
+        };
+        assert_eq!(sample([true; 3], 0.0, [None; 3]), [None; 3]);
+        assert_eq!(
+            sample([true, false, false], 0.5, [Some(4.0), Some(8.0), Some(0.0)]),
+            [Some(4.0), None, None]
+        );
+        assert_eq!(
+            sample([true, true, true], 1.5, [Some(8.0), Some(4.0), Some(80.0)]),
+            [Some(8.0), Some(5.0), Some(60.0)]
+        );
+    }
+
+    #[test]
+    fn disk_windows_fall_back_to_a_complete_source_and_prime_after_pause() {
+        let mut window = None;
+        let sample = |window: &mut _, due, physical, logical| {
+            let sources = [
+                Some(DiskSample {
+                    values: [physical, None, None],
+                    elapsed: 1.0,
+                    label: "physical",
+                }),
+                None,
+                Some(DiskSample {
+                    values: [logical, None, None],
+                    elapsed: 1.0,
+                    label: "logical",
+                }),
+                None,
+            ];
+            disk_average(window, &sources, 0, due)
+        };
+        assert_eq!(
+            sample(&mut window, true, None, None),
+            (None, Some("physical"))
+        );
+        sample(&mut window, false, None, Some(10.0));
+        assert_eq!(
+            sample(&mut window, true, Some(100.0), Some(30.0)),
+            (Some(20.0), Some("logical"))
+        );
+        sample(&mut window, false, None, Some(10.0));
+        assert_eq!(
+            sample(&mut window, true, Some(100.0), None),
+            (None, Some("physical"))
+        );
+        sample(&mut window, false, Some(100.0), None);
+        window = None;
+        assert_eq!(
+            sample(&mut window, true, Some(50.0), None),
+            (None, Some("physical"))
+        );
+        assert_eq!(
+            sample(&mut window, true, Some(30.0), None),
+            (Some(30.0), Some("physical"))
         );
     }
 
@@ -643,7 +839,7 @@ mod tests {
         let mut values = Values::new();
         let wanted = ["disk.free".to_owned(), "disk.read".to_owned()].into();
         collect_capacity(None, &wanted, &mut values);
-        collect_disk_activity(None, &wanted, &mut values);
+        collect_disk_activity(None, [true, false, false], &mut values);
         assert_eq!(values.len(), 2);
         assert_eq!(values["disk.free"], json!({ "value": null, "unit": "ГиБ" }));
         assert_eq!(

@@ -1,6 +1,7 @@
 package dev.phonebox.panel
 
 import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -19,14 +20,15 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
     private lateinit var connection: PanelConnection
     private val main = Handler(Looper.getMainLooper())
     private var status: PanelStatus = PanelStatus.Searching
-    private var layoutMessage: String? = null
-    private var metricsMessage: String? = null
+    private var foreground = false
+    private var latestLayout: PanelLayout? = null
+    private var displayedLayoutVersion: Long? = null
     private val releaseScreen = Runnable { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     private val syncPage = Runnable { syncPanel() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        panel = LocalPanel(this, ::pageChanged)
+        panel = LocalPanel(this, ::pageChanged, ::bridgeMessage)
         waiting = WaitingScreen(this) {
             if (status == PanelStatus.Connected && panel.hasError) {
                 panel.load()
@@ -36,6 +38,11 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
             }
         }
         panelContainer = FrameLayout(this).apply { addView(panel.view, fillParent()) }
+        panel.view.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+            if (!panel.hasBridge && panel.isReady && (r - l > b - t) != (oldR - oldL > oldB - oldT)) {
+                syncPanel()
+            }
+        }
         val root = FrameLayout(this).apply {
             addView(panelContainer, fillParent())
             addView(waiting.view, fillParent())
@@ -59,7 +66,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             syncPanel()
         } else if (wasConnected) {
-            metricsMessage = null
+            displayedLayoutVersion = null
             panel.send("""{"type":"offline"}""")
             main.postDelayed(releaseScreen, 60_000)
         }
@@ -67,14 +74,39 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
     }
 
     override fun layoutReceived(layout: PanelLayout) {
-        val message = JSONObject().put("type", "layout").put("layout", layout.json).toString()
-        layoutMessage = message
-        if (status == PanelStatus.Connected) panel.send(message)
+        val orientation = when (layout.json.optString("orientation")) {
+            "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            "landscape" -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            "reversePortrait" -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+            "reverseLandscape" -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        if (requestedOrientation != orientation) requestedOrientation = orientation
+        latestLayout = layout
+        syncPanel()
     }
 
     override fun metricsReceived(metrics: String) {
-        metricsMessage = metrics
-        if (status == PanelStatus.Connected) panel.send(metrics)
+        if (foreground && status == PanelStatus.Connected) panel.send(metrics)
+    }
+
+    override fun panelEventReceived(message: String) {
+        if (foreground && status == PanelStatus.Connected) panel.send(message)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        foreground = true
+        syncPanel()
+    }
+
+    override fun onPause() {
+        foreground = false
+        if (status == PanelStatus.Connected) {
+            stopPanelUpdates()
+            panel.send("""{"type":"offline"}""")
+        }
+        super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -91,16 +123,46 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
     }
 
     private fun pageChanged() {
-        syncPanel()
         main.removeCallbacks(syncPage)
-        if (panel.isReady) main.postDelayed(syncPage, 300)
+        if (panel.isReady) {
+            syncPanel()
+            main.postDelayed(syncPage, 300)
+        } else if (status == PanelStatus.Connected && displayedLayoutVersion != null) {
+            stopPanelUpdates()
+        }
         updateView()
     }
 
     private fun syncPanel() {
         if (status != PanelStatus.Connected) return
-        layoutMessage?.let(panel::send)
-        metricsMessage?.let(panel::send)
+        val layout = latestLayout ?: return
+        if (!foreground || !panel.isReady) {
+            connection.sendPanelRequest(PanelMediaProtocol.stopVisibility(layout.version))
+            return
+        }
+        panel.send(JSONObject().put("type", "layout").put("layout", layout.json).toString())
+        displayedLayoutVersion = layout.version
+        if (panel.hasBridge) {
+            panel.send("""{"type":"foreground"}""")
+        } else {
+            // Read-only fallback for older WebViews without an origin-scoped bridge.
+            connection.sendPanelRequest(PanelMediaProtocol.wholePage(layout, panel.view.width > panel.view.height))
+        }
+        connection.currentMedia()?.let(panel::send)
+    }
+
+    private fun stopPanelUpdates() {
+        displayedLayoutVersion?.let { version ->
+            connection.sendPanelRequest(PanelMediaProtocol.stopVisibility(version))
+        }
+        displayedLayoutVersion = null
+        connection.sendPanelRequest(PanelMediaProtocol.STOP_SPECTRUM)
+    }
+
+    private fun bridgeMessage(message: String) {
+        if (!foreground || status != PanelStatus.Connected || !panel.isReady) return
+        val request = PanelMediaProtocol.request(message) ?: return
+        connection.sendPanelRequest(request)
     }
 
     private fun updateView() {

@@ -8,15 +8,23 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
 
-internal class LocalPanel(activity: Activity, private val pageChanged: () -> Unit) {
+internal class LocalPanel(
+    activity: Activity,
+    private val pageChanged: () -> Unit,
+    private val bridgeMessage: (String) -> Unit,
+) {
     private val assets = WebViewAssetLoader.Builder()
         .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(activity))
         .build()
 
     val view = WebView(activity)
+    val hasBridge = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
     var isReady = false
         private set
     var hasError = false
@@ -30,6 +38,16 @@ internal class LocalPanel(activity: Activity, private val pageChanged: () -> Uni
             allowContentAccess = false
             javaScriptCanOpenWindowsAutomatically = false
             mediaPlaybackRequiresUserGesture = true
+        }
+        if (hasBridge) {
+            WebViewCompat.addWebMessageListener(view, "PhoneBox", setOf(ORIGIN.toString())) {
+                source, message, sourceOrigin, isMainFrame, _ ->
+                if (isMainFrame && source.url == PANEL_URL && isLocalOrigin(sourceOrigin) &&
+                    message.type == WebMessageCompat.TYPE_STRING
+                ) {
+                    message.data?.let(bridgeMessage)
+                }
+            }
         }
         view.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
@@ -79,10 +97,13 @@ internal class LocalPanel(activity: Activity, private val pageChanged: () -> Uni
     }
 
     private fun isPanelAsset(uri: Uri): Boolean {
-        return uri.scheme == ORIGIN.scheme && uri.host == ORIGIN.host && uri.port == -1 &&
-            uri.encodedUserInfo == null && uri.path?.startsWith("/assets/panel/") == true &&
+        return isLocalOrigin(uri) && uri.port == -1 && uri.path?.startsWith("/assets/panel/") == true &&
             uri.pathSegments.none { it == "." || it == ".." }
     }
+
+    private fun isLocalOrigin(uri: Uri): Boolean =
+        uri.scheme == ORIGIN.scheme && uri.host == ORIGIN.host &&
+            (uri.port == -1 || uri.port == 443) && uri.encodedUserInfo == null
 
     private fun emptyResponse(status: Int, reason: String): WebResourceResponse {
         return WebResourceResponse(

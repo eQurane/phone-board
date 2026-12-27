@@ -1,10 +1,10 @@
-use crate::monitor::Values;
+use crate::monitor::{sample_seconds, IntervalAverage, Values};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     mem::{offset_of, size_of, size_of_val},
     ptr::{null, null_mut},
-    time::{Duration, Instant},
+    time::Instant,
 };
 use windows_sys::{
     core::w,
@@ -38,9 +38,9 @@ use windows_sys::{
     },
 };
 
-const PROCESS_INTERVAL: Duration = Duration::from_secs(3);
 const WATCH_PREFIX: &str = "process.watch:";
 const MIB: f64 = 1_048_576.0;
+const CPU_USAGE_IDS: [&str; 3] = ["cpu.cores", "cpu.logical", "cpu.peak"];
 
 #[derive(Default)]
 pub struct Sensors {
@@ -50,8 +50,13 @@ pub struct Sensors {
 }
 
 impl Sensors {
-    pub fn collect(&mut self, wanted: &BTreeSet<String>, values: &mut Values) {
-        if wanted.contains("cpu.model") {
+    pub fn collect(
+        &mut self,
+        due: &BTreeSet<String>,
+        active: &BTreeSet<String>,
+        values: &mut Values,
+    ) {
+        if due.contains("cpu.model") {
             if self.cpu_model.is_none() {
                 self.cpu_model = cpu_model();
             }
@@ -60,37 +65,55 @@ impl Sensors {
                 json!({"value": self.cpu_model, "unit": ""}),
             );
         }
-        if wanted.contains("cpu.frequency") {
+        if due.contains("cpu.frequency") {
             values.insert(
                 "cpu.frequency".into(),
                 json!({"value": cpu_frequency(), "unit": "МГц"}),
             );
         }
-        self.collect_cpu_usage(wanted, values);
-        self.processes.collect(wanted, values);
+        self.collect_cpu_usage(due, active, values);
+        self.processes.collect(due, active, values);
     }
 
-    fn collect_cpu_usage(&mut self, wanted: &BTreeSet<String>, values: &mut Values) {
-        let physical = wanted.contains("cpu.cores");
-        let logical = wanted.contains("cpu.logical");
-        let peak = wanted.contains("cpu.peak");
-        if !(physical || logical || peak) {
+    fn collect_cpu_usage(
+        &mut self,
+        due: &BTreeSet<String>,
+        active: &BTreeSet<String>,
+        values: &mut Values,
+    ) {
+        let active = CPU_USAGE_IDS.map(|id| active.contains(id));
+        if !active.contains(&true) {
             self.cpu_usage = None;
+            return;
+        }
+        if let Some(usage) = &mut self.cpu_usage {
+            for (window, active) in usage.windows.iter_mut().zip(active) {
+                if !active {
+                    window.clear();
+                }
+            }
+        }
+        let due = CPU_USAGE_IDS.map(|id| due.contains(id));
+        let [physical, logical, peak] = due;
+        if !due.contains(&true) {
             return;
         }
         if self.cpu_usage.is_none() {
             self.cpu_usage = CpuUsage::open();
         }
-        let samples = self.cpu_usage.as_ref().map(CpuUsage::read);
-        let (cores, threads) = samples.unwrap_or_default();
+        let [cores, threads, peak_cores] = self
+            .cpu_usage
+            .as_mut()
+            .map(|usage| usage.read(due))
+            .unwrap_or_default();
         if physical {
-            values.insert("cpu.cores".into(), utilization_list(&cores));
+            values.insert("cpu.cores".into(), utilization_list("Ядро", &cores));
         }
         if logical {
-            values.insert("cpu.logical".into(), utilization_list(&threads));
+            values.insert("cpu.logical".into(), utilization_list("Поток", &threads));
         }
         if peak {
-            let max = max_usage(&cores).map(round);
+            let max = max_usage(&peak_cores).map(round);
             values.insert(
                 "cpu.peak".into(),
                 with_percent(json!({"value": max, "unit": "%"}), max),
@@ -154,12 +177,14 @@ struct LogicalCpu {
 }
 
 type Core = Vec<LogicalCpu>;
-type UsageRows = Vec<(String, Option<f64>)>;
 
 struct CpuUsage {
     query: PDH_HQUERY,
     cores: Vec<Core>,
+    logical: BTreeSet<LogicalCpu>,
     counters: BTreeMap<LogicalCpu, PDH_HCOUNTER>,
+    previous: Option<Instant>,
+    windows: [Vec<IntervalAverage>; 3],
 }
 
 // The query owns its counters. It is used only by the monitoring task and may move
@@ -175,10 +200,13 @@ impl CpuUsage {
         }
         let mut usage = Self {
             query,
+            logical: cores.iter().flatten().copied().collect(),
             cores,
             counters: BTreeMap::new(),
+            previous: None,
+            windows: Default::default(),
         };
-        for cpu in usage.cores.iter().flatten() {
+        for cpu in &usage.logical {
             // This instance name contains processor group and position in the group.
             // English counter paths are translated by PDH to the installed locale.
             let path: Vec<u16> = format!(
@@ -196,41 +224,67 @@ impl CpuUsage {
         (!usage.counters.is_empty()).then_some(usage)
     }
 
-    fn read(&self) -> (UsageRows, UsageRows) {
-        if unsafe { PdhCollectQueryData(self.query) } != 0 {
-            return Default::default();
+    fn read(&mut self, due: [bool; 3]) -> [Vec<Option<f64>>; 3] {
+        let collected = (unsafe { PdhCollectQueryData(self.query) } == 0).then(Instant::now);
+        let elapsed = sample_seconds(&mut self.previous, collected);
+        let mut counts = BTreeMap::new();
+        if elapsed > 0.0 {
+            counts.extend(
+                self.counters
+                    .iter()
+                    .map(|(&cpu, &counter)| (cpu, read_usage(counter))),
+            );
         }
-        let counts: BTreeMap<_, _> = self
-            .counters
-            .iter()
-            .map(|(&cpu, &counter)| (cpu, read_usage(counter)))
-            .collect();
-        let cores = self
-            .cores
-            .iter()
-            .enumerate()
-            .map(|(i, core)| {
-                let mean = sibling_mean(core, &counts);
-                (format!("Ядро {}", i + 1), mean)
-            })
-            .collect();
-        let threads = self
-            .cores
-            .iter()
-            .flatten()
-            .copied()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .enumerate()
-            .map(|(i, cpu)| {
-                (
-                    format!("Поток {}", i + 1),
-                    counts.get(&cpu).copied().flatten(),
-                )
-            })
-            .collect();
-        (cores, threads)
+        let needed: [bool; 3] =
+            std::array::from_fn(|index| due[index] || !self.windows[index].is_empty());
+        let cores = if needed[0] || needed[2] {
+            self.cores
+                .iter()
+                .map(|core| sibling_mean(core, &counts))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let threads = if needed[1] {
+            self.logical
+                .iter()
+                .map(|cpu| counts.get(cpu).copied().flatten())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let samples = [&cores, &threads, &cores];
+        std::array::from_fn(|index| {
+            cpu_averages(
+                &mut self.windows[index],
+                due[index],
+                samples[index],
+                elapsed,
+            )
+        })
     }
+}
+
+fn cpu_averages(
+    window: &mut Vec<IntervalAverage>,
+    due: bool,
+    samples: &[Option<f64>],
+    elapsed: f64,
+) -> Vec<Option<f64>> {
+    for (average, &sample) in window.iter_mut().zip(samples) {
+        average.record(sample, elapsed);
+    }
+    if !due {
+        return Vec::new();
+    }
+    if window.is_empty() {
+        window.resize(samples.len(), IntervalAverage::default());
+        return Vec::new();
+    }
+    window
+        .iter_mut()
+        .map(|average| std::mem::take(average).value())
+        .collect()
 }
 
 impl Drop for CpuUsage {
@@ -321,28 +375,31 @@ fn sibling_mean(core: &[LogicalCpu], usage: &BTreeMap<LogicalCpu, Option<f64>>) 
     (!core.is_empty()).then_some(sum / core.len() as f64)
 }
 
-fn max_usage(list: &UsageRows) -> Option<f64> {
-    list.iter().filter_map(|(_, usage)| *usage).reduce(f64::max)
+fn max_usage(list: &[Option<f64>]) -> Option<f64> {
+    list.iter().copied().flatten().reduce(f64::max)
 }
 
-fn utilization_list(list: &UsageRows) -> Value {
+fn utilization_list(label: &str, list: &[Option<f64>]) -> Value {
     let max = max_usage(list).map(round);
     let rows: Vec<_> = list
         .iter()
-        .map(|(label, usage)| row(label, *usage, "%"))
+        .enumerate()
+        .map(|(index, usage)| row(&format!("{label} {}", index + 1), *usage, "%"))
         .collect();
     with_percent(json!({"value": max, "unit": "%", "rows": rows}), max)
 }
 
 #[derive(Default)]
 struct Processes {
-    previous: HashMap<u32, ProcessTime>,
-    last: Option<(Instant, Values)>,
+    previous: BTreeMap<String, ProcessTimes>,
 }
 
+type ProcessTimes = HashMap<u32, ProcessTime>;
+
 impl Processes {
-    fn collect(&mut self, wanted: &BTreeSet<String>, values: &mut Values) {
-        let keys: BTreeSet<_> = wanted
+    fn collect(&mut self, due: &BTreeSet<String>, active: &BTreeSet<String>, values: &mut Values) {
+        self.previous.retain(|id, _| active.contains(id));
+        let keys: BTreeSet<_> = due
             .iter()
             .map(String::as_str)
             .filter(|key| {
@@ -351,40 +408,22 @@ impl Processes {
             })
             .collect();
         if keys.is_empty() {
-            self.previous.clear();
-            self.last = None;
             return;
         }
-        let now = Instant::now();
-        if let Some((time, cached)) = &self.last {
-            if now.duration_since(*time) < PROCESS_INTERVAL
-                && cached.keys().map(String::as_str).eq(keys.iter().copied())
-            {
-                values.extend(cached.clone());
-                return;
-            }
-        }
-        let fresh = self.read(&keys);
-        values.extend(fresh.clone());
-        self.last = Some((now, fresh));
-    }
-
-    fn read(&mut self, keys: &BTreeSet<&str>) -> Values {
-        let mut readings = Values::new();
         let Some(entries) = snapshot_processes() else {
-            self.previous.clear();
-            for &key in keys {
+            for key in keys {
+                self.previous.remove(key);
                 let unit = match key {
                     "processes.ram" => "МиБ",
                     "processes.count" => "",
                     _ => "%",
                 };
-                readings.insert(key.into(), json!({"value": null, "unit": unit}));
+                values.insert(key.into(), json!({"value": null, "unit": unit}));
             }
-            return readings;
+            return;
         };
         if keys.contains("processes.count") {
-            readings.insert(
+            values.insert(
                 "processes.count".into(),
                 json!({"value": entries.len(), "unit": ""}),
             );
@@ -395,56 +434,56 @@ impl Processes {
             .iter()
             .filter_map(|&key| Some((key, key.strip_prefix(WATCH_PREFIX)?.to_lowercase())))
             .collect();
+        if !(rank_cpu || rank_ram || !watch.is_empty()) {
+            return;
+        }
+        let watched_names: BTreeSet<_> = watch.iter().map(|(_, name)| name.as_str()).collect();
         let cpus = if rank_cpu || !watch.is_empty() {
             unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) }
         } else {
             0
         };
-        let mut previous = std::mem::take(&mut self.previous);
         let mut observed = Vec::new();
         for (pid, name) in entries {
             let folded = (!watch.is_empty()).then(|| name.to_lowercase());
             let watched = folded
                 .as_ref()
-                .is_some_and(|folded| watch.iter().any(|(_, name)| name == folded));
+                .is_some_and(|folded| watched_names.contains(folded.as_str()));
             let get_cpu = rank_cpu || watched;
             let get_ram = rank_ram || watched;
             if !(get_cpu || get_ram) {
                 continue;
             }
             let (time, ram) = read_process(pid, get_cpu, get_ram);
-            let cpu = time
-                .zip(previous.remove(&pid))
-                .and_then(|(now, then)| now.usage(then, cpus));
-            if let Some(time) = time {
-                self.previous.insert(pid, time);
-            }
             observed.push(ObservedProcess {
                 pid,
                 name,
                 folded,
-                cpu,
+                time,
                 ram,
             });
         }
         if rank_cpu {
-            readings.insert(
+            let previous = self.update_baseline("processes.cpu", observed.iter());
+            values.insert(
                 "processes.cpu".into(),
-                process_list(&observed, |p| p.cpu, "%"),
+                process_list(&observed, |p| p.cpu_usage(&previous, cpus), "%"),
             );
         }
         if rank_ram {
-            readings.insert(
+            values.insert(
                 "processes.ram".into(),
                 process_list(&observed, |p| p.ram, "МиБ"),
             );
         }
         for (key, name) in watch {
             let matches = observed.iter().filter(|p| p.folded.as_ref() == Some(&name));
+            let previous = self.update_baseline(key, matches.clone());
             let instances = matches.clone().count();
-            let cpu = process_sum(matches.clone(), |p| p.cpu).map(|v| v.min(100.0));
+            let cpu = process_sum(matches.clone(), |p| p.cpu_usage(&previous, cpus))
+                .map(|v| v.min(100.0));
             let ram = process_sum(matches, |p| p.ram);
-            readings.insert(
+            values.insert(
                 key.into(),
                 with_percent(
                     json!({
@@ -457,7 +496,15 @@ impl Processes {
                 ),
             );
         }
-        readings
+    }
+
+    fn update_baseline<'a>(
+        &mut self,
+        id: &str,
+        observed: impl Iterator<Item = &'a ObservedProcess>,
+    ) -> ProcessTimes {
+        let times = observed.filter_map(|p| Some((p.pid, p.time?))).collect();
+        self.previous.insert(id.into(), times).unwrap_or_default()
     }
 }
 
@@ -498,8 +545,14 @@ struct ObservedProcess {
     pid: u32,
     name: String,
     folded: Option<String>,
-    cpu: Option<f64>,
+    time: Option<ProcessTime>,
     ram: Option<f64>,
+}
+
+impl ObservedProcess {
+    fn cpu_usage(&self, previous: &ProcessTimes, cpus: u32) -> Option<f64> {
+        self.time?.usage(*previous.get(&self.pid)?, cpus)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -558,7 +611,7 @@ fn process_ram(handle: HANDLE) -> Option<f64> {
 
 fn process_list(
     processes: &[ObservedProcess],
-    reading: fn(&ObservedProcess) -> Option<f64>,
+    reading: impl Fn(&ObservedProcess) -> Option<f64>,
     unit: &str,
 ) -> Value {
     let mut ranked: Vec<_> = processes
@@ -578,7 +631,7 @@ fn process_list(
 
 fn process_sum<'a>(
     processes: impl Iterator<Item = &'a ObservedProcess>,
-    reading: fn(&ObservedProcess) -> Option<f64>,
+    reading: impl Fn(&ObservedProcess) -> Option<f64>,
 ) -> Option<f64> {
     let mut observed = false;
     let mut sum = 0.0;
@@ -620,6 +673,7 @@ fn row(label: &str, value: Option<f64>, unit: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn cpu_usage_requires_every_logical_sibling() {
@@ -646,6 +700,40 @@ mod tests {
     }
 
     #[test]
+    fn cpu_peak_uses_per_core_averages_at_its_own_interval() {
+        let mut cores = Vec::new();
+        let mut peak = Vec::new();
+        let cold = [None; 2];
+        assert!(cpu_averages(&mut cores, true, &cold, 0.0).is_empty());
+        assert!(cpu_averages(&mut peak, true, &cold, 0.0).is_empty());
+
+        let first = [Some(100.0), Some(0.0)];
+        assert_eq!(cpu_averages(&mut cores, true, &first, 0.5), first);
+        assert!(cpu_averages(&mut peak, false, &first, 0.5).is_empty());
+        let second = [Some(0.0), Some(80.0)];
+        assert_eq!(cpu_averages(&mut cores, true, &second, 1.5), second);
+        let averages = cpu_averages(&mut peak, true, &second, 1.5);
+        assert_eq!(averages, [Some(25.0), Some(60.0)]);
+        assert_eq!(max_usage(&averages), Some(60.0));
+    }
+
+    #[test]
+    fn cpu_average_discards_missing_rows_and_primes_after_pause() {
+        let mut window = Vec::new();
+        let good = [Some(30.0), Some(60.0)];
+        assert!(cpu_averages(&mut window, true, &good, 1.0).is_empty());
+        cpu_averages(&mut window, false, &[None, Some(30.0)], 0.5);
+        assert_eq!(
+            cpu_averages(&mut window, true, &good, 1.0),
+            [None, Some(50.0)]
+        );
+        cpu_averages(&mut window, false, &good, 1.0);
+        window.clear();
+        assert!(cpu_averages(&mut window, true, &good, 1.0).is_empty());
+        assert_eq!(cpu_averages(&mut window, true, &good, 1.0), good);
+    }
+
+    #[test]
     fn process_cpu_uses_elapsed_time_system_capacity_and_creation_time() {
         let before = ProcessTime {
             creation: 1,
@@ -669,5 +757,48 @@ mod tests {
             None
         );
         assert_eq!(after.usage(before, 0), None);
+    }
+
+    #[test]
+    fn watched_process_baseline_survives_other_process_polls_and_resets_on_pause() {
+        let start = Instant::now();
+        let mut processes = Processes::default();
+        let watch = "process.watch:player.exe";
+        let rank = "processes.cpu";
+        let sample = |seconds, ticks| ObservedProcess {
+            pid: 42,
+            name: "player.exe".into(),
+            folded: Some("player.exe".into()),
+            time: Some(ProcessTime {
+                creation: 1,
+                observed: start + Duration::from_secs(seconds),
+                ticks,
+            }),
+            ram: None,
+        };
+        let first = sample(0, 0);
+        processes.update_baseline(watch, std::iter::once(&first));
+        processes.update_baseline(rank, std::iter::once(&first));
+
+        let second = sample(1, 0);
+        let previous = processes.update_baseline(rank, std::iter::once(&second));
+        assert_eq!(second.cpu_usage(&previous, 1), Some(0.0));
+
+        let third = sample(2, 10_000_000);
+        let previous = processes.update_baseline(watch, std::iter::once(&third));
+        assert_eq!(third.cpu_usage(&previous, 1), Some(50.0));
+        let previous = processes.update_baseline(rank, std::iter::once(&third));
+        assert_eq!(third.cpu_usage(&previous, 1), Some(100.0));
+
+        processes.collect(
+            &BTreeSet::new(),
+            &[rank.to_owned()].into(),
+            &mut Values::new(),
+        );
+        let fourth = sample(3, 20_000_000);
+        let previous = processes.update_baseline(watch, std::iter::once(&fourth));
+        assert_eq!(fourth.cpu_usage(&previous, 1), None);
+        let previous = processes.update_baseline(rank, std::iter::once(&fourth));
+        assert_eq!(fourth.cpu_usage(&previous, 1), Some(100.0));
     }
 }
