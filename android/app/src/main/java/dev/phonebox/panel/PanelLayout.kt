@@ -40,6 +40,7 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
                         val name = page.opt("name") as? String ?: throw JSONException("Missing page name")
                         if (name.isBlank() || name.codePointCount(0, name.length) > 64 ||
                             name.any { Character.isISOControl(it) }) throw JSONException("Invalid page name")
+                        checkPageCanvas(page)
                         checkCards(page.getJSONArray("cards"), cardIds, allowEmpty = true)
                     }
                 }

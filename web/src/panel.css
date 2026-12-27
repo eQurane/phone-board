@@ -1,7 +1,1 @@
-.panel-screen { min-height: 100vh; min-height: 100dvh; display: grid; }
-.panel-screen .dashboard {
-  padding-top: max(20px, env(safe-area-inset-top));
-  padding-right: max(20px, env(safe-area-inset-right));
-  padding-bottom: max(20px, env(safe-area-inset-bottom));
-  padding-left: max(20px, env(safe-area-inset-left));
-}
+.panel-screen { height: 100vh; height: 100dvh; display: grid; }

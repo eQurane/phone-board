@@ -8,6 +8,7 @@ import {
   cardsForView, isMediaMetric, pageForView, panelVisibility, parsePanelUpdate,
   type Card, type Layout, type MediaCommand, type MediaState, type Metrics, type PanelRequest, type ViewOrientation,
 } from './model';
+import type { ScreenSize } from './preview-screen';
 import './panel.css';
 
 declare global {
@@ -209,6 +210,14 @@ function selectPage(id: string) {
   notify();
 }
 
+function reportWorkArea({ width, height }: ScreenSize) {
+  if (width > 0 && height > 0) post({
+    type: 'workArea', orientation: snapshot.view,
+    viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
+    width, height,
+  });
+}
+
 function Panel() {
   const { layout, view, metrics, media, errors } = useSyncExternalStore(subscribe, () => snapshot);
   const controls = window.PhoneBox ? { send, observeSpectrum, errors } : undefined;
@@ -216,7 +225,7 @@ function Panel() {
     {layout && <PagedDashboard key={view} pages={layout.dashboards[view].pages} pageId={pageForView(layout, view, pageIds[view]).id}
       onPageSelect={selectPage} landscape={view === 'landscape'}
       monitoring={layout.monitoring} metrics={metrics} media={media}
-      mediaControls={controls} observeMetric={observeMetric} />}
+      mediaControls={controls} observeMetric={observeMetric} onWorkAreaChange={reportWorkArea} />}
   </main>;
 }
 
