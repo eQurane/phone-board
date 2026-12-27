@@ -1,5 +1,6 @@
 import { defaultPageCanvas, isPageCanvas, type PageCanvas } from './page-canvas.ts';
 import { isPanelScreen, type PanelScreen } from './panel-screen.ts';
+import { cardsInResponsiveOrder, isResponsiveOrder } from './responsive-layout.ts';
 
 export type Metric = string;
 export const watchedProcessMetric = 'process.watch';
@@ -47,7 +48,14 @@ export type DashboardRotation = { enabled: boolean };
 export const defaultPageRotation: Readonly<PageRotation> = { included: true, durationSeconds: 15 };
 export const pageDurationLimits = { min: 1, max: 3600 } as const;
 
-export type Page = { id: string; name: string; cards: Card[]; canvas?: PageCanvas; rotation?: PageRotation };
+export type Page = {
+  id: string;
+  name: string;
+  cards: Card[];
+  canvas?: PageCanvas;
+  responsiveOrder?: string[];
+  rotation?: PageRotation;
+};
 export type Dashboard = { pages: Page[]; rotation?: DashboardRotation };
 type OrientedDashboards = { dashboards: Record<ViewOrientation, Dashboard> };
 export type Layout = OrientedDashboards & { version: number; orientation?: Orientation; monitoring?: Monitoring };
@@ -240,7 +248,8 @@ export function isLayout(value: unknown): value is Layout {
         if (!isObject(page) || !isId(page.id) || pageIds.has(page.id) || !isPageName(page.name)
           || (page.rotation !== undefined && !isPageRotation(page.rotation))
           || (page.canvas !== undefined && !isPageCanvas(page.canvas))
-          || !isCardList(page.cards, cardIds)) return false;
+          || !isCardList(page.cards, cardIds)
+          || (page.responsiveOrder !== undefined && !isResponsiveOrder(page.responsiveOrder, page.cards))) return false;
         pageIds.add(page.id);
         return true;
       });
@@ -484,14 +493,19 @@ export function editPageCanvas(draft: Draft, view: ViewOrientation, pageId: stri
   const before = page.canvas ?? defaultPageCanvas(view);
   const canvas = { ...before, ...changes };
   if (!isPageCanvas(canvas) || JSON.stringify(before) === JSON.stringify(canvas)) return draft;
-  return editDashboard(draft, view, pages.map(item => item === page ? { ...page, canvas } : item));
+  const responsiveOrder = canvas.mode === 'responsive' && !page.responsiveOrder
+    ? { responsiveOrder: page.cards.map(card => card.id) } : {};
+  return editDashboard(draft, view, pages.map(item => item === page ? { ...page, canvas, ...responsiveOrder } : item));
 }
 
 export function editCards(draft: Draft, view: ViewOrientation, update: (cards: Card[]) => Card[], pageId?: string): Draft {
   const page = pageForView(draft, view, pageId);
   const cards = update(page.cards);
   if (!cardsChanged(cards, page.cards)) return draft;
-  return editDashboard(draft, view, draft.dashboards[view].pages.map(item => item === page ? { ...item, cards } : item));
+  const responsiveOrder = page.responsiveOrder
+    ? { responsiveOrder: cardsInResponsiveOrder(cards, page.responsiveOrder).map(card => card.id) } : {};
+  const edited = { ...page, cards, ...responsiveOrder };
+  return editDashboard(draft, view, draft.dashboards[view].pages.map(item => item === page ? edited : item));
 }
 
 export function editDashboardRotation(draft: Draft, view: ViewOrientation, rotation: DashboardRotation): Draft {

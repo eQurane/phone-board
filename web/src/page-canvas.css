@@ -13,3 +13,16 @@
   container: panel / size;
   background: var(--page-background, #111417);
 }
+
+.page-canvas-viewport.is-responsive {
+  overflow: hidden auto;
+  scrollbar-gutter: stable;
+  touch-action: pan-y pinch-zoom;
+}
+
+.page-canvas-viewport.is-responsive > .page-canvas-content {
+  position: relative;
+  min-height: 100%;
+  container-type: inline-size;
+  overflow: visible;
+}

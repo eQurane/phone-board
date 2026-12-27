@@ -10,23 +10,29 @@ import {
 import { defaultPageCanvas, type PageCanvas } from './page-canvas';
 import { PageCanvasView, type CanvasWarnings } from './page-canvas-view';
 import type { ScreenSize } from './preview-screen';
+import { ResponsiveCards } from './responsive-cards';
+import { cardsInResponsiveOrder } from './responsive-layout';
 import './dashboard.css';
 
 export type ObserveMetric = (element: HTMLElement, id: string) => () => void;
 type OnArrange = (cards: Card[], changedId: string) => void;
 
 export function Dashboard({ cards, metrics, media = null, mediaControls, selected, onSelect, catalog = legacyCatalog,
-  published, monitoring = defaultMonitoring, observeMetric, landscape = false, snap = false, showGrid = false, onArrange, navigation, canvas, onWorkAreaChange, onCanvasWarnings }: {
+  published, monitoring = defaultMonitoring, observeMetric, landscape = false, snap = false, showGrid = false, onArrange, navigation,
+  canvas = defaultPageCanvas(landscape ? 'landscape' : 'portrait'), onWorkAreaChange, onCanvasWarnings, responsiveOrder, onResponsiveReorder }: {
   cards: Card[]; metrics: Metrics | null; media?: MediaState | null; mediaControls?: MediaControls;
   selected?: string; onSelect?: (id: string) => void; catalog?: MetricDescriptor[]; published?: Card[];
   monitoring?: Monitoring; observeMetric?: ObserveMetric; landscape?: boolean; snap?: boolean; showGrid?: boolean; onArrange?: OnArrange; navigation?: ReactNode;
-  canvas?: PageCanvas; onWorkAreaChange?: (area: ScreenSize) => void; onCanvasWarnings?: (warnings: CanvasWarnings) => void;
+  canvas?: PageCanvas; responsiveOrder?: readonly string[]; onResponsiveReorder?: (id: string, index: number) => void;
+  onWorkAreaChange?: (area: ScreenSize) => void; onCanvasWarnings?: (warnings: CanvasWarnings) => void;
 }) {
   const publishedKeys = published && new Set(published.map(metricKey));
   const publishedCharts = published && new Set(published.filter(card => card.chart).map(metricKey));
   const live = !!(metrics || media);
   const positioned = cards.length > 0 && cards.every((card): card is Card & { rect: Rect } => !!card.rect);
-  const contents = cards.map(card => {
+  const responsive = canvas.mode === 'responsive';
+  const ordered = responsive ? cardsInResponsiveOrder(cards, responsiveOrder) : cards;
+  const contents = ordered.map(card => {
     const select = onSelect ? () => onSelect(card.id) : undefined;
     if (isMediaMetric(card.metric)) return <MediaCard key={card.id} card={{ ...card, metric: card.metric }} media={media}
       controls={mediaControls} connected={live} selected={selected === card.id} onSelect={select} />;
@@ -53,9 +59,10 @@ export function Dashboard({ cards, metrics, media = null, mediaControls, selecte
         <span aria-hidden="true" />{live ? 'Данные с ПК' : 'Ожидание данных'}
       </span>
     </header>
-    <PageCanvasView canvas={canvas ?? defaultPageCanvas(landscape ? 'landscape' : 'portrait')}
-      onWorkAreaChange={onWorkAreaChange} onWarningsChange={onCanvasWarnings}>
-      {positioned ? <PositionedCards key={landscape ? 'landscape' : 'portrait'} cards={cards} contents={contents}
+    <PageCanvasView canvas={canvas} onWorkAreaChange={onWorkAreaChange} onWarningsChange={onCanvasWarnings}>
+      {responsive ? (area: ScreenSize) => <ResponsiveCards cards={ordered} contents={contents} area={area}
+        onReorder={onResponsiveReorder} />
+        : positioned ? <PositionedCards key={landscape ? 'landscape' : 'portrait'} cards={cards} contents={contents}
         selected={selected} onSelect={onSelect} snap={snap} showGrid={showGrid} onArrange={onArrange} />
         : <div className="dashboard-grid canvas-grid" style={gridStyle}>{contents}</div>}
     </PageCanvasView>

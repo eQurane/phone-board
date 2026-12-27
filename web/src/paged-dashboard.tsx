@@ -18,8 +18,8 @@ export function PageNavigation({ pages, pageId, onPageSelect }: PageSelection) {
 }
 
 export function PagedDashboard({ pages, pageId, onPageSelect, ...dashboard }:
-  PageSelection & Omit<ComponentProps<typeof Dashboard>, 'cards' | 'navigation'>) {
+  PageSelection & Omit<ComponentProps<typeof Dashboard>, 'cards' | 'navigation' | 'responsiveOrder' | 'onResponsiveReorder'>) {
   const page = pages.find(candidate => candidate.id === pageId) ?? pages[0];
-  return <Dashboard {...dashboard} key={page.id} cards={page.cards} canvas={page.canvas}
+  return <Dashboard {...dashboard} key={page.id} cards={page.cards} canvas={page.canvas} responsiveOrder={page.responsiveOrder}
     navigation={pages.length > 1 && <PageNavigation pages={pages} pageId={page.id} onPageSelect={onPageSelect} />} />;
 }

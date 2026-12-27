@@ -1,4 +1,17 @@
-import { editDashboard, isId, isPageName, pageLimit, type Card, type Draft, type Page, type ViewOrientation } from './model.ts';
+import { editDashboard, isId, isPageName, moveCard, pageLimit, type Card, type Draft, type Page, type ViewOrientation } from './model.ts';
+import { cardsInResponsiveOrder } from './responsive-layout.ts';
+
+export function moveResponsiveCard(draft: Draft, view: ViewOrientation, pageId: string, cardId: string, to: number): Draft {
+  const { pages } = draft.dashboards[view];
+  const page = pages.find(item => item.id === pageId);
+  if (page?.canvas?.mode !== 'responsive' || !Number.isInteger(to)) return draft;
+  const ordered = cardsInResponsiveOrder(page.cards, page.responsiveOrder);
+  const moved = moveCard(ordered, ordered.findIndex(card => card.id === cardId), to);
+  if (ordered === moved) return draft;
+
+  const responsiveOrder = moved.map(card => card.id);
+  return editDashboard(draft, view, pages.map(item => item === page ? { ...page, responsiveOrder } : item));
+}
 
 export function renamePage(draft: Draft, view: ViewOrientation, id: string, name: string): Draft {
   const { pages } = draft.dashboards[view];
@@ -21,7 +34,13 @@ export function movePage(draft: Draft, view: ViewOrientation, id: string, to: nu
 export function clonePage(source: Page, id: string, cardId: (card: Card) => string): Page {
   const copy = structuredClone(source);
   copy.id = id;
-  copy.cards.forEach(card => { card.id = cardId(card); });
+  const copiedIds = new Map<string, string>();
+  for (const card of copy.cards) {
+    const id = cardId(card);
+    copiedIds.set(card.id, id);
+    card.id = id;
+  }
+  if (copy.responsiveOrder) copy.responsiveOrder = copy.responsiveOrder.map(oldId => copiedIds.get(oldId)!);
   return copy;
 }
 

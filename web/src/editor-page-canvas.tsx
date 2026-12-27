@@ -25,6 +25,7 @@ export function PageCanvasSettings({ canvas, phoneSize, warnings, onChange, onCo
         <select value={canvas.mode} onChange={event => onChange({ mode: event.currentTarget.value as PageCanvas['mode'] })}>
           <option value="fit">Fit — вписать</option>
           <option value="stretch">Stretch — растянуть</option>
+          <option value="responsive">Responsive — адаптивная сетка</option>
         </select>
       </label>
       {canvas.mode === 'fit' && <>
