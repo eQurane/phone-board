@@ -139,7 +139,7 @@ class PanelTransportTest {
                     assertEquals("$view-$page-11", cards.getJSONObject(11).getString("id"))
                 }
             }
-            ws.cancel()
+            verifyScreenReports(transport, ws) { admin("state") }
             val wrong = PanelTransport(Pairing(pair.token, byteArrayOf(0)), port)
             try {
                 assertThrows(IOException::class.java) { wrong.fetchLayout() }
@@ -158,6 +158,56 @@ class PanelTransportTest {
             assertEquals(0, agent.exitValue())
             File(dir, "profile.db").delete()
             dir.delete()
+        }
+    }
+
+    private fun verifyScreenReports(transport: PanelTransport, ws: WebSocket, state: () -> JSONObject) {
+        fun awaitState(check: (JSONObject) -> Boolean): JSONObject {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
+            var current = state()
+            while (!check(current) && System.nanoTime() < deadline) {
+                Thread.sleep(25)
+                current = state()
+            }
+            assertTrue(current.toString(), check(current))
+            return current
+        }
+
+        fun report(socket: WebSocket, screen: PanelScreenReport, orientation: String): JSONObject {
+            assertTrue(socket.send(screen.message()))
+            return awaitState { it.optJSONObject("screen")?.optString("orientation") == orientation }
+                .getJSONObject("screen")
+        }
+
+        val portrait = requireNotNull(PanelScreenReport.measure(1080, 2200, 2.75, PanelInsets(top = 55)))
+        val portraitReply = report(ws, portrait, "portrait")
+        assertEquals(393, portraitReply.getInt("width"))
+        assertEquals(800, portraitReply.getInt("height"))
+        assertEquals(2.75, portraitReply.getDouble("density"), 0.0)
+        assertEquals(20, portraitReply.getJSONObject("safeInsets").getInt("top"))
+
+        val landscape = requireNotNull(PanelScreenReport.measure(2200, 1080, 2.75, PanelInsets(left = 55)))
+        val landscapeReply = report(ws, landscape, "landscape")
+        assertEquals(800, landscapeReply.getInt("width"))
+        assertEquals(393, landscapeReply.getInt("height"))
+        assertEquals(20, landscapeReply.getJSONObject("safeInsets").getInt("left"))
+
+        ws.cancel()
+        val disconnected = awaitState { !it.getBoolean("connected") }
+        assertTrue(disconnected.isNull("screen"))
+        val connected = LinkedBlockingQueue<WebSocket>()
+        val next = transport.openEvents(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
+                connected.offer(webSocket)
+            }
+        })
+        try {
+            assertSame(next, connected.poll(4, TimeUnit.SECONDS))
+            val reconnected = awaitState { it.getBoolean("connected") }
+            assertTrue(reconnected.isNull("screen"))
+            assertEquals(393, report(next, portrait, "portrait").getInt("width"))
+        } finally {
+            next.cancel()
         }
     }
 }

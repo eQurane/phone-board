@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type Ref } fr
 import { createRoot } from 'react-dom/client';
 import { AgentError, agentClient, getEditorToken } from './agent';
 import { Dashboard } from './dashboard';
+import { EditorPreviewScreen } from './editor-preview-screen';
 import { arrangeCards, clampRect } from './geometry';
 import { Icon, metricIcon } from './icons';
 import { MonitoringDialog } from './monitoring-dialog';
@@ -346,16 +347,14 @@ function Editor() {
               </div>}
             </div>
           </div>
-          <div className={`preview-stage ${view}${positioned ? ' free-placement' : ''}`}>
-            <div className="device-shell"><div className="device-screen">
-              {draft ? <Dashboard key={pageId} cards={cards} catalog={catalog} published={publishedCards}
-                monitoring={draft.saved.monitoring}
-                metrics={connected ? agent?.metrics ?? null : null} media={connected ? agent?.media ?? null : null}
-                selected={active?.id} onSelect={setSelectedId} landscape={landscape}
-                onArrange={positioned ? arrange : undefined} snap={snap} showGrid={showGrid} />
-                : <span className="preview-empty">{connection === 'loading' ? 'Загрузка макета…' : 'Макет недоступен'}</span>}
-            </div></div>
-          </div>
+          <EditorPreviewScreen view={view} phone={phoneOnline ? agent?.screen : null}>
+            {draft ? <Dashboard key={pageId} cards={cards} catalog={catalog} published={publishedCards}
+              monitoring={draft.saved.monitoring}
+              metrics={connected ? agent?.metrics ?? null : null} media={connected ? agent?.media ?? null : null}
+              selected={active?.id} onSelect={setSelectedId} landscape={landscape}
+              onArrange={positioned ? arrange : undefined} snap={snap} showGrid={showGrid} />
+              : <span className="preview-empty">{connection === 'loading' ? 'Загрузка макета…' : 'Макет недоступен'}</span>}
+          </EditorPreviewScreen>
           <div className="preview-footer"><span className={`status-dot${dirty ? ' pending' : draft ? ' online' : ''}`} />
             {dirty ? 'Есть неопубликованные изменения' : draft ? 'Макет опубликован' : 'Ожидание макета'}
           </div>

@@ -1,0 +1,15 @@
+.preview-device-controls { display: grid; gap: 8px; padding: 11px 14px; border-bottom: 1px solid var(--border); }
+.preview-screen-dimensions { font-variant-numeric: tabular-nums; }
+.preview-custom-size, .preview-device-details { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--muted); font-size: 12px; }
+.preview-custom-size label { display: inline-flex; align-items: center; gap: 7px; }
+.preview-custom-size input { width: 80px; padding: 4px 6px; color: #dbf6ee; background: #121519; border: 1px solid #414f58; border-radius: 5px; }
+.preview-zoom-controls { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.preview-zoom-controls button { min-width: 28px; min-height: 28px; padding: 3px 7px; border: 1px solid #414f58; border-radius: 5px; color: #dbf6ee; background: #121519; cursor: pointer; }
+.preview-zoom-controls button:hover, .preview-zoom-controls button[aria-pressed=true] { background: #293139; }
+.preview-zoom-controls output { min-width: 46px; text-align: center; font-variant-numeric: tabular-nums; }
+
+.preview-stage { height: clamp(330px, 58vh, 680px); overflow: auto; background: #14171b radial-gradient(#3b434e 1px, transparent 1px) 0 0 / 17px 17px; }
+.preview-device-frame { display: grid; place-items: center; width: max-content; height: max-content; min-width: 100%; min-height: 100%; padding: 33px 25px; }
+.device-shell { border-radius: 17px; background: #0b0d0f; box-shadow: 0 0 0 8px #0b0d0f, 0 0 0 9px #505963, 0 16px 36px #0009; }
+.preview-device-clip { overflow: hidden; border-radius: 17px; }
+.device-screen { display: grid; overflow: auto; transform-origin: top left; background: #111417; scrollbar-width: none; }

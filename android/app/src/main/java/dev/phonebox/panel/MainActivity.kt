@@ -2,6 +2,7 @@ package dev.phonebox.panel
 
 import android.app.Activity
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -23,8 +24,10 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
     private var foreground = false
     private var latestLayout: PanelLayout? = null
     private var displayedLayoutVersion: Long? = null
+    private var lastScreen: PanelScreenReport? = null
     private val releaseScreen = Runnable { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     private val syncPage = Runnable { syncPanel() }
+    private val reportScreen = Runnable { sendScreenReport() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -39,6 +42,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
         }
         panelContainer = FrameLayout(this).apply { addView(panel.view, fillParent()) }
         panel.view.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+            queueScreenReport()
             if (!panel.hasBridge && panel.isReady && (r - l > b - t) != (oldR - oldL > oldB - oldT)) {
                 syncPanel()
             }
@@ -61,6 +65,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
     override fun statusChanged(status: PanelStatus) {
         val wasConnected = this.status == PanelStatus.Connected
         this.status = status
+        if (status != PanelStatus.Connected) lastScreen = null
         if (status == PanelStatus.Connected) {
             main.removeCallbacks(releaseScreen)
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -98,6 +103,12 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
         super.onResume()
         foreground = true
         syncPanel()
+        queueScreenReport()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        queueScreenReport()
     }
 
     override fun onPause() {
@@ -171,6 +182,24 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
         waiting.view.visibility = if (showPanel) View.GONE else View.VISIBLE
         if (!showPanel) waiting.render(status, panel.hasError)
         setFullscreen(showPanel)
+        if (showPanel) queueScreenReport()
+    }
+
+    private fun queueScreenReport() {
+        main.removeCallbacks(reportScreen)
+        main.post(reportScreen)
+    }
+
+    private fun sendScreenReport() {
+        if (status != PanelStatus.Connected || !panel.isReady) return
+        val view = panel.view
+        val cutout = if (Build.VERSION.SDK_INT >= 28) view.rootWindowInsets?.displayCutout else null
+        val insets = if (cutout == null) PanelInsets() else PanelInsets(
+            cutout.safeInsetTop, cutout.safeInsetRight, cutout.safeInsetBottom, cutout.safeInsetLeft,
+        )
+        val screen = PanelScreenReport.measure(view.width, view.height, view.resources.displayMetrics.density.toDouble(), insets)
+            ?: return
+        if (screen != lastScreen && connection.sendPanelRequest(screen.message())) lastScreen = screen
     }
 
     @Suppress("DEPRECATION")
@@ -195,6 +224,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
             waiting.view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
             panelContainer.setPadding(cutout.left, cutout.top, cutout.right, cutout.bottom)
         }
+        queueScreenReport()
     }
 
     private fun fillParent() = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)

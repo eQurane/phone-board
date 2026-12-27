@@ -83,13 +83,6 @@
 .orientation-controls button:disabled { opacity: .55; cursor: default; }
 .orientation-controls button[aria-pressed=true] { background: #293139; color: #dbf6ee; border-color: #414f58; }
 .phone-landscape { rotate: 90deg; }
-.preview-stage { display: grid; place-items: center; padding: 24px 16px; min-height: 580px; background-color: #14171b; background-image: radial-gradient(#3b434e 1px, transparent 1px); background-size: 17px 17px; }
-.device-shell { width: min(100%, 324px); min-width: 0; padding: 8px; border: 1px solid #505963; border-radius: 26px; background: #0b0d0f; box-shadow: 0 16px 36px #0009, inset 0 0 0 2px #282d33; }
-.device-screen { display: grid; min-height: 500px; max-height: 500px; overflow: auto; scrollbar-width: thin; border-radius: 18px; border: 1px solid #242b30; background: #111417; }
-.landscape .device-shell { width: min(100%, 680px); }
-.landscape .device-screen { min-height: 290px; max-height: 290px; }
-.preview-stage.free-placement .device-screen { min-height: 0; max-height: none; aspect-ratio: 9 / 16; overflow: hidden; }
-.preview-stage.landscape.free-placement .device-screen { aspect-ratio: 16 / 9; }
 .preview-empty { align-self: center; justify-self: center; color: var(--muted); font-size: 13px; }
 .preview-footer { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 8px 14px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--border); }
 
@@ -197,9 +190,6 @@
   .editor-main { padding-inline: 10px; }
   .workspace { display: flex; flex-direction: column; }
   .workspace > * { width: 100%; }
-  .preview-stage { min-height: 0; padding-inline: 13px; }
-  .device-screen { min-height: 400px; max-height: 470px; }
-  .landscape .device-screen { min-height: 245px; max-height: 245px; }
   .color-options { gap: 8px; }
   .color-option, .custom-color { width: 25px; height: 25px; }
   .catalog-dialog { padding: 14px; }

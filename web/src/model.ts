@@ -1,3 +1,5 @@
+import { isPanelScreen, type PanelScreen } from './panel-screen.ts';
+
 export type Metric = string;
 export const watchedProcessMetric = 'process.watch';
 export const mediaMetrics = ['media.player', 'media.mixer', 'media.spectrum'] as const;
@@ -93,6 +95,7 @@ export type AgentState = {
   catalog?: MetricDescriptor[];
   panelProtocol?: number | null;
   panelVisible?: boolean | null;
+  screen?: PanelScreen | null;
 };
 
 export type PanelUpdate =
@@ -338,6 +341,7 @@ export function isAgentState(value: unknown): value is AgentState {
     && typeof value.adb === 'string' && typeof value.paired === 'boolean' && typeof value.connected === 'boolean'
     && (value.catalog === undefined || isCatalog(value.catalog))
     && (value.panelVisible == null || typeof value.panelVisible === 'boolean')
+    && (value.screen == null || isPanelScreen(value.screen))
     && (value.panelProtocol == null || (Number.isSafeInteger(value.panelProtocol) && Number(value.panelProtocol) > 0))
     && (value.pending === null || (isObject(value.pending)
       && typeof value.pending.name === 'string' && typeof value.pending.code === 'string'));

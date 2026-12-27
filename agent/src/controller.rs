@@ -26,6 +26,9 @@ pub enum Input {
         visible: bool,
         cards: Vec<String>,
     },
+    Screen {
+        screen: crate::panel_screen::PanelScreen,
+    },
 }
 
 pub struct Request {
