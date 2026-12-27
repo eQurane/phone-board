@@ -26,6 +26,9 @@ impl Orientation {
 }
 
 pub const PANEL_PROTOCOL: u8 = 6;
+mod page_canvas;
+use page_canvas::PageCanvas;
+
 pub const MAX_LAYOUT_BYTES: usize = 1024 * 1024;
 const MAX_PAGES: usize = 32;
 const MAX_CARDS: usize = 12;
@@ -63,6 +66,12 @@ pub struct Dashboard {
 pub struct Page {
     pub id: String,
     pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub canvas: Option<PageCanvas>,
     pub cards: Vec<Card>,
     #[serde(default, skip_serializing_if = "PageRotation::is_default")]
     pub rotation: PageRotation,
@@ -259,6 +268,7 @@ impl Dashboard {
             pages: vec![Page {
                 id: id.into(),
                 name: "Обзор".into(),
+                canvas: None,
                 cards,
                 rotation: PageRotation::default(),
             }],
@@ -367,6 +377,7 @@ impl Layout {
                             && !page.name.trim().is_empty()
                             && page.name.chars().count() <= 64
                             && !page.name.chars().any(char::is_control)
+                            && page.canvas.as_ref().is_none_or(PageCanvas::valid)
                             && (1..=3600).contains(&page.rotation.duration_seconds)
                             && page.cards.len() <= MAX_CARDS
                             && page.cards.iter().all(|card| {

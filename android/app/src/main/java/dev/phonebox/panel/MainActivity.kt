@@ -27,6 +27,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
     private var lastScreen: PanelScreenReport? = null
     private val releaseScreen = Runnable { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     private val syncPage = Runnable { syncPanel() }
+    private var measuredWorkArea: MeasuredWorkArea? = null
     private val reportScreen = Runnable { sendScreenReport() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -138,8 +139,9 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
         if (panel.isReady) {
             syncPanel()
             main.postDelayed(syncPage, 300)
-        } else if (status == PanelStatus.Connected && displayedLayoutVersion != null) {
-            stopPanelUpdates()
+        } else {
+            measuredWorkArea = null
+            if (status == PanelStatus.Connected && displayedLayoutVersion != null) stopPanelUpdates()
         }
         updateView()
     }
@@ -172,8 +174,13 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
 
     private fun bridgeMessage(message: String) {
         if (!foreground || status != PanelStatus.Connected || !panel.isReady) return
-        val request = PanelMediaProtocol.request(message) ?: return
-        connection.sendPanelRequest(request)
+        val request = PanelMediaProtocol.parseRequest(message) ?: return
+        if (request.opt("type") == "workArea") {
+            measuredWorkArea = MeasuredWorkArea.read(request) ?: return
+            queueScreenReport()
+        } else {
+            PanelMediaProtocol.request(request)?.let(connection::sendPanelRequest)
+        }
     }
 
     private fun updateView() {
@@ -197,8 +204,9 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
         val insets = if (cutout == null) PanelInsets() else PanelInsets(
             cutout.safeInsetTop, cutout.safeInsetRight, cutout.safeInsetBottom, cutout.safeInsetLeft,
         )
-        val screen = PanelScreenReport.measure(view.width, view.height, view.resources.displayMetrics.density.toDouble(), insets)
+        val viewport = PanelScreenReport.measure(view.width, view.height, view.resources.displayMetrics.density.toDouble(), insets)
             ?: return
+        val screen = viewport.copy(workArea = measuredWorkArea?.forScreen(viewport))
         if (screen != lastScreen && connection.sendPanelRequest(screen.message())) lastScreen = screen
     }
 

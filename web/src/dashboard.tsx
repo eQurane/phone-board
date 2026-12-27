@@ -7,16 +7,20 @@ import {
   defaultMonitoring, formatMetricNumber, isMediaMetric, legacyCatalog, metricKey, monitoringRule, readingFor, sameRect,
   type Card, type MediaState, type MetricDescriptor, type Metrics, type Monitoring, type Rect,
 } from './model';
+import { defaultPageCanvas, type PageCanvas } from './page-canvas';
+import { PageCanvasView, type CanvasWarnings } from './page-canvas-view';
+import type { ScreenSize } from './preview-screen';
 import './dashboard.css';
 
 export type ObserveMetric = (element: HTMLElement, id: string) => () => void;
 type OnArrange = (cards: Card[], changedId: string) => void;
 
 export function Dashboard({ cards, metrics, media = null, mediaControls, selected, onSelect, catalog = legacyCatalog,
-  published, monitoring = defaultMonitoring, observeMetric, landscape = false, snap = false, showGrid = false, onArrange, navigation }: {
+  published, monitoring = defaultMonitoring, observeMetric, landscape = false, snap = false, showGrid = false, onArrange, navigation, canvas, onWorkAreaChange, onCanvasWarnings }: {
   cards: Card[]; metrics: Metrics | null; media?: MediaState | null; mediaControls?: MediaControls;
   selected?: string; onSelect?: (id: string) => void; catalog?: MetricDescriptor[]; published?: Card[];
   monitoring?: Monitoring; observeMetric?: ObserveMetric; landscape?: boolean; snap?: boolean; showGrid?: boolean; onArrange?: OnArrange; navigation?: ReactNode;
+  canvas?: PageCanvas; onWorkAreaChange?: (area: ScreenSize) => void; onCanvasWarnings?: (warnings: CanvasWarnings) => void;
 }) {
   const publishedKeys = published && new Set(published.map(metricKey));
   const publishedCharts = published && new Set(published.filter(card => card.chart).map(metricKey));
@@ -39,6 +43,9 @@ export function Dashboard({ cards, metrics, media = null, mediaControls, selecte
       selected={selected === card.id} onClick={select} minutes={monitoring.minutes}
       chartWaiting={chartWaiting} observeMetric={observeMetric} />;
   });
+  const columns = Math.max(1, Math.min(cards.length, landscape ? 3 : 2));
+  const rows = Math.max(1, Math.ceil(cards.length / columns));
+  const gridStyle = { '--canvas-columns': columns, '--canvas-rows': rows } as CSSProperties;
   return <section className={`dashboard${landscape ? ' is-landscape' : ''}${positioned ? ' is-positioned' : ''}${navigation ? ' has-page-navigation' : ''}`} aria-label="Панель мониторинга">
     <header className="dashboard-header">
       <div className="dashboard-title"><Icon name="logo" size={23} />Phone Box</div>
@@ -46,11 +53,12 @@ export function Dashboard({ cards, metrics, media = null, mediaControls, selecte
         <span aria-hidden="true" />{live ? 'Данные с ПК' : 'Ожидание данных'}
       </span>
     </header>
-    {positioned ? <PositionedCards key={landscape ? 'landscape' : 'portrait'} cards={cards} contents={contents}
-      selected={selected} onSelect={onSelect} snap={snap} showGrid={showGrid} onArrange={onArrange} />
-      : <div className={`dashboard-field${cards.length >= 4 ? ' is-dense' : ''}`}>
-        <div className={cards.length >= 4 ? 'dashboard-grid dense' : 'dashboard-grid'} data-count={cards.length}>{contents}</div>
-      </div>}
+    <PageCanvasView canvas={canvas ?? defaultPageCanvas(landscape ? 'landscape' : 'portrait')}
+      onWorkAreaChange={onWorkAreaChange} onWarningsChange={onCanvasWarnings}>
+      {positioned ? <PositionedCards key={landscape ? 'landscape' : 'portrait'} cards={cards} contents={contents}
+        selected={selected} onSelect={onSelect} snap={snap} showGrid={showGrid} onArrange={onArrange} />
+        : <div className="dashboard-grid canvas-grid" style={gridStyle}>{contents}</div>}
+    </PageCanvasView>
     {navigation}
   </section>;
 }

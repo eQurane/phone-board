@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AgentError, agentClient, getEditorToken } from './agent';
 import { Dashboard } from './dashboard';
+import { PageCanvasSettings } from './editor-page-canvas';
 import { PageList } from './editor-page-list';
+import { defaultPageCanvas, phoneCanvasSize } from './page-canvas';
+import type { CanvasWarnings } from './page-canvas-view';
 import { EditorPreviewScreen } from './editor-preview-screen';
 import { arrangeCards, clampRect } from './geometry';
 import { Icon, metricIcon } from './icons';
@@ -11,7 +14,7 @@ import { addPage, clonePage, insertPage, movePage, removePage, renamePage } from
 import { RotationSettings } from './rotation-settings';
 import {
   cardLimit, colors, confirmPublication, defaultMonitoring, descriptorLabel, editCards,
-  editDashboardRotation, editPageRotation, initialView,
+  editDashboardRotation, editPageCanvas, editPageRotation, initialView,
   isDirty, isLayout, isProcessName, layoutForPublication, legacyCatalog, mergeMonitoring, metricGroupLabel,
   moveCard, orientations, pageForView, pageLimit, panelProtocol, receiveLayout, recordEdit, travelHistory, watchedProcessMetric,
   type AgentState, type Card, type Draft, type DraftHistory, type Layout, type MetricDescriptor,
@@ -39,6 +42,10 @@ function Editor() {
   const [publishing, setPublishing] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
   const [picker, setPicker] = useState<{ mode: 'add' } | { mode: 'change'; cardId: string }>();
+  const [canvasWarnings, setCanvasWarnings] = useState<CanvasWarnings>();
+  const warnAboutCanvas = useCallback((next: CanvasWarnings) => {
+    setCanvasWarnings(previous => previous?.text === next.text && previous.controls === next.controls ? previous : next);
+  }, []);
   const processInput = useRef<HTMLInputElement>(null);
   const focusProcess = useRef(false);
   const publishRequest = useRef<{ latest?: Layout } | null>(null);
@@ -92,6 +99,8 @@ function Editor() {
   const pickerCard = picker?.mode === 'change' ? cards.find(card => card.id === picker.cardId) : undefined;
   const connected = connection === 'ready';
   const phoneOnline = connected && agent?.connected;
+  const phoneScreen = phoneOnline ? agent?.screen : null;
+  const canvas = page?.canvas ?? defaultPageCanvas(view);
   const upgradeRequired = phoneOnline && agent?.panelProtocol != null
     && !!draft && agent.panelProtocol < panelProtocol;
   const dirty = !!draft && isDirty(draft);
@@ -373,8 +382,15 @@ function Editor() {
               </div>}
             </div>
           </div>
-          <EditorPreviewScreen view={view} phone={phoneOnline ? agent?.screen : null}>
+          {page && <PageCanvasSettings key={page.id} canvas={canvas} phoneSize={phoneCanvasSize(phoneScreen, view)}
+            warnings={canvasWarnings} onChange={(changes, grouped) => commit(
+              current => editPageCanvas(current, view, page.id, changes), view, grouped ? editGroup.current.active : undefined,
+            )}
+            onColorEditStart={() => { editGroup.current.active = ++editGroup.current.count; }}
+            onColorEditEnd={() => { editGroup.current.active = undefined; }} />}
+          <EditorPreviewScreen view={view} phone={phoneScreen}>
             {draft ? <Dashboard key={pageId} cards={cards} catalog={catalog} published={publishedCards}
+              canvas={canvas} onCanvasWarnings={warnAboutCanvas}
               monitoring={draft.saved.monitoring}
               metrics={connected ? agent?.metrics ?? null : null} media={connected ? agent?.media ?? null : null}
               selected={active?.id} onSelect={setSelectedId} landscape={landscape}

@@ -11,12 +11,14 @@ internal data class PanelScreenReport(
     val height: Int,
     val density: Double,
     val safeInsets: PanelInsets,
+    val workArea: PanelWorkArea? = null,
 ) {
     fun message(): String {
         val insets = JSONObject().put("top", safeInsets.top).put("right", safeInsets.right)
             .put("bottom", safeInsets.bottom).put("left", safeInsets.left)
         val screen = JSONObject().put("orientation", orientation).put("width", width)
             .put("height", height).put("density", density).put("safeInsets", insets)
+        workArea?.let { area -> screen.put("workArea", JSONObject().put("width", area.width).put("height", area.height)) }
         return JSONObject().put("type", "screen").put("screen", screen).toString()
     }
 

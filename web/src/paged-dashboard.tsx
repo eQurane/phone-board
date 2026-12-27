@@ -25,7 +25,7 @@ export function PageNavigation({ pages, pageId, onPageSelect, pinned = false, on
 export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePin, ...dashboard }:
   PageSelection & Omit<ComponentProps<typeof Dashboard>, 'cards' | 'navigation'>) {
   const page = pages.find(candidate => candidate.id === pageId) ?? pages[0];
-  return <Dashboard {...dashboard} key={page.id} cards={page.cards}
+  return <Dashboard {...dashboard} key={page.id} cards={page.cards} canvas={page.canvas}
     navigation={pages.length > 1 && <PageNavigation pages={pages} pageId={page.id} onPageSelect={onPageSelect}
       pinned={pinned} onTogglePin={onTogglePin} />} />;
 }

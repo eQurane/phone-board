@@ -1,0 +1,41 @@
+package dev.phonebox.panel
+
+import org.json.JSONException
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class PanelCanvasTest {
+    @Test
+    fun acceptsPublishedCanvasAndRejectsMalformedNumbers() {
+        val layout = JSONObject("""
+            {
+              "version": 1,
+              "dashboards": {
+                "portrait": {"pages": [{"id":"p","name":"Overview","cards":[]}]},
+                "landscape": {"pages": [{"id":"l","name":"Overview","cards":[],
+                  "canvas":{"width":800,"height":360,"mode":"stretch","alignX":"end","alignY":"start","letterboxColor":"#112233"}
+                }]}
+              }
+            }
+        """.trimIndent())
+        assertEquals(1L, PanelLayout.decode(layout, paged = true).version)
+        val canvas = layout.getJSONObject("dashboards").getJSONObject("landscape").getJSONArray("pages")
+            .getJSONObject(0).getJSONObject("canvas")
+        canvas.put("width", 800.5)
+        assertThrows(JSONException::class.java) { PanelLayout.decode(layout, paged = true) }
+    }
+
+    @Test
+    fun reportsCanvasAreaForTheMeasuredPhoneViewport() {
+        val viewport = requireNotNull(PanelScreenReport.measure(1080, 2400, 3.0, PanelInsets()))
+        val measured = requireNotNull(MeasuredWorkArea.read(JSONObject("""
+            {"type":"workArea","orientation":"portrait","viewportWidth":360,"viewportHeight":800,"width":320,"height":725}
+        """.trimIndent())))
+        val report = viewport.copy(workArea = measured.forScreen(viewport))
+        val area = JSONObject(report.message()).getJSONObject("screen").getJSONObject("workArea")
+        assertEquals(320, area.getInt("width"))
+        assertEquals(725, area.getInt("height"))
+        assertNull(measured.forScreen(viewport.copy(orientation = "landscape", width = 800, height = 360)))
+    }
+}

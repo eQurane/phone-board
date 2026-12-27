@@ -1,3 +1,4 @@
+import { defaultPageCanvas, isPageCanvas, type PageCanvas } from './page-canvas.ts';
 import { isPanelScreen, type PanelScreen } from './panel-screen.ts';
 
 export type Metric = string;
@@ -48,7 +49,7 @@ export const defaultDashboardRotation = { enabled: false, interactionPauseSecond
 export const pageDurationLimits = { min: 1, max: 3600 } as const;
 export const interactionPauseLimits = { min: 0, max: 3600 } as const;
 
-export type Page = { id: string; name: string; cards: Card[]; rotation?: PageRotation };
+export type Page = { id: string; name: string; cards: Card[]; canvas?: PageCanvas; rotation?: PageRotation };
 export type Dashboard = { pages: Page[]; rotation?: DashboardRotation };
 type OrientedDashboards = { dashboards: Record<ViewOrientation, Dashboard> };
 export type Layout = OrientedDashboards & { version: number; orientation?: Orientation; monitoring?: Monitoring };
@@ -88,6 +89,7 @@ export type MediaCommand = { action: MediaAction; target: string; value?: number
 export type PanelRequest =
   | ({ type: 'command'; id: number; version: number } & MediaCommand)
   | { type: 'spectrum'; visible: boolean }
+  | { type: 'workArea'; orientation: ViewOrientation; viewportWidth: number; viewportHeight: number; width: number; height: number }
   | { type: 'visibility'; version: number; visible: boolean; cards: string[] };
 
 export type Pending = { code: string; name: string };
@@ -246,6 +248,7 @@ export function isLayout(value: unknown): value is Layout {
       && dashboard.pages.every(page => {
         if (!isObject(page) || !isId(page.id) || pageIds.has(page.id) || !isPageName(page.name)
           || (page.rotation !== undefined && !isPageRotation(page.rotation))
+          || (page.canvas !== undefined && !isPageCanvas(page.canvas))
           || !isCardList(page.cards, cardIds)) return false;
         pageIds.add(page.id);
         return true;
@@ -481,6 +484,16 @@ function dashboardsChanged(current: Dashboard, previous: Dashboard): boolean {
 
 export function editDashboard(draft: Draft, view: ViewOrientation, pages: Page[]): Draft {
   return { ...draft, dashboards: { ...draft.dashboards, [view]: { ...draft.dashboards[view], pages } } };
+}
+
+export function editPageCanvas(draft: Draft, view: ViewOrientation, pageId: string, changes: Partial<PageCanvas>): Draft {
+  const { pages } = draft.dashboards[view];
+  const page = pages.find(item => item.id === pageId);
+  if (!page) return draft;
+  const before = page.canvas ?? defaultPageCanvas(view);
+  const canvas = { ...before, ...changes };
+  if (!isPageCanvas(canvas) || JSON.stringify(before) === JSON.stringify(canvas)) return draft;
+  return editDashboard(draft, view, pages.map(item => item === page ? { ...page, canvas } : item));
 }
 
 export function editCards(draft: Draft, view: ViewOrientation, update: (cards: Card[]) => Card[], pageId?: string): Draft {
