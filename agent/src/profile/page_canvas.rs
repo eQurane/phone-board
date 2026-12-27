@@ -55,7 +55,9 @@ mod tests {
         assert_eq!(to_value(layout).unwrap(), wire);
 
         wire["dashboards"]["landscape"]["pages"][0]["canvas"]["width"] = json!(0);
-        assert!(!serde_json::from_value::<Layout>(wire.clone()).unwrap().valid());
+        assert!(!serde_json::from_value::<Layout>(wire.clone())
+            .unwrap()
+            .valid());
 
         wire["dashboards"]["landscape"]["pages"][0]["canvas"] = json!(null);
         assert!(serde_json::from_value::<Layout>(wire).is_err());
