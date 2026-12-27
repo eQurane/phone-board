@@ -42,7 +42,7 @@
 .monitor-button svg { color: var(--accent); }
 .notice { display: flex; align-items: center; gap: 9px; min-height: 42px; margin-bottom: 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: #d0d7df; font-size: 13px; }
 .notice > svg { flex: none; }
-.pairing-notice { border-color: #6d563e; color: #efd5b5; background: #30271e; }
+.pairing-notice, .warning-notice { border-color: #6d563e; color: #efd5b5; background: #30271e; }
 .error-notice { border-color: #6a4245; color: #f1b9bb; background: #2c2023; }
 .success-notice { border-color: #3b6658; color: var(--accent); background: #1b2b26; }
 .notice-close { margin-left: auto; width: 26px; height: 26px; }
@@ -205,8 +205,22 @@
 .dashboard-editor .side-heading { margin-bottom: 5px; }
 .page-list { display: grid; gap: 3px; max-height: 230px; margin: 0; padding: 0; overflow: auto; list-style: none; }
 .page-option {
-  width: 100%; min-height: 34px; padding: 5px 8px; border: 1px solid transparent; border-radius: 7px;
+  display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; width: 100%; min-height: 34px; padding: 5px 8px; border: 1px solid transparent; border-radius: 7px;
   background: transparent; color: #e0e5e9; font-size: 13px; text-align: left; overflow-wrap: anywhere; cursor: pointer;
 }
 .page-option:hover { background: #24292f; }
 .page-option[aria-pressed="true"] { background: #22312e; border-color: #3c6055; }
+
+.page-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px; }
+.page-option .grip { flex: none; cursor: grab; }
+.page-drop-target .page-option { border-color: var(--accent); }
+.page-menu-trigger { width: 28px; height: 28px; }
+.page-name-input {
+  width: 100%; min-height: 34px; padding: 5px 8px; border: 1px solid var(--accent); border-radius: 7px;
+  background: var(--surface-raised); color: inherit; font: inherit; font-size: 13px;
+}
+.page-name-input[aria-invalid="true"] { border-color: #f1b9bb; }
+.page-menu { display: grid; gap: 2px; margin: 3px 0; padding: 4px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-raised); }
+.page-menu button { min-height: 28px; padding: 4px 6px; border: 0; border-radius: 4px; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.page-menu button:hover:not(:disabled) { background: #2c343d; }
+.page-menu button:disabled { opacity: .45; cursor: default; }

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  addPage, cardsForView, editCards, isLayout, layoutForPublication, panelVisibility, parsePanelUpdate,
+  cardsForView, editCards, isLayout, layoutForPublication, panelVisibility, parsePanelUpdate,
   receiveLayout, recordEdit, travelHistory,
 } from '../src/model.ts';
+import { addPage } from '../src/page-operations.ts';
 
 const cpu = { id: 'cpu', label: 'Процессор', metric: 'cpu', color: '#70e3ba', bar: true };
 const base = {
