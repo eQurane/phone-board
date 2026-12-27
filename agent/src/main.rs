@@ -9,6 +9,7 @@ mod history;
 mod io_metrics;
 mod media;
 mod monitor;
+mod panel_screen;
 mod profile;
 mod schedule;
 mod sensors;
@@ -40,6 +41,7 @@ struct Agent {
 }
 struct Data {
     viewport: Option<schedule::Viewport>,
+    screen: Option<panel_screen::PanelScreen>,
     db: rusqlite::Connection,
     layout: Layout,
     paired: Option<String>,
@@ -103,6 +105,7 @@ async fn run(headless: bool) -> Result<()> {
         session: watch::channel(0).0,
         data: Mutex::new(Data {
             viewport: None,
+            screen: None,
             db: p.db,
             layout: p.layout,
             paired: p.paired,

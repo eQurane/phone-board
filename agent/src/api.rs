@@ -122,7 +122,7 @@ async fn state(State(app): State<App>) -> Json<Value> {
         .map(|p| json!({"code":p.code,"name":p.name}));
     Json(
         json!({"layout":s.layout,"metrics":*app.metrics.borrow(),"adb":s.adb,"paired":s.paired.is_some(),"connected":s.connected,"pending":pending,
-            "panelProtocol":s.panel_protocol,"panelVisible":s.viewport.as_ref().map(|v|v.visible),
+            "panelProtocol":s.panel_protocol,"panelVisible":s.viewport.as_ref().map(|v|v.visible),"screen":s.screen,
             "media":*app.controller.state.borrow(),"catalog":crate::catalog::all().map(|d|d.wire()).collect::<Vec<_>>()}),
     )
 }
@@ -228,6 +228,7 @@ async fn revoke(State(app): State<App>) -> Reply {
     s.connected = false;
     s.panel_protocol = None;
     s.viewport = None;
+    s.screen = None;
     let _ = app.wake.try_send(());
     app.session.send_modify(|n| *n += 1);
     Ok(Json(json!({})))
@@ -332,6 +333,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
         s.connected = true;
         s.panel_protocol = Some(panel_protocol);
         s.viewport = None;
+        s.screen = None;
         let _ = app.wake.try_send(());
         (app.session.subscribe(), *app.session.borrow())
     };
@@ -382,6 +384,14 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
                 Some(Ok(Message::Ping(_)))=>None,
                 Some(Ok(Message::Text(text))) if panel_protocol>=3 && text.len()<=1024=>{
                     match serde_json::from_str::<Input>(&text) {
+                        Ok(Input::Screen{screen})=>{
+                            if panel_protocol >= 6 && screen.valid() {
+                                let mut s=app.data.lock().await;
+                                if *generation.borrow()!=id {break}
+                                s.screen=Some(screen);
+                            }
+                            None
+                        }
                         Ok(Input::Visibility{version:shown,visible,cards}) if reports_visibility=>{
                             let mut s=app.data.lock().await;
                             if *generation.borrow()!=id {break}
@@ -429,6 +439,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
         s.connected = false;
         s.panel_protocol = None;
         s.viewport = None;
+        s.screen = None;
         let _ = app.wake.try_send(());
     }
 }
