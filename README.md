@@ -116,7 +116,9 @@
 
 ## Работа над проектом
 
-С версии 0.5 исходная точка для дальнейшей разработки — коммит `6c19840`. Спецификации и задачи ведём в [GitHub Issues](https://github.com/eQurane/phone-board/issues). В [AGENTS.md](AGENTS.md) собраны правила разработки, в [issue-tracker.md](docs/agents/issue-tracker.md) — порядок работы, в [triage-labels.md](docs/agents/triage-labels.md) — метки, в [domain.md](docs/agents/domain.md) — правила ведения словаря и архитектурных решений. Эти файлы хранятся в Git и не требуют очистки при удалении приложения.
+[Словарь Phone Box](GLOSSARY.md) отделяет термины текущей версии от понятий плана. [Архитектурные решения](docs/adr/README.md) объясняют выбор и ограничения версии 0.5.0 (`6c19840`). В [руководстве по разработке](docs/agents/issue-tracker.md) есть примеры запросов от обсуждения версии до проверки подзадачи.
+
+Спецификации и задачи ведём в [GitHub Issues](https://github.com/eQurane/phone-board/issues). См. также [правила проекта](AGENTS.md), [метки задач](docs/agents/triage-labels.md) и [правила ведения документации](docs/agents/domain.md). Эти файлы хранятся в Git и не требуют очистки при удалении приложения.
 
 ## Границы прототипа
 
