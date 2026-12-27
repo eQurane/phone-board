@@ -235,7 +235,7 @@ export function isLayout(value: unknown): value is Layout {
       && (dashboard.rotation === undefined || isDashboardRotation(dashboard.rotation))
       && dashboard.pages.length > 0 && dashboard.pages.length <= pageLimit
       && dashboard.pages.every(page => {
-        if (!isObject(page) || !isId(page.id) || pageIds.has(page.id) || !isLabel(page.name, 64)
+        if (!isObject(page) || !isId(page.id) || pageIds.has(page.id) || !isPageName(page.name)
           || (page.rotation !== undefined && !isPageRotation(page.rotation))
           || !isCardList(page.cards, cardIds)) return false;
         pageIds.add(page.id);
@@ -251,12 +251,16 @@ function validLayoutSettings(value: Record<string, unknown>): boolean {
     && (value.monitoring === undefined || isMonitoring(value.monitoring));
 }
 
-function isId(value: unknown): value is string {
+export function isId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-z0-9-]{1,47}$/i.test(value);
 }
 
 function isLabel(value: unknown, limit: number): value is string {
   return typeof value === 'string' && !!value.trim() && [...value].length <= limit && !/[\p{Cc}]/u.test(value);
+}
+
+export function isPageName(value: unknown): value is string {
+  return isLabel(value, 64);
 }
 
 function readLayout(value: unknown): Layout | null {
@@ -466,7 +470,7 @@ function dashboardsChanged(current: Dashboard, previous: Dashboard): boolean {
     || JSON.stringify(settings) !== JSON.stringify(previousSettings);
 }
 
-function editDashboard(draft: Draft, view: ViewOrientation, pages: Page[]): Draft {
+export function editDashboard(draft: Draft, view: ViewOrientation, pages: Page[]): Draft {
   return { ...draft, dashboards: { ...draft.dashboards, [view]: { ...draft.dashboards[view], pages } } };
 }
 
@@ -475,13 +479,6 @@ export function editCards(draft: Draft, view: ViewOrientation, update: (cards: C
   const cards = update(page.cards);
   if (!cardsChanged(cards, page.cards)) return draft;
   return editDashboard(draft, view, draft.dashboards[view].pages.map(item => item === page ? { ...item, cards } : item));
-}
-
-export function addPage(draft: Draft, view: ViewOrientation, id: string): Draft {
-  const { pages } = draft.dashboards[view];
-  if (pages.length === pageLimit || !isId(id)
-    || views.some(orientation => draft.dashboards[orientation].pages.some(page => page.id === id))) return draft;
-  return editDashboard(draft, view, [...pages, { id, name: `Страница ${pages.length + 1}`, cards: [] }]);
 }
 
 export function editDashboardRotation(draft: Draft, view: ViewOrientation, rotation: DashboardRotation): Draft {

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  addPage, editDashboardRotation, editPageRotation, isDirty, isLayout, layoutForPublication,
+  editDashboardRotation, editPageRotation, isDirty, isLayout, layoutForPublication,
   receiveLayout, recordEdit, travelHistory,
 } from '../src/model.ts';
+import { addPage } from '../src/page-operations.ts';
 
 const layout = {
   version: 1,

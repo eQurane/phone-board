@@ -2,17 +2,20 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type Ref } fr
 import { createRoot } from 'react-dom/client';
 import { AgentError, agentClient, getEditorToken } from './agent';
 import { Dashboard } from './dashboard';
+import { PageList } from './editor-page-list';
 import { EditorPreviewScreen } from './editor-preview-screen';
 import { arrangeCards, clampRect } from './geometry';
 import { Icon, metricIcon } from './icons';
 import { MonitoringDialog } from './monitoring-dialog';
+import { addPage, clonePage, insertPage, movePage, removePage, renamePage } from './page-operations';
 import { RotationSettings } from './rotation-settings';
 import {
-  addPage, cardLimit, colors, confirmPublication, defaultMonitoring, descriptorLabel, editCards, editDashboardRotation, editPageRotation, initialView,
+  cardLimit, colors, confirmPublication, defaultMonitoring, descriptorLabel, editCards,
+  editDashboardRotation, editPageRotation, initialView,
   isDirty, isLayout, isProcessName, layoutForPublication, legacyCatalog, mergeMonitoring, metricGroupLabel,
   moveCard, orientations, pageForView, pageLimit, panelProtocol, receiveLayout, recordEdit, travelHistory, watchedProcessMetric,
   type AgentState, type Card, type Draft, type DraftHistory, type Layout, type MetricDescriptor,
-  type Orientation, type Page, type Rect, type ViewOrientation,
+  type Orientation, type Rect, type ViewOrientation,
 } from './model';
 import './editor.css';
 
@@ -94,6 +97,8 @@ function Editor() {
   const dirty = !!draft && isDirty(draft);
   const canPublish = !!draft && dirty && connected && !publishing && !upgradeRequired
     && isLayout(layoutForPublication(draft));
+  const emptyPageCount = draft ? Object.values(draft.dashboards).reduce((count, dashboard) =>
+    count + dashboard.pages.filter(item => !item.cards.length).length, 0) : 0;
 
   useEffect(() => {
     if (picker || !focusProcess.current) return;
@@ -135,6 +140,14 @@ function Editor() {
     const id = crypto.randomUUID();
     commit(current => addPage(current, view, id), view);
     selectPage(id);
+  }
+
+  function duplicatePage(id: string) {
+    const source = pages.find(candidate => candidate.id === id);
+    if (!source || pages.length >= pageLimit) return;
+    const copy = clonePage(source, crypto.randomUUID(), () => crypto.randomUUID());
+    commit(current => insertPage(current, view, copy, id), view);
+    selectPage(copy.id);
   }
 
   function commit(update: (draft: Draft) => Draft, editView?: ViewOrientation, group?: number) {
@@ -295,6 +308,11 @@ function Editor() {
       {upgradeRequired && <div className="notice pairing-notice" role="status">
         <Icon name="phone" size={17} />Обновите Phone Box на телефоне, чтобы опубликовать этот макет.
       </div>}
+      {canPublish && emptyPageCount > 0 && <div className="notice warning-notice" role="status">
+        <Icon name="alert" size={17} />
+        {emptyPageCount === 1 ? 'В макете есть пустая страница. На телефоне она отобразится без карточек.'
+          : `Пустых страниц в макете: ${emptyPageCount}. На телефоне они отобразятся без карточек.`}
+      </div>}
       {notice && <div className={`notice${notice.error ? ' error-notice' : ' success-notice'}`} role={notice.error ? 'alert' : 'status'}>
         <Icon name={notice.error ? 'alert' : 'check'} size={17} /><span>{notice.text}</span>
         <button className="icon-button notice-close" type="button" title="Закрыть уведомление" aria-label="Закрыть уведомление" onClick={() => setNotice(undefined)}><Icon name="close" size={15} /></button>
@@ -311,7 +329,11 @@ function Editor() {
                 {option === 'landscape' ? 'Горизонтальный' : 'Вертикальный'}
               </button>)}
             </div>
-            <PageList pages={pages} selected={pageId} onSelect={selectPage} onAdd={createPage} disabled={!draft} />
+            <PageList key={view} pages={pages} selected={pageId} onSelect={selectPage} onAdd={createPage}
+              disabled={!draft} onDuplicate={duplicatePage}
+              onRename={(id, name) => commit(current => renamePage(current, view, id, name), view)}
+              onMove={(id, index) => commit(current => movePage(current, view, id, index), view)}
+              onRemove={id => commit(current => removePage(current, view, id), view)} />
             {draft && page && <RotationSettings enabled={draft.dashboards[view].rotation?.enabled ?? false} page={page}
               onDashboardChange={settings => commit(current => editDashboardRotation(current, view, settings), view)}
               onPageChange={(id, changes) => commit(current => editPageRotation(current, view, id, changes), view)} />}
@@ -403,24 +425,6 @@ function HistoryButton({ direction, disabled, onClick }: {
 
 function errorText(error: unknown, fallback: string) {
   return error instanceof AgentError && error.message ? error.message : fallback;
-}
-
-function PageList({ pages, selected, onSelect, onAdd, disabled }: {
-  pages: Page[]; selected?: string; onSelect: (id: string) => void; onAdd: () => void; disabled: boolean;
-}) {
-  return <section aria-labelledby="pages-title">
-    <div className="side-heading">
-      <h2 className="section-title" id="pages-title">Страницы</h2>
-      <button type="button" className="icon-button" title="Добавить страницу" aria-label="Добавить страницу"
-        disabled={disabled || pages.length >= pageLimit} onClick={onAdd}><Icon name="plus" size={17} /></button>
-    </div>
-    <ul className="page-list">
-      {pages.map(page => <li key={page.id}>
-        <button type="button" className="page-option" aria-pressed={page.id === selected}
-          onClick={() => onSelect(page.id)}>{page.name}</button>
-      </li>)}
-    </ul>
-  </section>;
 }
 
 function CardList({ cards, catalog, selected, onSelect, onAdd, onReorder, disabled }: {
