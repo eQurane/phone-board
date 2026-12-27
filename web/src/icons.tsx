@@ -22,6 +22,7 @@ const paths = {
   plus: <path d="M12 5v14M5 12h14"/>,
   close: <path d="m6 6 12 12m0-12L6 18"/>,
   chevron: <path d="m9 18 6-6-6-6"/>,
+  ellipsis: <><circle cx="5" cy="12" r=".8"/><circle cx="12" cy="12" r=".8"/><circle cx="19" cy="12" r=".8"/></>,
   down: <path d="m6 9 6 6 6-6"/>,
   arrowUp: <path d="M12 19V5m-6 6 6-6 6 6"/>,
   arrowDown: <path d="M12 5v14m-6-6 6 6 6-6"/>,
