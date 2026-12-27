@@ -263,3 +263,15 @@ button.metric-card:hover { border-color: #59666d; }
   height: 9px;
   opacity: 1;
 }
+
+.page-pin {
+  min-height: 30px;
+  padding-inline: 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.page-pin[aria-pressed="true"] { border-color: currentColor; }

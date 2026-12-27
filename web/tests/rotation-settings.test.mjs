@@ -39,6 +39,25 @@ test('new pages inherit the default cycle settings and an older layout remains v
   assert.strictEqual(edited, draft);
 });
 
+test('keeps an orientation-specific interaction pause when rotation is disabled and re-enabled', () => {
+  const draft = receiveLayout(null, layout);
+  const configured = editDashboardRotation(draft, 'portrait', { interactionPauseSeconds: 0 });
+  assert.deepEqual(layoutForPublication(configured).dashboards.portrait.rotation,
+    { enabled: false, interactionPauseSeconds: 0 });
+  const enabled = editDashboardRotation(configured, 'portrait', { enabled: true });
+  const disabled = editDashboardRotation(enabled, 'portrait', { enabled: false });
+  assert.deepEqual(layoutForPublication(disabled).dashboards.portrait.rotation,
+    { enabled: false, interactionPauseSeconds: 0 });
+  const restored = editDashboardRotation(disabled, 'portrait', { interactionPauseSeconds: 60 });
+  assert.equal(layoutForPublication(restored).dashboards.portrait.rotation, undefined);
+  assert.deepEqual(layoutForPublication(configured).dashboards.landscape, layout.dashboards.landscape);
+  for (const interactionPauseSeconds of [0, 3600, -1, 3601, 1.5, '60', null]) {
+    const updated = structuredClone(layout);
+    updated.dashboards.portrait.rotation = { enabled: true, interactionPauseSeconds };
+    assert.equal(isLayout(updated), interactionPauseSeconds === 0 || interactionPauseSeconds === 3600);
+  }
+});
+
 test('rejects malformed rotation options and display times outside the supported range', () => {
   for (const durationSeconds of [0, 3601, -1, '15', null, 1.5]) {
     const invalid = structuredClone(layout);

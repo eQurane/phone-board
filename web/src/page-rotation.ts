@@ -1,4 +1,4 @@
-import { defaultPageRotation, type Dashboard } from './model.ts';
+import { defaultDashboardRotation, defaultPageRotation, type Dashboard, type ViewOrientation } from './model.ts';
 
 type RotationClock = {
   now: () => number;
@@ -35,38 +35,83 @@ function rotationPlan(dashboard: Dashboard | undefined, pageId: string | undefin
 }
 
 export function createPageRotation(advance: (pageId: string) => void, clock = browserClock) {
-  let timer: (RotationPlan & { dueAt: number; cancel: () => void }) | undefined;
+  let plan: RotationPlan | undefined;
+  let view: ViewOrientation = 'portrait';
+  let currentPageId: string | undefined;
+  const pins: Partial<Record<ViewOrientation, string>> = {};
+  let interacting = false;
+  let pauseMs = 0;
+  let pausedFor: number | undefined;
+  let timer: { dueAt: number; cancel: () => void } | undefined;
 
   function remainingMs(): number | undefined {
-    return timer && Math.max(0, timer.dueAt - clock.now());
+    return timer ? Math.max(0, timer.dueAt - clock.now()) : pausedFor;
   }
 
-  function onDeadline() {
-    if (!timer) return;
-    const remaining = timer.dueAt - clock.now();
-    if (remaining > 0) {
-      timer.cancel = clock.schedule(onDeadline, remaining);
+  function isPinned(): boolean {
+    return currentPageId !== undefined && pins[view] === currentPageId;
+  }
+
+  function schedule(delay: number | undefined) {
+    timer?.cancel();
+    timer = undefined;
+    pausedFor = undefined;
+    if (delay === undefined || !plan || isPinned()) return;
+    if (interacting) {
+      pausedFor = delay;
       return;
     }
-    const target = timer.nextPageId;
-    timer = undefined;
-    advance(target);
+    const dueAt = clock.now() + delay;
+    function onDeadline() {
+      if (timer !== scheduled || !plan) return;
+      const remaining = dueAt - clock.now();
+      if (remaining > 0) {
+        scheduled.cancel = clock.schedule(onDeadline, remaining);
+        return;
+      }
+      timer = undefined;
+      advance(plan.nextPageId);
+    }
+    const scheduled = { dueAt, cancel: clock.schedule(onDeadline, delay) };
+    timer = scheduled;
   }
 
   return {
     remainingMs,
-    update(dashboard: Dashboard | undefined, pageId: string | undefined, active: boolean) {
-      const plan = active ? rotationPlan(dashboard, pageId) : undefined;
-      if (timer && plan && timer.pageId === plan.pageId && timer.durationMs === plan.durationMs) {
-        timer.nextPageId = plan.nextPageId;
-        return;
+    isPinned,
+    setPinned(pinned: boolean) {
+      if (!currentPageId || isPinned() === pinned) return;
+      if (pinned) pins[view] = currentPageId;
+      else delete pins[view];
+      schedule(pinned ? undefined : (pauseMs || plan?.durationMs));
+    },
+    reconcilePinnedPages(dashboards: Record<ViewOrientation, Dashboard>) {
+      for (const orientation of ['portrait', 'landscape'] as const) {
+        if (pins[orientation] && !dashboards[orientation].pages.some(page => page.id === pins[orientation])) {
+          delete pins[orientation];
+        }
       }
-      timer?.cancel();
-      timer = plan && {
-        ...plan,
-        dueAt: clock.now() + plan.durationMs,
-        cancel: clock.schedule(onDeadline, plan.durationMs),
-      };
+    },
+    manualNavigation() {
+      delete pins[view];
+      schedule(pauseMs > 0 ? pauseMs : remainingMs() ?? plan?.durationMs);
+    },
+    isInteracting: () => interacting,
+    setInteracting(value: boolean) {
+      if (interacting === value) return;
+      interacting = value;
+      schedule(!value && pauseMs > 0 && plan ? pauseMs : remainingMs());
+    },
+    update(dashboard: Dashboard | undefined, pageId: string | undefined, active: boolean,
+      orientation: ViewOrientation = 'portrait') {
+      const nextPlan = active ? rotationPlan(dashboard, pageId) : undefined;
+      const samePage = view === orientation && plan?.pageId === nextPlan?.pageId && plan?.durationMs === nextPlan?.durationMs;
+      view = orientation;
+      currentPageId = dashboard && (dashboard.pages.find(page => page.id === pageId) ?? dashboard.pages[0])?.id;
+      if (pins[view] !== currentPageId) delete pins[view];
+      plan = nextPlan;
+      pauseMs = (dashboard?.rotation?.interactionPauseSeconds ?? defaultDashboardRotation.interactionPauseSeconds) * 1000;
+      if (!samePage || remainingMs() === undefined) schedule(plan?.durationMs);
     },
   };
 }

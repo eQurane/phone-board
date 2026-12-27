@@ -42,9 +42,11 @@ export const defaultMonitoring: Monitoring = {
 };
 
 export type PageRotation = { included: boolean; durationSeconds: number };
-export type DashboardRotation = { enabled: boolean };
+export type DashboardRotation = { enabled: boolean; interactionPauseSeconds?: number };
 export const defaultPageRotation: Readonly<PageRotation> = { included: true, durationSeconds: 15 };
+export const defaultDashboardRotation = { enabled: false, interactionPauseSeconds: 60 } as const;
 export const pageDurationLimits = { min: 1, max: 3600 } as const;
+export const interactionPauseLimits = { min: 0, max: 3600 } as const;
 
 export type Page = { id: string; name: string; cards: Card[]; rotation?: PageRotation };
 export type Dashboard = { pages: Page[]; rotation?: DashboardRotation };
@@ -221,7 +223,14 @@ function isPageRotation(value: unknown): value is PageRotation {
 }
 
 function isDashboardRotation(value: unknown): value is DashboardRotation {
-  return isObject(value) && typeof value.enabled === 'boolean' && Object.keys(value).length === 1;
+  return isObject(value) && typeof value.enabled === 'boolean'
+    && Object.keys(value).length === (value.interactionPauseSeconds === undefined ? 1 : 2)
+    && (value.interactionPauseSeconds === undefined || isInteractionPause(value.interactionPauseSeconds));
+}
+
+export function isInteractionPause(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value)
+    && value >= interactionPauseLimits.min && value <= interactionPauseLimits.max;
 }
 
 export function isLayout(value: unknown): value is Layout {
@@ -481,10 +490,18 @@ export function editCards(draft: Draft, view: ViewOrientation, update: (cards: C
   return editDashboard(draft, view, draft.dashboards[view].pages.map(item => item === page ? { ...item, cards } : item));
 }
 
-export function editDashboardRotation(draft: Draft, view: ViewOrientation, rotation: DashboardRotation): Draft {
+export function editDashboardRotation(draft: Draft, view: ViewOrientation, changes: Partial<DashboardRotation>): Draft {
   const { rotation: previous, ...settings } = draft.dashboards[view];
-  if (!isDashboardRotation(rotation) || (previous?.enabled ?? false) === rotation.enabled) return draft;
-  const dashboard = rotation.enabled ? { ...settings, rotation } : settings;
+  const current = { ...defaultDashboardRotation, ...previous };
+  const rotation = { ...current, ...changes };
+  if (!isDashboardRotation(rotation) || (current.enabled === rotation.enabled
+    && current.interactionPauseSeconds === rotation.interactionPauseSeconds)) return draft;
+  const { enabled, interactionPauseSeconds } = rotation;
+  const usesDefaultPause = interactionPauseSeconds === defaultDashboardRotation.interactionPauseSeconds;
+  const dashboard = !enabled && usesDefaultPause ? settings : {
+    ...settings,
+    rotation: usesDefaultPause ? { enabled } : { enabled, interactionPauseSeconds },
+  };
   return { ...draft, dashboards: { ...draft.dashboards, [view]: dashboard } };
 }
 

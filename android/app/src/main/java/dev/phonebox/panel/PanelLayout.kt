@@ -35,7 +35,11 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
                     val dashboard = dashboards.getJSONObject(orientation)
                     if (dashboard.has("rotation")) {
                         val rotation = dashboard.getJSONObject("rotation")
-                        if (rotation.length() != 1 || rotation.opt("enabled") !is Boolean) {
+                        val hasPause = rotation.has("interactionPauseSeconds")
+                        val pause = rotation.opt("interactionPauseSeconds") as? Int
+                        val expectedKeys = if (hasPause) 2 else 1
+                        if (rotation.length() != expectedKeys || rotation.opt("enabled") !is Boolean ||
+                            (hasPause && (pause == null || pause !in 0..3600))) {
                             throw JSONException("Invalid dashboard rotation")
                         }
                     }

@@ -334,7 +334,7 @@ function Editor() {
               onRename={(id, name) => commit(current => renamePage(current, view, id, name), view)}
               onMove={(id, index) => commit(current => movePage(current, view, id, index), view)}
               onRemove={id => commit(current => removePage(current, view, id), view)} />
-            {draft && page && <RotationSettings enabled={draft.dashboards[view].rotation?.enabled ?? false} page={page}
+            {draft && page && <RotationSettings key={view} rotation={draft.dashboards[view].rotation} page={page}
               onDashboardChange={settings => commit(current => editDashboardRotation(current, view, settings), view)}
               onPageChange={(id, changes) => commit(current => editPageRotation(current, view, id, changes), view)} />}
           </div>
