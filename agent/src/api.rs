@@ -45,6 +45,13 @@ pub struct Pending {
 pub fn editor(app: App) -> Router {
     let private = Router::new()
         .route("/api/state", get(state))
+        .route(
+            "/api/discord",
+            get(crate::discord::status)
+                .post(crate::discord::configure)
+                .delete(crate::discord::disconnect),
+        )
+        .route("/api/discord/voice", post(crate::discord::voice))
         .route("/api/publish", post(publish))
         .route("/api/approve", post(approve))
         .route("/api/revoke", post(revoke))

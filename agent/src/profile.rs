@@ -198,7 +198,7 @@ impl Layout {
 }
 
 // DPAPI owns the output buffer. Copy it before releasing it with LocalFree.
-fn dpapi(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
+pub(crate) fn dpapi(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
     let input = CRYPT_INTEGER_BLOB {
         cbData: bytes.len().try_into()?,
         pbData: bytes.as_ptr().cast_mut(),

@@ -4,6 +4,7 @@ mod api;
 mod catalog;
 mod controller;
 mod desktop;
+mod discord;
 mod gpu;
 mod history;
 mod io_metrics;
@@ -39,6 +40,7 @@ struct Agent {
     cert: Vec<u8>,
 }
 struct Data {
+    discord: discord::Integration,
     viewport: Option<schedule::Viewport>,
     db: rusqlite::Connection,
     layout: Layout,
@@ -91,6 +93,7 @@ async fn run(headless: bool) -> Result<()> {
     let p = Profile::open(&dir)?;
     let tls = axum_server::tls_rustls::RustlsConfig::from_der(vec![p.cert.clone()], p.key).await?;
     let (controller, requests) = controller::Controller::new();
+    let (discord, changes) = discord::Integration::new(&p.db);
     let (wake, alarms) = std::sync::mpsc::sync_channel(1);
     let app = Arc::new(Agent {
         wake,
@@ -102,6 +105,7 @@ async fn run(headless: bool) -> Result<()> {
         version: watch::channel(p.layout.version).0,
         session: watch::channel(0).0,
         data: Mutex::new(Data {
+            discord,
             viewport: None,
             db: p.db,
             layout: p.layout,
@@ -120,6 +124,7 @@ async fn run(headless: bool) -> Result<()> {
     });
     let url = format!("http://{}/#{}", app.host, app.admin);
     let (stop, mut quit) = watch::channel(false);
+    let discord_worker = tokio::spawn(discord::run(app.clone(), changes, quit.clone()));
     // A disposable integration-test process follows its parent's pipe. This
     // also releases temporary profiles if the test runner exits unexpectedly.
     if testing && std::env::args().any(|s| s == "--exit-on-eof") {
@@ -171,6 +176,7 @@ async fn run(headless: bool) -> Result<()> {
         _=tokio::signal::ctrl_c()=>{}
     }
     stop.send_replace(true);
+    let _ = discord_worker.await;
     let _ = app.wake.try_send(());
     app.session.send_modify(|n| *n += 1);
     let _ = media_worker.join();

@@ -17,6 +17,7 @@ const paths = {
   previous: <><path d="M7 6v12"/><path d="m18 6-9 6 9 6z" fill="currentColor"/></>,
   next: <><path d="M17 6v12"/><path d="m6 6 9 6-9 6z" fill="currentColor"/></>,
   volume: <><path d="M3 9h4l5-4v14l-5-4H3z"/><path d="M16 9a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12"/></>,
+  headphones: <><path d="M4 13v-2a8 8 0 0 1 16 0v2"/><rect x="4" y="12" width="4" height="7" rx="2"/><rect x="16" y="12" width="4" height="7" rx="2"/></>,
   muted: <><path d="M3 9h4l5-4v14l-5-4H3zm13 1 4 4m0-4-4 4"/></>,
   search: <><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4.5 4.5"/></>,
   plus: <path d="M12 5v14M5 12h14"/>,

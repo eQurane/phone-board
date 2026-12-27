@@ -89,6 +89,18 @@ try{
   const html=await (await fetch(editor)).text();
   assert.match(html,/app\.js/);
   assert.equal((await fetch(editor+'/api/state')).status,403);
+  assert.equal((await fetch(editor+'/api/discord')).status,403);
+  assert.equal((await fetch(editor+'/api/discord',{method:'DELETE',headers:auth(credential)})).status,403);
+  const disabled={status:'disabled',revision:0,clientId:null,channel:null,mute:null,deaf:null};
+  assert.deepEqual(await admin('discord'), disabled);
+  await admin('discord',{},400);
+  await admin('discord',{clientId:'invalid',clientSecret:'dummy'},400);
+  await admin('discord/voice',{action:'mute',value:true,revision:0},503);
+  await admin('discord/voice',{action:'mute',value:false,revision:123},409);
+  await admin('discord/voice',{action:'other',value:true,revision:0},422);
+  const removed=await fetch(editor+'/api/discord',{method:'DELETE',headers:auth(token)});
+  assert.equal(removed.status,200);
+  assert.deepEqual(await removed.json(),{...disabled,revision:1});
   assert.equal((await fetch(editor+'/api/state',{headers:{...auth(token),Origin:'https://example.org'}})).status,403);
   const initial=await admin('state');
   assert.equal(initial.paired,false);
@@ -97,6 +109,7 @@ try{
   const sensors=initial.catalog.filter(item=>item.group!=='Media');
   assert.equal(sensors.length,35);
   await mobile('/layout',null,403);
+  await mobile('/api/discord',null,404);
   await mobile('/pair',{name:'Test phone',token:credential},202);
   const expected=createHash('sha256').update(leaf.raw).update(credential).digest('hex').slice(0,8).toUpperCase();
   assert.equal((await admin('state')).pending.code,expected);

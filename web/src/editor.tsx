@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type Ref } fr
 import { createRoot } from 'react-dom/client';
 import { AgentError, agentClient, getEditorToken } from './agent';
 import { Dashboard } from './dashboard';
+import { DiscordDialog } from './discord-dialog';
 import { arrangeCards, clampRect } from './geometry';
 import { Icon, metricIcon } from './icons';
 import { MonitoringDialog } from './monitoring-dialog';
@@ -30,6 +31,7 @@ function Editor() {
   const [snap, setSnap] = useState(true);
   const [showPairing, setShowPairing] = useState(false);
   const [showMonitoring, setShowMonitoring] = useState(false);
+  const [showDiscord, setShowDiscord] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
   const [picker, setPicker] = useState<{ mode: 'add' } | { mode: 'change'; cardId: string }>();
@@ -95,7 +97,7 @@ function Editor() {
   }, [picker]);
 
   useEffect(() => {
-    if (picker || showMonitoring || showPairing) return;
+    if (picker || showMonitoring || showPairing || showDiscord) return;
     function onKey(event: KeyboardEvent) {
       if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.defaultPrevented) return;
       if (event.target instanceof HTMLElement
@@ -107,7 +109,7 @@ function Editor() {
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [picker, showMonitoring, showPairing]);
+  }, [picker, showMonitoring, showPairing, showDiscord]);
 
   function travel(direction: 'undo' | 'redo') {
     editGroup.current.active = undefined;
@@ -231,6 +233,9 @@ function Editor() {
       <div className="brand"><span className="brand-icon"><Icon name="logo" size={22} /></span><span>Phone Box</span></div>
       <div className="header-context"><Icon name="chevron" size={13} />Редактор панели</div>
       <div className="header-actions">
+        <button type="button" className="button" aria-haspopup="dialog" onClick={() => setShowDiscord(true)}>
+          <Icon name="headphones" size={17} /><span>Discord</span>
+        </button>
         <button type="button" className={`button device-button${pending ? ' attention' : ''}`} onClick={() => setShowPairing(true)}>
           <Icon name="phone" size={17} /><span>{pending ? 'Подтвердить код' : 'Телефон'}</span>
           <span className={`status-dot${phoneOnline ? ' online' : pending ? ' pending' : ''}`} />
@@ -354,6 +359,7 @@ function Editor() {
       onChoose={chooseMetric} onClose={() => setPicker(undefined)} />}
     {showPairing && <PairingDialog agent={connected ? agent : null} pending={pending} paired={!!paired} online={!!phoneOnline}
       onClose={() => setShowPairing(false)} onApprove={client.approve} onRevoke={client.revoke} />}
+    {showDiscord && <DiscordDialog client={client} onClose={() => setShowDiscord(false)} />}
     {showMonitoring && draft && <MonitoringDialog catalog={monitorCatalog}
       initial={draft.monitoring ?? defaultMonitoring} published={draft.saved.monitoring ?? defaultMonitoring}
       onApply={(before, monitoring) => {
