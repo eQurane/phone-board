@@ -213,6 +213,12 @@ window.addEventListener('message', event => {
     commands.acknowledge(update.id, update.ok);
     return;
   }
+  if (update.type === 'openPage') {
+    const orientation = landscapeQuery.matches ? 'landscape' : 'portrait';
+    if (rotationActive() && snapshot.layout?.version === update.version
+      && snapshot.view === update.orientation && orientation === update.orientation) selectPage(update.pageId);
+    return;
+  }
   if (update.type === 'foreground') {
     visibilityActive = true;
     syncRotation();

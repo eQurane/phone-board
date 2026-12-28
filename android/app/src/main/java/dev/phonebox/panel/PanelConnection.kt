@@ -261,6 +261,9 @@ internal class PanelConnection(private val store: PanelStore, private val listen
                 deliverPanelEvent(session, text)
             }
             "ack" -> if (PanelMediaProtocol.validAck(event)) deliverPanelEvent(session, text)
+            "openPage" -> if (latestLayout?.let { PanelMediaProtocol.validOpenPage(event, it) } == true) {
+                deliverPanelEvent(session, text)
+            }
         }
     }
 

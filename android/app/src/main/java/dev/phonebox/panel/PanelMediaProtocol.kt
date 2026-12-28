@@ -49,6 +49,16 @@ internal object PanelMediaProtocol {
         event.opt("id").integer()?.let { it in 1..MAX_SAFE_INTEGER } == true &&
             event.opt("ok") is Boolean
 
+    fun validOpenPage(event: JSONObject, layout: PanelLayout): Boolean {
+        if (event.opt("version").integer() != layout.version) return false
+        val orientation = event.opt("orientation") as? String ?: return false
+        if (orientation != "portrait" && orientation != "landscape") return false
+        val pageId = event.opt("pageId") as? String ?: return false
+        val pages = layout.json.optJSONObject("dashboards")?.optJSONObject(orientation)
+            ?.optJSONArray("pages") ?: return false
+        return (0 until pages.length()).any { pages.getJSONObject(it).getString("id") == pageId }
+    }
+
     fun stopVisibility(version: Long): String = visibilityMessage(version, false, JSONArray())
 
     fun wholePage(layout: PanelLayout, landscape: Boolean = false): String {

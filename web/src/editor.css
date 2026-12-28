@@ -68,7 +68,10 @@
 .add-button { width: 100%; color: #d0d7e0; background: transparent; border-style: dashed; padding: 0 7px; }
 
 .preview { background: #181b20; overflow: hidden; }
-.preview-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 11px 14px; min-height: 55px; border-bottom: 1px solid var(--border); }
+.preview-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; padding: 11px 14px; min-height: 55px; border-bottom: 1px solid var(--border); }
+.preview-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
+.interactive-preview-surface { min-height: 0; }
+.editor :is(.workspace-side, .preview-settings, .preview-canvas-settings)[inert] { opacity: .55; }
 .history-controls { display: flex; gap: 5px; }
 .preview-settings { display: grid; gap: 10px; padding: 11px 14px; border-bottom: 1px solid var(--border); }
 .preview-setting, .placement-setting > label { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; font-size: 13px; color: var(--muted); }

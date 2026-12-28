@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Orientation {
+pub enum Orientation {
     Portrait,
     Landscape,
 }
@@ -19,7 +19,7 @@ struct Insets {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PanelScreen {
-    orientation: Orientation,
+    pub orientation: Orientation,
     width: u16,
     height: u16,
     density: f64,
