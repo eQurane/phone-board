@@ -160,6 +160,19 @@ class PanelTransportTest {
                 .take(5).first { it.getJSONObject("ram.free").optDouble("value") > 0 &&
                     it.getJSONObject("ram.total").optDouble("value") > 0 }
             assertTrue(values.getJSONObject("cpu").getDouble("value") in 0.0..100.0)
+            val screen = requireNotNull(PanelScreenReport.measure(1080, 2200, 2.75, PanelInsets()))
+            assertTrue(ws.send(screen.message()))
+            val current = awaitState({ admin("state") }) { it.optJSONObject("screen") != null }
+            val destination = portraitPages.getJSONObject(1).getString("id")
+            admin("open-page", JSONObject().put("version", full.version).put("session", current.getLong("panelSession"))
+                .put("orientation", "portrait").put("pageId", destination))
+            val openPage = next("openPage")
+            assertEquals(destination, openPage.getString("pageId"))
+            assertEquals("portrait", openPage.getString("orientation"))
+            assertTrue(PanelMediaProtocol.validOpenPage(openPage, full))
+            assertFalse(PanelMediaProtocol.validOpenPage(JSONObject(openPage.toString()).put("version", full.version - 1), full))
+            assertFalse(PanelMediaProtocol.validOpenPage(JSONObject(openPage.toString()).put("orientation", "landscape"), full))
+            assertEquals(full.version, transport.fetchLayout().layout?.version)
             verifyScreenReports(transport, ws) { admin("state") }
             val wrong = PanelTransport(Pairing(pair.token, byteArrayOf(0)), port)
             try {
@@ -182,21 +195,21 @@ class PanelTransportTest {
         }
     }
 
-    private fun verifyScreenReports(transport: PanelTransport, ws: WebSocket, state: () -> JSONObject) {
-        fun awaitState(check: (JSONObject) -> Boolean): JSONObject {
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
-            var current = state()
-            while (!check(current) && System.nanoTime() < deadline) {
-                Thread.sleep(25)
-                current = state()
-            }
-            assertTrue(current.toString(), check(current))
-            return current
+    private fun awaitState(state: () -> JSONObject, check: (JSONObject) -> Boolean): JSONObject {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
+        var current = state()
+        while (!check(current) && System.nanoTime() < deadline) {
+            Thread.sleep(25)
+            current = state()
         }
+        assertTrue(current.toString(), check(current))
+        return current
+    }
 
+    private fun verifyScreenReports(transport: PanelTransport, ws: WebSocket, state: () -> JSONObject) {
         fun report(socket: WebSocket, screen: PanelScreenReport, orientation: String): JSONObject {
             assertTrue(socket.send(screen.message()))
-            return awaitState { it.optJSONObject("screen")?.optString("orientation") == orientation }
+            return awaitState(state) { it.optJSONObject("screen")?.optString("orientation") == orientation }
                 .getJSONObject("screen")
         }
 
@@ -214,7 +227,7 @@ class PanelTransportTest {
         assertEquals(20, landscapeReply.getJSONObject("safeInsets").getInt("left"))
 
         ws.cancel()
-        val disconnected = awaitState { !it.getBoolean("connected") }
+        val disconnected = awaitState(state) { !it.getBoolean("connected") }
         assertTrue(disconnected.isNull("screen"))
         val connected = LinkedBlockingQueue<WebSocket>()
         val next = transport.openEvents(object : WebSocketListener() {
@@ -224,7 +237,7 @@ class PanelTransportTest {
         })
         try {
             assertSame(next, connected.poll(4, TimeUnit.SECONDS))
-            val reconnected = awaitState { it.getBoolean("connected") }
+            val reconnected = awaitState(state) { it.getBoolean("connected") }
             assertTrue(reconnected.isNull("screen"))
             assertEquals(393, report(next, portrait, "portrait").getInt("width"))
         } finally {

@@ -243,6 +243,7 @@ try{
   version++;
   await mobile('/layout',null,426,'3');
   const points=[];
+  const openPageEvents=[];
   const subscribe=(visible,cards=visible?charts.map(c=>c.id):[],revision=version)=>
     socket.send(JSON.stringify({type:'visibility',visible,cards,version:revision}));
   async function openPanel(protocol=6){
@@ -250,6 +251,7 @@ try{
     socket.on('message',data=>{
       const event=JSON.parse(data);
       if(event.type==='metrics')points.push(event.metrics.values);
+      if(event.type==='openPage')openPageEvents.push(event);
     });
     await once(socket,'open');
     await until(async()=> (await admin('state')).panelProtocol===protocol);
@@ -364,6 +366,49 @@ try{
   subscribe(true,[charts[0].id]);
   await until(()=>points.at(-1)?.['ram.free']?.value===null);
   assert.ok(points.at(-1)['ram.used'].value>0);
+
+  const openPage=(pageId,orientation,session,expected=200,revision=version)=>
+    admin('open-page',{pageId,orientation,session,version:revision},expected);
+  const reportScreen=async orientation=>{
+    const wide=orientation==='landscape';
+    socket.send(JSON.stringify({type:'screen',screen:{orientation,width:wide?800:393,height:wide?393:800,
+      density:2.75,safeInsets:{top:0,right:0,bottom:0,left:0}}}));
+    let state;
+    await until(async()=>{
+      state=await admin('state');
+      return state.screen?.orientation===orientation && state.panelVisible===true;
+    });
+    return state;
+  };
+  const withoutScreen=await admin('state');
+  await openPage('details','portrait',withoutScreen.panelSession,409);
+  const portrait=await reportScreen('portrait');
+  const session=portrait.panelSession;
+  await openPage('details','portrait',session,409,version-1);
+  await openPage('draft-only','portrait',session,404);
+  await openPage('landscape','landscape',session,409);
+  await openPage('details','portrait',session);
+  await until(()=>openPageEvents.length);
+  assert.deepEqual(openPageEvents.splice(0),[{type:'openPage',version,orientation:'portrait',pageId:'details'}]);
+  assert.deepEqual(await mobile('/layout'),loaded,'opening a page preserves the published snapshot');
+  await reportScreen('landscape');
+  await openPage('details','portrait',session,409);
+  await openPage('landscape','landscape',session);
+  await until(()=>openPageEvents.length);
+  assert.deepEqual(openPageEvents.splice(0),[{type:'openPage',version,orientation:'landscape',pageId:'landscape'}]);
+
+  socket.terminate();
+  await until(async()=>!(await admin('state')).connected);
+  await openPage('details','portrait',session,409);
+  await openPanel();
+  subscribe(true,[charts[0].id]);
+  const reconnected=await reportScreen('portrait');
+  assert.notEqual(reconnected.panelSession,session);
+  await openPage('details','portrait',session,409);
+  await openPage('details','portrait',reconnected.panelSession);
+  await until(()=>openPageEvents.length);
+  assert.deepEqual(openPageEvents.splice(0),[{type:'openPage',version,orientation:'portrait',pageId:'details'}]);
+  console.log('PASS: open published page on the current orientation and WSS session without replay');
 
   const pages=(prefix,count=32,cardCount=12)=>Array.from({length:count},(_,index)=>page(
     prefix+'-'+index,Array.from({length:cardCount},(_,card)=>({

@@ -53,6 +53,14 @@ test('parses Android message strings and ignores malformed input', () => {
   assert.equal(parsePanelUpdate(JSON.stringify({ type: 'metrics', metrics: { ...metrics, cpu: 101 } })), null);
 });
 
+test('reads the published page command with a version, orientation and page ID', () => {
+  const command = { type: 'openPage', version: 4, orientation: 'landscape', pageId: 'details' };
+  assert.deepEqual(parsePanelUpdate(JSON.stringify(command)), command);
+  for (const invalid of [{ version: '4' }, { version: 0 }, { orientation: 'auto' }, { pageId: 'a b' }]) {
+    assert.equal(parsePanelUpdate(JSON.stringify({ ...command, ...invalid })), null);
+  }
+});
+
 test('accepts live media, unavailable sources, spectrum frames and acknowledgements', () => {
   const unavailable = { player: null, mixer: null };
   const state = { layout: saved, metrics, adb: '', paired: true, connected: true, panelProtocol: 3, pending: null };
