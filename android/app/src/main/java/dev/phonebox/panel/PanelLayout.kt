@@ -72,7 +72,9 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
                                 throw JSONException("Invalid page rotation")
                             }
                         }
-                        checkCards(page.getJSONArray("cards"), cardIds, allowEmpty = true)
+                        val cards = page.getJSONArray("cards")
+                        checkCards(cards, cardIds, allowEmpty = true)
+                        checkResponsiveOrder(page, cards)
                     }
                 }
             } else {

@@ -74,6 +74,13 @@ pub struct Page {
         deserialize_with = "present"
     )]
     pub canvas: Option<PageCanvas>,
+    #[serde(
+        default,
+        rename = "responsiveOrder",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub responsive_order: Option<Vec<String>>,
     pub cards: Vec<Card>,
     #[serde(default, skip_serializing_if = "PageRotation::is_default")]
     pub rotation: PageRotation,
@@ -305,6 +312,7 @@ impl Dashboard {
                 id: id.into(),
                 name: "Обзор".into(),
                 canvas: None,
+                responsive_order: None,
                 cards,
                 rotation: PageRotation::default(),
             }],
@@ -418,6 +426,9 @@ impl Layout {
                             && page.canvas.as_ref().is_none_or(PageCanvas::valid)
                             && (1..=3600).contains(&page.rotation.duration_seconds)
                             && page.cards.len() <= MAX_CARDS
+                            && page.responsive_order.as_ref().is_none_or(|order| {
+                                page_canvas::valid_responsive_order(&page.cards, order)
+                            })
                             && page.cards.iter().all(|card| {
                                 card.rect.is_some() == page.cards[0].rect.is_some()
                                     && card.rect.is_none_or(Rect::valid)

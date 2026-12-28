@@ -1,0 +1,21 @@
+.responsive-grid {
+  grid-template-rows: none;
+}
+
+.responsive-grid > .dashboard-card-position {
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+}
+
+.responsive-grid.is-reorderable > .dashboard-card-position,
+.responsive-grid.is-reorderable :is(button.metric-card, .media-select) {
+  cursor: grab;
+}
+
+.responsive-grid .is-drop-target {
+  outline: 2px solid #8be7c7;
+  outline-offset: -2px;
+  border-radius: 12px;
+  z-index: 1;
+}

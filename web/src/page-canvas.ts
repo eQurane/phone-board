@@ -7,7 +7,7 @@ const alignmentOffset = { start: 0, center: 0.5, end: 1 } as const;
 export type CanvasAlignment = typeof canvasAlignments[number];
 
 export type PageCanvas = ScreenSize & {
-  mode: 'fit' | 'stretch';
+  mode: 'fit' | 'stretch' | 'responsive';
   alignX: CanvasAlignment;
   alignY: CanvasAlignment;
   letterboxColor: string;
@@ -23,6 +23,7 @@ export function phoneCanvasSize(phone: PanelScreen | null | undefined, view: Vie
 }
 
 export function placePageCanvas(canvas: PageCanvas, area: ScreenSize) {
+  if (canvas.mode === 'responsive') return { x: 0, y: 0, scaleX: 1, scaleY: 1 };
   const scaleX = area.width / canvas.width;
   const scaleY = area.height / canvas.height;
   if (canvas.mode === 'stretch') return { x: 0, y: 0, scaleX, scaleY };
@@ -46,7 +47,7 @@ export function isPageCanvas(value: unknown): value is PageCanvas {
   const canvas = value as Partial<PageCanvas>;
   return Object.keys(canvas).length === 6
     && isCanvasDimension(canvas.width) && isCanvasDimension(canvas.height)
-    && (canvas.mode === 'fit' || canvas.mode === 'stretch')
+    && (canvas.mode === 'fit' || canvas.mode === 'stretch' || canvas.mode === 'responsive')
     && canvasAlignments.some(option => option === canvas.alignX)
     && canvasAlignments.some(option => option === canvas.alignY)
     && typeof canvas.letterboxColor === 'string' && /^#[\da-f]{6}$/i.test(canvas.letterboxColor);

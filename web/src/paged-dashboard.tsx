@@ -53,7 +53,7 @@ function pageDirection(pages: readonly Page[], source: Page, target: Page): Page
 
 export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePin, onTransitionChange,
   transition = defaultDashboardTransition, transitionDirection, ...dashboard }:
-  PageSelection & Omit<ComponentProps<typeof Dashboard>, 'cards' | 'navigation' | 'canvas'> & {
+  PageSelection & Omit<ComponentProps<typeof Dashboard>, 'cards' | 'navigation' | 'canvas' | 'responsiveOrder' | 'onResponsiveReorder'> & {
     onTransitionChange?: ReportTransition;
     transition?: DashboardTransition;
     transitionDirection?: PageTransition['direction'];
@@ -183,7 +183,7 @@ export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePi
             setSelection(current => current.animation === animation ? { ...current, animation: undefined } : current);
           }
         }}>
-        <Dashboard {...dashboard} cards={layer.page.cards} canvas={layer.page.canvas}
+        <Dashboard {...dashboard} cards={layer.page.cards} canvas={layer.page.canvas} responsiveOrder={layer.page.responsiveOrder}
           onWorkAreaChange={layer.page.id === page.id ? dashboard.onWorkAreaChange : undefined} />
       </div>)}
     </div>
