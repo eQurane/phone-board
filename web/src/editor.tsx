@@ -413,7 +413,7 @@ function Editor() {
               onChange={settings => commit(current => editDashboardWorkspace(current, view, settings), view)} />}
             {draft && <NavigationSettings settings={draft.dashboards[view].navigation}
               onChange={settings => commit(current => editDashboardNavigation(current, view, settings), view)} />}
-            {draft && page && <RotationSettings key={view} rotation={draft.dashboards[view].rotation}
+            {draft && page && <RotationSettings key={`rotation-${view}`} rotation={draft.dashboards[view].rotation}
               transition={draft.dashboards[view].transition} page={page}
               onDashboardChange={settings => commit(current => editDashboardRotation(current, view, settings), view)}
               onTransitionChange={settings => commit(current => editDashboardTransition(current, view, settings), view)}
