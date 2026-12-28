@@ -11,15 +11,16 @@
   padding: min(5cqi, 10px);
   overflow: auto;
   border: 1px solid color-mix(in srgb, var(--navigation-color) 52%, #323840);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--navigation-color) 12%, #1b1f24);
+  border-radius: var(--dashboard-card-radius, 12px);
+  --navigation-card-background: color-mix(in srgb, var(--navigation-color) 12%, #1b1f24);
+  background: color-mix(in srgb, var(--navigation-card-background) var(--dashboard-card-opacity, 100%), transparent);
   color: var(--navigation-color);
   cursor: pointer;
 }
 .navigation-card[data-size="small"] { --navigation-size: 60%; --navigation-text: 13px; }
 .navigation-card[data-size="large"] { --navigation-size: 100%; --navigation-text: 20px; }
 .navigation-card:is(:hover, .is-selected, [aria-pressed="true"]) { border-color: var(--navigation-color); }
-.navigation-card[aria-pressed="true"] { background: color-mix(in srgb, var(--navigation-color) 24%, #1b1f24); }
+.navigation-card[aria-pressed="true"] { --navigation-card-background: color-mix(in srgb, var(--navigation-color) 24%, #1b1f24); }
 .navigation-card:disabled { cursor: default; }
 .navigation-card .metric-label { font-size: clamp(10px, 8cqi, var(--navigation-text)); }
 .navigation-card svg { flex: none; width: clamp(12px, 10cqi, 22px); height: auto; }

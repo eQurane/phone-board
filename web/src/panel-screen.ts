@@ -1,13 +1,15 @@
 import type { ViewOrientation } from './model';
 import type { ScreenSize } from './preview-screen';
 
+export type SafeInsets = { top: number; right: number; bottom: number; left: number };
+
 export type PanelScreen = {
   orientation: ViewOrientation;
   width: number;
   height: number;
   density: number;
   workArea?: ScreenSize;
-  safeInsets: { top: number; right: number; bottom: number; left: number };
+  safeInsets: SafeInsets;
 };
 
 export function isPanelScreen(value: unknown): value is PanelScreen {
@@ -20,8 +22,13 @@ export function isPanelScreen(value: unknown): value is PanelScreen {
     && (workArea === undefined || (!!workArea && typeof workArea === 'object'
       && validDimension(workArea.width) && workArea.width <= width
       && validDimension(workArea.height) && workArea.height <= height))
-    && !!safeInsets && typeof safeInsets === 'object'
-    && [safeInsets.top, safeInsets.right, safeInsets.bottom, safeInsets.left].every(inset => validDimension(inset, 0));
+    && isSafeInsets(safeInsets);
+}
+
+export function isSafeInsets(value: unknown): value is SafeInsets {
+  if (!value || typeof value !== 'object') return false;
+  const { top, right, bottom, left } = value as Partial<SafeInsets>;
+  return [top, right, bottom, left].every(inset => validDimension(inset, 0));
 }
 
 function validDimension(value: unknown, minimum = 1): value is number {

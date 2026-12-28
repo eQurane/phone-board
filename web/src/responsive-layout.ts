@@ -21,8 +21,7 @@ export function isResponsiveOrder(order: unknown, cards: readonly Card[]): order
   return order.every(id => ids.delete(id)) && ids.size === 0;
 }
 
-export function responsiveGrid(area: ScreenSize, cardCount: number) {
-  const gap = 10;
+export function responsiveGrid(area: ScreenSize, cardCount: number, gap = 10) {
   const minimumWidth = 180;
   const minimumHeight = 180;
   const columns = Math.max(1, Math.min(cardCount, Math.floor((area.width + gap) / (minimumWidth + gap))));

@@ -13,13 +13,14 @@
 .page-navigation[data-placement="overlay"] {
   position: absolute;
   z-index: 1;
-  inset-inline: 0;
+  left: var(--cutout-left, 0px);
+  right: var(--cutout-right, 0px);
   background: #111417e8;
   transition: opacity 140ms ease;
 }
 
-.page-navigation[data-placement="overlay"][data-position="top"] { inset-block-start: 0; }
-.page-navigation[data-placement="overlay"][data-position="bottom"] { inset-block-end: 0; }
+.page-navigation[data-placement="overlay"][data-position="top"] { inset-block-start: var(--cutout-top, 0px); }
+.page-navigation[data-placement="overlay"][data-position="bottom"] { inset-block-end: var(--cutout-bottom, 0px); }
 .page-navigation[data-revealed="false"]:not(:has(:focus-visible)) { opacity: 0; pointer-events: none; }
 
 .page-navigation-indicators {

@@ -25,6 +25,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
     private var latestLayout: PanelLayout? = null
     private var displayedLayoutVersion: Long? = null
     private var lastScreen: PanelScreenReport? = null
+    private var lastPanelViewport: PanelScreenReport? = null
     private val releaseScreen = Runnable { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     private val syncPage = Runnable { syncPanel() }
     private var measuredWorkArea: MeasuredWorkArea? = null
@@ -32,6 +33,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureWindow()
         panel = LocalPanel(this, ::pageChanged, ::bridgeMessage)
         waiting = WaitingScreen(this) {
             if (status == PanelStatus.Connected && panel.hasError) {
@@ -145,6 +147,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
             main.postDelayed(syncPage, 300)
         } else {
             measuredWorkArea = null
+            lastPanelViewport = null
             if (status == PanelStatus.Connected && displayedLayoutVersion != null) stopPanelUpdates()
         }
         updateView()
@@ -211,14 +214,41 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
     private fun sendScreenReport() {
         if (status != PanelStatus.Connected || !panel.isReady) return
         val view = panel.view
-        val cutout = if (Build.VERSION.SDK_INT >= 28) view.rootWindowInsets?.displayCutout else null
-        val insets = if (cutout == null) PanelInsets() else PanelInsets(
-            cutout.safeInsetTop, cutout.safeInsetRight, cutout.safeInsetBottom, cutout.safeInsetLeft,
-        )
-        val viewport = PanelScreenReport.measure(view.width, view.height, view.resources.displayMetrics.density.toDouble(), insets)
-            ?: return
+        val viewport = PanelScreenReport.measure(
+            view.width, view.height, view.resources.displayMetrics.density.toDouble(), cutoutInsets(view.rootWindowInsets),
+        ) ?: return
+        if (viewport != lastPanelViewport) {
+            panel.send(viewport.message())
+            lastPanelViewport = viewport
+        }
         val screen = viewport.copy(workArea = measuredWorkArea?.forScreen(viewport))
         if (screen != lastScreen && connection.sendPanelRequest(screen.message())) lastScreen = screen
+    }
+
+    private fun configureWindow() {
+        if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
+        if (Build.VERSION.SDK_INT >= 28) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+        }
+    }
+
+    private fun cutoutInsets(insets: WindowInsets?): PanelInsets {
+        if (insets == null) return PanelInsets()
+        if (Build.VERSION.SDK_INT >= 30) {
+            val safe = insets.getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout())
+            return PanelInsets(safe.top, safe.right, safe.bottom, safe.left)
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            val cutout = insets.displayCutout ?: return PanelInsets()
+            return PanelInsets(cutout.safeInsetTop, cutout.safeInsetRight, cutout.safeInsetBottom, cutout.safeInsetLeft)
+        }
+        return PanelInsets()
     }
 
     @Suppress("DEPRECATION")
@@ -230,18 +260,16 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
             else controller.show(WindowInsets.Type.systemBars())
         } else {
             window.decorView.systemUiVisibility = if (fullscreen) {
-                View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
             } else 0
         }
     }
 
     private fun applyInsets(insets: WindowInsets) {
-        // Only Android 15's enforced edge-to-edge layout needs manual system bar padding here.
-        if (Build.VERSION.SDK_INT >= 35) {
+        if (Build.VERSION.SDK_INT >= 30) {
             val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-            val cutout = insets.getInsets(WindowInsets.Type.displayCutout())
             waiting.view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
-            panelContainer.setPadding(cutout.left, cutout.top, cutout.right, cutout.bottom)
         }
         queueScreenReport()
     }

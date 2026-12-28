@@ -5,6 +5,7 @@ import {
   defaultPreviewScreen, fitPreviewScale, previewScreenPresets, previewSize, stepPreviewScale,
   type PreviewScreen, type ScreenSize,
 } from './preview-screen';
+import { noCutoutInsets, PreviewSafeInsets } from './workspace-insets';
 import './editor-preview-screen.css';
 
 const densityFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
@@ -21,6 +22,7 @@ export function EditorPreviewScreen({ view, phone, children }: {
   const frame = useRef<HTMLDivElement>(null);
   const [available, setAvailable] = useState<ScreenSize>({ width: 300, height: 500 });
   const size = previewSize(source, view, phone, custom);
+  const safeInsets = source === 'connected' && phone?.orientation === view ? phone.safeInsets : noCutoutInsets;
   const scale = manualScale ?? fitPreviewScale(size, available);
 
   useLayoutEffect(() => {
@@ -81,7 +83,9 @@ export function EditorPreviewScreen({ view, phone, children }: {
       <div ref={frame} className="preview-device-frame">
         <div className="device-shell">
           <div className="preview-device-clip" style={{ width: size.width * scale, height: size.height * scale }}>
-            <div className="device-screen" style={{ ...size, transform: `scale(${scale})` }}>{children}</div>
+            <div className="device-screen" style={{ ...size, transform: `scale(${scale})` }}>
+              <PreviewSafeInsets.Provider value={safeInsets}>{children}</PreviewSafeInsets.Provider>
+            </div>
           </div>
         </div>
       </div>

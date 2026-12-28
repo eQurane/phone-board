@@ -4,11 +4,13 @@ import { AgentError, agentClient, getEditorToken } from './agent';
 import { Dashboard } from './dashboard';
 import { NavigationCardFields, RemoveLinkedPageDialog, navigationOption } from './editor-navigation-cards';
 import { defaultNavigationButton, navigationMetric } from './navigation-cards';
+import { PageAppearanceSettings, WorkspaceSettings } from './editor-appearance';
 import { PageCanvasSettings } from './editor-page-canvas';
 import { CopyPageDialog, PageList } from './editor-page-list';
 import { NavigationSettings } from './editor-navigation-settings';
 import { defaultPageCanvas, phoneCanvasSize } from './page-canvas';
 import type { CanvasWarnings } from './page-canvas-view';
+import { EditorInteractivePreview } from './editor-interactive-preview';
 import { EditorPreviewScreen } from './editor-preview-screen';
 import { arrangeCards, clampRect } from './geometry';
 import { Icon, metricIcon } from './icons';
@@ -21,7 +23,8 @@ import {
 import { RotationSettings } from './rotation-settings';
 import {
   cardLimit, colors, confirmPublication, defaultMonitoring, descriptorLabel, editCards,
-  editDashboardNavigation, editDashboardRotation, editDashboardTransition, editPageCanvas, editPageRotation, initialView,
+  editDashboardNavigation, editDashboardRotation, editDashboardTransition, editDashboardWorkspace,
+  editPageAppearance, editPageCanvas, editPageRotation, initialView,
   isDirty, isLayout, isProcessName, layoutForPublication, legacyCatalog, mergeMonitoring, metricGroupLabel,
   moveCard, orientations, pageForView, pageLimit, panelProtocol, receiveLayout, recordEdit, travelHistory, watchedProcessMetric,
   type AgentState, type Card, type Draft, type DraftHistory, type Layout, type MetricDescriptor,
@@ -49,6 +52,8 @@ function Editor() {
   const [showPairing, setShowPairing] = useState(false);
   const [showMonitoring, setShowMonitoring] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [interactivePreview, setInteractivePreview] = useState<{ draft: Draft; view: ViewOrientation; pageId: string }>();
+  const previewing = !!interactivePreview;
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
   const [picker, setPicker] = useState<{ mode: 'add' } | { mode: 'change'; cardId: string }>();
   const [canvasWarnings, setCanvasWarnings] = useState<CanvasWarnings>();
@@ -119,7 +124,7 @@ function Editor() {
   const upgradeRequired = phoneOnline && agent?.panelProtocol != null
     && !!draft && agent.panelProtocol < panelProtocol;
   const dirty = !!draft && isDirty(draft);
-  const canPublish = !!draft && dirty && connected && !publishing && !upgradeRequired
+  const canPublish = !!draft && dirty && connected && !publishing && !upgradeRequired && !previewing
     && isLayout(layoutForPublication(draft));
   const emptyPageCount = draft ? Object.values(draft.dashboards).reduce((count, dashboard) =>
     count + dashboard.pages.filter(item => !item.cards.length).length, 0) : 0;
@@ -131,7 +136,7 @@ function Editor() {
   }, [picker]);
 
   useEffect(() => {
-    if (picker || showMonitoring || showPairing || deletingPage || copyingPage) return;
+    if (previewing || picker || showMonitoring || showPairing || deletingPage || copyingPage) return;
     function onKey(event: KeyboardEvent) {
       if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.defaultPrevented) return;
       if (event.target instanceof HTMLElement
@@ -143,7 +148,7 @@ function Editor() {
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [picker, showMonitoring, showPairing, deletingPage, copyingPage]);
+  }, [previewing, picker, showMonitoring, showPairing, deletingPage, copyingPage]);
 
   function travel(direction: 'undo' | 'redo') {
     editGroup.current.active = undefined;
@@ -178,6 +183,7 @@ function Editor() {
     if (!copyingPage || copyDestinationPages.length >= pageLimit) return;
     const copy = copyPageToOrientation(
       copyingPage, view, mode, copyDestinationPages, crypto.randomUUID(), () => crypto.randomUUID(),
+      draft?.dashboards[view].workspace?.gap,
     );
     setCopyPageId(undefined);
     editGroup.current.active = undefined;
@@ -273,7 +279,7 @@ function Editor() {
   }
 
   function canOpenOnPhone(id: string): boolean {
-    return !!agent && phoneScreen?.orientation === view && agent.panelVisible === true && agent.panelSession != null
+    return !previewing && !!agent && phoneScreen?.orientation === view && agent.panelVisible === true && agent.panelSession != null
       && (agent.panelProtocol ?? 0) >= panelProtocol && agent.layout.dashboards[view].pages.some(item => item.id === id);
   }
 
@@ -328,7 +334,7 @@ function Editor() {
       <div className="brand"><span className="brand-icon"><Icon name="logo" size={22} /></span><span>Phone Box</span></div>
       <div className="header-context"><Icon name="chevron" size={13} />Редактор панели</div>
       <div className="header-actions">
-        <button type="button" className={`button device-button${pending ? ' attention' : ''}`} onClick={() => setShowPairing(true)}>
+        <button type="button" disabled={previewing} className={`button device-button${pending ? ' attention' : ''}`} onClick={() => setShowPairing(true)}>
           <Icon name="phone" size={17} /><span>{pending ? 'Подтвердить код' : 'Телефон'}</span>
           <span className={`status-dot${phoneOnline ? ' online' : pending ? ' pending' : ''}`} />
         </button>
@@ -346,7 +352,7 @@ function Editor() {
             {connected ? 'Агент на связи' : connection === 'loading' ? 'Подключение к агенту' : 'Агент недоступен'}
           </div>
           {!!monitorCatalog.length && <button type="button" className="button monitor-button" aria-haspopup="dialog"
-            disabled={!draft} onClick={() => setShowMonitoring(true)}><Icon name="activity" size={17} />Сбор данных</button>}
+            disabled={!draft || previewing} onClick={() => setShowMonitoring(true)}><Icon name="activity" size={17} />Сбор данных</button>}
         </div>
       </div>
 
@@ -364,7 +370,7 @@ function Editor() {
       </div>}
       {pending && !showPairing && <div className="notice pairing-notice" role="status">
         <Icon name="phone" size={17} /><span>{pending.name || 'Телефон'} запрашивает подключение.</span>
-        <button className="text-button" type="button" onClick={() => setShowPairing(true)}>Сверить код</button>
+        <button className="text-button" type="button" disabled={previewing} onClick={() => setShowPairing(true)}>Сверить код</button>
       </div>}
       {connection === 'denied' && <div className="notice error-notice" role="alert">
         <Icon name="alert" size={17} />Откройте редактор через значок Phone Box на панели задач Windows.
@@ -386,7 +392,7 @@ function Editor() {
       </div>}
 
       <div className="workspace">
-        <aside className="workspace-side layout-sidebar" aria-label="Дашборд">
+        <aside className="workspace-side layout-sidebar" aria-label="Дашборд" inert={previewing}>
           <div className="dashboard-editor">
             <div className="orientation-controls" role="group" aria-label="Ориентация дашборда">
               {(['portrait', 'landscape'] as const).map(option => <button type="button" key={option}
@@ -403,6 +409,8 @@ function Editor() {
               onRename={(id, name) => commit(current => renamePage(current, view, id, name), view)}
               onMove={(id, index) => commit(current => movePage(current, view, id, index), view)}
               onRemove={requestRemovePage} />
+            {draft && <WorkspaceSettings key={`workspace-${view}`} settings={draft.dashboards[view].workspace}
+              onChange={settings => commit(current => editDashboardWorkspace(current, view, settings), view)} />}
             {draft && <NavigationSettings settings={draft.dashboards[view].navigation}
               onChange={settings => commit(current => editDashboardNavigation(current, view, settings), view)} />}
             {draft && page && <RotationSettings key={view} rotation={draft.dashboards[view].rotation}
@@ -417,12 +425,21 @@ function Editor() {
         <section className="preview" aria-label="Предпросмотр">
           <div className="preview-toolbar">
             <span className="section-title"><Icon name="monitor" size={17} />Предпросмотр</span>
-            <div className="history-controls" role="group" aria-label="История изменений">
-              <HistoryButton direction="undo" disabled={!history.past.length} onClick={() => travel('undo')} />
-              <HistoryButton direction="redo" disabled={!history.future.length} onClick={() => travel('redo')} />
+            <div className="preview-actions">
+              <div className="history-controls" role="group" aria-label="История изменений">
+                <HistoryButton direction="undo" disabled={previewing || !history.past.length} onClick={() => travel('undo')} />
+                <HistoryButton direction="redo" disabled={previewing || !history.future.length} onClick={() => travel('redo')} />
+              </div>
+              <button type="button" className={`button${previewing ? ' primary-button' : ''}`}
+                disabled={!previewing && (!draft || !pageId || publishing)} onClick={() => {
+                  if (previewing) setInteractivePreview(undefined);
+                  else if (draft && pageId) setInteractivePreview({ draft, view, pageId });
+                }}>
+                {previewing ? 'Завершить предпросмотр' : 'Интерактивный предпросмотр'}
+              </button>
             </div>
           </div>
-          <div className="preview-settings">
+          <div className="preview-settings" inert={previewing}>
             <label className="preview-setting">Поворот телефона
               <select disabled={!draft} value={orientation} onChange={event => {
                 const next = event.currentTarget.value as Orientation;
@@ -446,15 +463,28 @@ function Editor() {
               </div>}
             </div>
           </div>
-          {page && <PageCanvasSettings key={page.id} canvas={canvas} phoneSize={phoneCanvasSize(phoneScreen, view)}
-            warnings={canvasWarnings} onChange={(changes, grouped) => commit(
-              current => editPageCanvas(current, view, page.id, changes), view, grouped ? editGroup.current.active : undefined,
-            )}
-            onColorEditStart={() => { editGroup.current.active = ++editGroup.current.count; }}
-            onColorEditEnd={() => { editGroup.current.active = undefined; }} />}
-          <EditorPreviewScreen view={view} phone={phoneScreen}>
-            {draft ? <Dashboard key={pageId} cards={cards} catalog={catalog} published={publishedCards}
+          <div className="preview-canvas-settings" inert={previewing}>
+            {page && <PageCanvasSettings key={page.id} canvas={canvas} phoneSize={phoneCanvasSize(phoneScreen, view)}
+              warnings={canvasWarnings} onChange={(changes, grouped) => commit(
+                current => editPageCanvas(current, view, page.id, changes), view, grouped ? editGroup.current.active : undefined,
+              )}
+              onColorEditStart={() => { editGroup.current.active = ++editGroup.current.count; }}
+              onColorEditEnd={() => { editGroup.current.active = undefined; }} />}
+            {page && <PageAppearanceSettings key={`appearance-${page.id}`} settings={page.appearance}
+              onChange={(changes, grouped) => commit(
+                current => editPageAppearance(current, view, page.id, changes), view, grouped ? editGroup.current.active : undefined,
+              )}
+              onColorEditStart={() => { editGroup.current.active = ++editGroup.current.count; }}
+              onColorEditEnd={() => { editGroup.current.active = undefined; }} />}
+          </div>
+          <EditorPreviewScreen view={interactivePreview?.view ?? view} phone={phoneScreen}>
+            {interactivePreview ? <EditorInteractivePreview initialPageId={interactivePreview.pageId} view={interactivePreview.view}
+              dashboard={interactivePreview.draft.dashboards[interactivePreview.view]}
+              catalog={catalog} monitoring={interactivePreview.draft.monitoring}
+              metrics={connected ? agent?.metrics ?? null : null} media={connected ? agent?.media ?? null : null} />
+              : draft ? <Dashboard key={pageId} cards={cards} catalog={catalog} published={publishedCards}
               canvas={canvas} onCanvasWarnings={warnAboutCanvas}
+              workspace={draft.dashboards[view].workspace} pageName={page?.name} appearance={page?.appearance}
               responsiveOrder={page?.responsiveOrder} onResponsiveReorder={responsive ? reorderCard : undefined}
               monitoring={draft.saved.monitoring}
               metrics={connected ? agent?.metrics ?? null : null} media={connected ? agent?.media ?? null : null}
@@ -466,7 +496,7 @@ function Editor() {
             {dirty ? 'Есть неопубликованные изменения' : draft ? 'Макет опубликован' : 'Ожидание макета'}
           </div>
         </section>
-        <Inspector key={pageId} pages={pages} pageId={pageId} card={active} descriptor={activeDescriptor} processInput={processInput}
+        <Inspector key={pageId} inert={previewing} pages={pages} pageId={pageId} card={active} descriptor={activeDescriptor} processInput={processInput}
           canRemove={cards.length > 0} index={activeIndex} count={cards.length} responsive={responsive}
           onRectChange={updateRect} onEditStart={() => { editGroup.current.active = ++editGroup.current.count; }}
           onEditEnd={() => { editGroup.current.active = undefined; }}
@@ -554,10 +584,10 @@ function CardList({ cards, catalog, selected, onSelect, onAdd, onReorder, disabl
   </section>;
 }
 
-function Inspector({ card, descriptor, pages, pageId, processInput, canRemove, index, count, responsive, onChooseMetric, onChange,
+function Inspector({ card, descriptor, pages, pageId, processInput, inert, canRemove, index, count, responsive, onChooseMetric, onChange,
   onRectChange, onEditStart, onEditEnd, onMove, onRemove }: {
   card?: Card; descriptor?: MetricDescriptor; pages: Page[]; pageId?: string; processInput: Ref<HTMLInputElement>;
-  canRemove: boolean; index: number; count: number; responsive: boolean; onChooseMetric: (id: string) => void;
+  inert: boolean; canRemove: boolean; index: number; count: number; responsive: boolean; onChooseMetric: (id: string) => void;
   onChange: (id: string, update: Partial<Omit<Card, 'id'>>, grouped?: boolean) => void;
   onRectChange: (id: string, key: keyof Rect, value: number) => void;
   onEditStart: () => void; onEditEnd: () => void;
@@ -566,7 +596,7 @@ function Inspector({ card, descriptor, pages, pageId, processInput, canRemove, i
   const showRect = !responsive && !!card?.rect;
   const name = card?.process ?? '';
   const invalidName = !isProcessName(name);
-  return <section className="workspace-side inspector" aria-labelledby="inspector-title">
+  return <section className="workspace-side inspector" aria-labelledby="inspector-title" inert={inert}>
     <div className="side-heading"><h2 className="section-title" id="inspector-title"><Icon name="tune" size={17} />Настройки</h2></div>
     {!card ? <p className="inspector-empty">Выберите карточку</p> : <>
       <label className="field">Название

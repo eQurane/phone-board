@@ -1,3 +1,6 @@
+import {
+  defaultPageAppearance, defaultWorkspace, isDashboardWorkspace, isPageAppearance, type DashboardWorkspace, type PageAppearance,
+} from './page-appearance.ts';
 import { defaultPageCanvas, isPageCanvas, type PageCanvas } from './page-canvas.ts';
 import { isNavigationButton, navigationMetric, sameNavigationButton, type NavigationButton } from './navigation-cards.ts';
 import { isPanelScreen, type PanelScreen } from './panel-screen.ts';
@@ -61,11 +64,13 @@ export type Page = {
   name: string;
   cards: Card[];
   canvas?: PageCanvas;
+  appearance?: PageAppearance;
   responsiveOrder?: string[];
   rotation?: PageRotation;
 };
 export type Dashboard = {
   pages: Page[];
+  workspace?: DashboardWorkspace;
   rotation?: DashboardRotation;
   navigation?: DashboardNavigation;
   transition?: DashboardTransition;
@@ -129,6 +134,7 @@ export type AgentState = {
 
 export type PanelUpdate =
   | { type: 'layout'; layout: Layout }
+  | { type: 'screen'; screen: PanelScreen }
   | { type: 'metrics'; metrics: Metrics }
   | { type: 'media'; media: MediaState }
   | { type: 'spectrum'; bins: number[] }
@@ -268,6 +274,7 @@ export function isLayout(value: unknown): value is Layout {
   return views.every(view => {
     const dashboard = (value.dashboards as Record<string, unknown>)[view];
     if (!isObject(dashboard) || !Array.isArray(dashboard.pages)
+      || (dashboard.workspace !== undefined && !isDashboardWorkspace(dashboard.workspace))
       || (dashboard.rotation !== undefined && !isDashboardRotation(dashboard.rotation))
       || (dashboard.navigation !== undefined && !isDashboardNavigation(dashboard.navigation))
       || (dashboard.transition !== undefined && !isDashboardTransition(dashboard.transition))
@@ -281,6 +288,7 @@ export function isLayout(value: unknown): value is Layout {
     return dashboard.pages.every(page => isPageName(page.name)
       && (page.rotation === undefined || isPageRotation(page.rotation))
       && (page.canvas === undefined || isPageCanvas(page.canvas))
+      && (page.appearance === undefined || isPageAppearance(page.appearance))
       && isCardList(page.cards, cardIds, dashboardPageIds)
       && (page.responsiveOrder === undefined || isResponsiveOrder(page.responsiveOrder, page.cards)));
   });
@@ -470,6 +478,7 @@ export function parsePanelUpdate(data: unknown): PanelUpdate | null {
   if (!isObject(value)) return null;
   if (value.type === 'offline') return { type: 'offline' };
   if (value.type === 'foreground') return { type: 'foreground' };
+  if (value.type === 'screen' && isPanelScreen(value.screen)) return { type: 'screen', screen: value.screen };
   if (value.type === 'openPage' && typeof value.version === 'number' && Number.isSafeInteger(value.version) && value.version > 0
     && (value.orientation === 'portrait' || value.orientation === 'landscape') && isId(value.pageId)) {
     return { type: 'openPage', version: value.version, orientation: value.orientation, pageId: value.pageId };
@@ -530,6 +539,24 @@ function dashboardsChanged(current: Dashboard, previous: Dashboard): boolean {
 
 export function editDashboard(draft: Draft, view: ViewOrientation, pages: Page[]): Draft {
   return { ...draft, dashboards: { ...draft.dashboards, [view]: { ...draft.dashboards[view], pages } } };
+}
+
+export function editDashboardWorkspace(draft: Draft, view: ViewOrientation, changes: Partial<DashboardWorkspace>): Draft {
+  const dashboard = draft.dashboards[view];
+  const before = dashboard.workspace ?? defaultWorkspace;
+  const workspace = { ...before, ...changes };
+  if (!isDashboardWorkspace(workspace) || JSON.stringify(before) === JSON.stringify(workspace)) return draft;
+  return { ...draft, dashboards: { ...draft.dashboards, [view]: { ...dashboard, workspace } } };
+}
+
+export function editPageAppearance(draft: Draft, view: ViewOrientation, pageId: string, changes: Partial<PageAppearance>): Draft {
+  const { pages } = draft.dashboards[view];
+  const page = pages.find(item => item.id === pageId);
+  if (!page) return draft;
+  const before = page.appearance ?? defaultPageAppearance;
+  const appearance = { ...before, ...changes };
+  if (!isPageAppearance(appearance) || JSON.stringify(before) === JSON.stringify(appearance)) return draft;
+  return editDashboard(draft, view, pages.map(item => item === page ? { ...page, appearance } : item));
 }
 
 export function editPageCanvas(draft: Draft, view: ViewOrientation, pageId: string, changes: Partial<PageCanvas>): Draft {
@@ -645,9 +672,9 @@ export function receiveLayout(draft: Draft | null, saved: Layout): Draft {
 
 function mergeDashboard(before: Dashboard, edited: Dashboard, latest: Dashboard): Dashboard {
   if (!dashboardsChanged(edited, before)) return latest;
-  const { pages, navigation, transition, ...settings } = edited;
-  const { pages: previousPages, navigation: previousNavigation, transition: previousTransition, ...previousSettings } = before;
-  const { pages: latestPages, navigation: latestNavigation, transition: latestTransition, ...latestSettings } = latest;
+  const { pages, navigation, transition, workspace, ...settings } = edited;
+  const { pages: previousPages, navigation: previousNavigation, transition: previousTransition, workspace: previousWorkspace, ...previousSettings } = before;
+  const { pages: latestPages, navigation: latestNavigation, transition: latestTransition, workspace: latestWorkspace, ...latestSettings } = latest;
   const mergedNavigation = sameDashboardNavigation(navigation, previousNavigation) ? latestNavigation : navigation;
   const byId = new Map(previousPages.map(page => [page.id, page]));
   const changed = new Map(pages.map(page => [page.id, page]));
@@ -670,10 +697,12 @@ function mergeDashboard(before: Dashboard, edited: Dashboard, latest: Dashboard)
   if (localOrderChanged) ordered.push(...latestPages.filter(page => !byId.has(page.id) && !changed.has(page.id)));
   const mergedTransition = transition?.effect === previousTransition?.effect
     && transition?.durationMs === previousTransition?.durationMs ? latestTransition : transition;
+  const mergedWorkspace = JSON.stringify(workspace) === JSON.stringify(previousWorkspace) ? latestWorkspace : workspace;
   return {
     ...(JSON.stringify(settings) === JSON.stringify(previousSettings) ? latestSettings : settings),
     ...(mergedNavigation && { navigation: mergedNavigation }),
     ...(mergedTransition && { transition: mergedTransition }),
+    ...(mergedWorkspace && { workspace: mergedWorkspace }),
     pages: ordered.length ? ordered.slice(0, pageLimit) : [pages[0]],
   };
 }

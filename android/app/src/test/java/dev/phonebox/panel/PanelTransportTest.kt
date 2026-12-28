@@ -156,10 +156,14 @@ class PanelTransportTest {
                 .put("visible", true).put("cards", transitionIds)
             assertTrue(transition.toString().length > 1024)
             assertTrue(ws.send(requireNotNull(PanelMediaProtocol.request(transition.toString()))))
-            val values = generateSequence { next("metrics").getJSONObject("metrics").getJSONObject("values") }
-                .take(5).first { it.getJSONObject("ram.free").optDouble("value") > 0 &&
-                    it.getJSONObject("ram.total").optDouble("value") > 0 }
-            assertTrue(values.getJSONObject("cpu").getDouble("value") in 0.0..100.0)
+            // CPU needs two samples after collection resumes. Memory can be reported first.
+            val transitionMetrics = generateSequence { next("metrics").getJSONObject("metrics").getJSONObject("values") }
+                .take(5).firstOrNull {
+                    (it.optJSONObject("ram.free")?.optDouble("value") ?: Double.NaN) > 0 &&
+                        (it.optJSONObject("ram.total")?.optDouble("value") ?: Double.NaN) > 0 &&
+                        (it.optJSONObject("cpu")?.optDouble("value") ?: Double.NaN) in 0.0..100.0
+                }
+            assertNotNull("Expected readings from both pages during the transition", transitionMetrics)
             val screen = requireNotNull(PanelScreenReport.measure(1080, 2200, 2.75, PanelInsets()))
             assertTrue(ws.send(screen.message()))
             val current = awaitState({ admin("state") }) { it.optJSONObject("screen") != null }
