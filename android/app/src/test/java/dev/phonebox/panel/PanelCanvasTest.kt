@@ -8,6 +8,26 @@ import org.junit.Test
 
 class PanelCanvasTest {
     @Test
+    fun denseGridCopiesRequireAnExplicitCanvasAndPositiveTracks() {
+        val layout = JSONObject("""
+            {"version":1,"dashboards":{
+              "portrait":{"pages":[{"id":"p","name":"Grid","cards":[
+                {"id":"cpu","label":"CPU","metric":"cpu","color":"#000000","bar":true,
+                 "rect":{"x":600,"y":907,"w":400,"h":93}}]}]},
+              "landscape":{"pages":[{"id":"l","name":"Overview","cards":[]}]}
+            }}
+        """.trimIndent())
+        val page = layout.getJSONObject("dashboards").getJSONObject("portrait").getJSONArray("pages").getJSONObject(0)
+        assertThrows(JSONException::class.java) { PanelLayout.decode(layout, paged = true) }
+        page.put("canvas", JSONObject("""
+            {"width":320,"height":720,"mode":"fit","alignX":"end","alignY":"start","letterboxColor":"#112233"}
+        """.trimIndent()))
+        assertEquals(1L, PanelLayout.decode(layout, paged = true).version)
+        page.getJSONArray("cards").getJSONObject(0).getJSONObject("rect").put("h", 0)
+        assertThrows(JSONException::class.java) { PanelLayout.decode(layout, paged = true) }
+    }
+
+    @Test
     fun acceptsPublishedCanvasAndRejectsMalformedNumbers() {
         val layout = JSONObject("""
             {

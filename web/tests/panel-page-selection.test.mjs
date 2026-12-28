@@ -15,6 +15,17 @@ const storage = () => {
   return { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value) };
 };
 
+test('without the origin-scoped bridge both dashboards stay on the first page and rotation stays off', async () => {
+  const { firstPageOnly } = await import('../src/panel-page-selection.ts');
+  const live = structuredClone(publication);
+  live.dashboards.portrait.rotation = { enabled: true };
+  const fallback = firstPageOnly(live);
+  assert.deepEqual(fallback.dashboards.portrait.pages.map(p => p.id), ['p-overview']);
+  assert.deepEqual(fallback.dashboards.landscape.pages.map(p => p.id), ['l-overview']);
+  assert.ok(!fallback.dashboards.portrait.rotation?.enabled);
+  assert.equal(live.dashboards.portrait.pages.length, 2);
+});
+
 test('restores the last opened page of each orientation when the panel restarts', () => {
   const local = storage();
   const first = panelPageSelection(() => local);

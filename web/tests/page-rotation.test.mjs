@@ -222,6 +222,24 @@ test('unpins after explicit unpinning or a manual navigation and waits the confi
   assert.equal(rotation.remainingMs(), 3_600_000);
 });
 
+test('a manual transition consumes the pause measured from release without overlapping transitions', context => {
+  const { clock, after } = panelClock(context);
+  const dashboard = { rotation: { enabled: true, interactionPauseSeconds: 3 }, pages: [page('a'), page('b')] };
+  const visited = [];
+  const rotation = createPageRotation(id => visited.push(id), clock);
+  rotation.update(dashboard, 'a', true);
+  rotation.setInteracting(true);
+  rotation.update(dashboard, 'b', true);
+  rotation.manualNavigation();
+  rotation.setInteracting(false);
+  rotation.setTransitioning(true);
+  after(2000);
+  assert.equal(rotation.remainingMs(), 1000);
+  rotation.setTransitioning(false);
+  after(1000);
+  assert.deepEqual(visited, ['a']);
+});
+
 test('gives a new page its display time after a longer page transition ends', context => {
   const { clock, after } = panelClock(context);
   const dashboard = { rotation: { enabled: true }, pages: [page('a', true, 1), page('b', true, 1)] };

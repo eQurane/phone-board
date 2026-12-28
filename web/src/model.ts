@@ -289,7 +289,7 @@ export function isLayout(value: unknown): value is Layout {
       && (page.rotation === undefined || isPageRotation(page.rotation))
       && (page.canvas === undefined || isPageCanvas(page.canvas))
       && (page.appearance === undefined || isPageAppearance(page.appearance))
-      && isCardList(page.cards, cardIds, dashboardPageIds)
+      && isCardList(page.cards, cardIds, dashboardPageIds, page.canvas !== undefined)
       && (page.responsiveOrder === undefined || isResponsiveOrder(page.responsiveOrder, page.cards)));
   });
 }
@@ -332,14 +332,14 @@ function readLayout(value: unknown): Layout | null {
   };
 }
 
-function isRect(value: unknown): value is Rect {
+function isRect(value: unknown, minimum: number): value is Rect {
   if (!isObject(value) || Object.keys(value).length !== 4) return false;
   const { x, y, w, h } = value;
   return inRange(x, 1000) && inRange(y, 1000) && inRange(w, 1000) && inRange(h, 1000)
-    && [x, y, w, h].every(Number.isInteger) && w >= 150 && h >= 150 && x + w <= 1000 && y + h <= 1000;
+    && [x, y, w, h].every(Number.isInteger) && w >= minimum && h >= minimum && x + w <= 1000 && y + h <= 1000;
 }
 
-function isCardList(cards: unknown, ids: Set<string>, pageIds?: ReadonlySet<string>): cards is Card[] {
+function isCardList(cards: unknown, ids: Set<string>, pageIds?: ReadonlySet<string>, hasCanvas = false): cards is Card[] {
   if (!Array.isArray(cards) || cards.length > cardLimit) return false;
   const positioned = isObject(cards[0]) && cards[0].rect !== undefined;
   for (const card of cards) {
@@ -351,7 +351,7 @@ function isCardList(cards: unknown, ids: Set<string>, pageIds?: ReadonlySet<stri
       if (!pageIds || card.bar || !isNavigationButton(card.navigation, pageIds)) return false;
     } else if (card.navigation !== undefined) return false;
     if (card.metric === watchedProcessMetric ? !isProcessName(card.process) : card.process !== undefined) return false;
-    if (positioned ? !isRect(card.rect) : card.rect !== undefined) return false;
+    if (positioned ? !isRect(card.rect, hasCanvas ? 1 : 150) : card.rect !== undefined) return false;
     ids.add(card.id);
   }
   return true;
@@ -523,10 +523,18 @@ function cardsChanged(current?: Card[], previous?: Card[]): boolean {
   });
 }
 
+function sameSettings(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((item, i) => sameSettings(item, b[i]));
+  return isObject(a) && isObject(b) && Object.keys(a).length === Object.keys(b).length
+    && Object.keys(a).every(key => sameSettings(a[key], b[key]));
+}
+
 function pagesChanged(current: Page, previous: Page): boolean {
+  if (current === previous) return false;
   const { cards, ...settings } = current;
   const { cards: previousCards, ...previousSettings } = previous;
-  return cardsChanged(cards, previousCards) || JSON.stringify(settings) !== JSON.stringify(previousSettings);
+  return cardsChanged(cards, previousCards) || !sameSettings(settings, previousSettings);
 }
 
 function dashboardsChanged(current: Dashboard, previous: Dashboard): boolean {
@@ -534,7 +542,7 @@ function dashboardsChanged(current: Dashboard, previous: Dashboard): boolean {
   const { pages, navigation, ...settings } = current;
   const { pages: previousPages, navigation: previousNavigation, ...previousSettings } = previous;
   return !sameDashboardNavigation(navigation, previousNavigation) || pages.length !== previousPages.length || pages.some((page, index) => pagesChanged(page, previousPages[index]))
-    || JSON.stringify(settings) !== JSON.stringify(previousSettings);
+    || !sameSettings(settings, previousSettings);
 }
 
 export function editDashboard(draft: Draft, view: ViewOrientation, pages: Page[]): Draft {
@@ -545,7 +553,7 @@ export function editDashboardWorkspace(draft: Draft, view: ViewOrientation, chan
   const dashboard = draft.dashboards[view];
   const before = dashboard.workspace ?? defaultWorkspace;
   const workspace = { ...before, ...changes };
-  if (!isDashboardWorkspace(workspace) || JSON.stringify(before) === JSON.stringify(workspace)) return draft;
+  if (!isDashboardWorkspace(workspace) || sameSettings(before, workspace)) return draft;
   return { ...draft, dashboards: { ...draft.dashboards, [view]: { ...dashboard, workspace } } };
 }
 
@@ -555,7 +563,7 @@ export function editPageAppearance(draft: Draft, view: ViewOrientation, pageId: 
   if (!page) return draft;
   const before = page.appearance ?? defaultPageAppearance;
   const appearance = { ...before, ...changes };
-  if (!isPageAppearance(appearance) || JSON.stringify(before) === JSON.stringify(appearance)) return draft;
+  if (!isPageAppearance(appearance) || sameSettings(before, appearance)) return draft;
   return editDashboard(draft, view, pages.map(item => item === page ? { ...page, appearance } : item));
 }
 
@@ -565,7 +573,7 @@ export function editPageCanvas(draft: Draft, view: ViewOrientation, pageId: stri
   if (!page) return draft;
   const before = page.canvas ?? defaultPageCanvas(view);
   const canvas = { ...before, ...changes };
-  if (!isPageCanvas(canvas) || JSON.stringify(before) === JSON.stringify(canvas)) return draft;
+  if (!isPageCanvas(canvas) || sameSettings(before, canvas)) return draft;
   const responsiveOrder = canvas.mode === 'responsive' && !page.responsiveOrder
     ? { responsiveOrder: page.cards.map(card => card.id) } : {};
   return editDashboard(draft, view, pages.map(item => item === page ? { ...page, canvas, ...responsiveOrder } : item));
@@ -667,7 +675,9 @@ export function receiveLayout(draft: Draft | null, saved: Layout): Draft {
     orientation: saved.orientation ?? 'auto',
     ...(monitoring && { monitoring }),
   };
-  return draft ? applyDraftChanges(draft.saved, draft, latest) : latest;
+  if (!draft || !isDirty(draft)) return latest;
+  // Keep the original version for HTTP 409 if either edit would overwrite the other.
+  return mergeIndependentChanges(draft.saved, draft, latest) ?? draft;
 }
 
 function mergeDashboard(before: Dashboard, edited: Dashboard, latest: Dashboard): Dashboard {
@@ -697,17 +707,24 @@ function mergeDashboard(before: Dashboard, edited: Dashboard, latest: Dashboard)
   if (localOrderChanged) ordered.push(...latestPages.filter(page => !byId.has(page.id) && !changed.has(page.id)));
   const mergedTransition = transition?.effect === previousTransition?.effect
     && transition?.durationMs === previousTransition?.durationMs ? latestTransition : transition;
-  const mergedWorkspace = JSON.stringify(workspace) === JSON.stringify(previousWorkspace) ? latestWorkspace : workspace;
+  const mergedWorkspace = sameSettings(workspace, previousWorkspace) ? latestWorkspace : workspace;
   return {
-    ...(JSON.stringify(settings) === JSON.stringify(previousSettings) ? latestSettings : settings),
+    ...(sameSettings(settings, previousSettings) ? latestSettings : settings),
     ...(mergedNavigation && { navigation: mergedNavigation }),
     ...(mergedTransition && { transition: mergedTransition }),
     ...(mergedWorkspace && { workspace: mergedWorkspace }),
-    pages: ordered.length ? ordered.slice(0, pageLimit) : [pages[0]],
+    pages: ordered,
   };
 }
 
-export function applyDraftChanges(before: Layout | Draft, edited: Draft, latest: Draft): Draft {
+function mergeIndependentChanges(before: Layout | Draft, edited: Draft, latest: Draft): Draft | undefined {
+  const merged = applyDraftChanges(before, edited, latest);
+  const reversed = applyDraftChanges(before, latest, edited);
+  const publication = layoutForPublication(merged);
+  return isLayout(publication) && !isDirty({ ...reversed, saved: publication }) ? merged : undefined;
+}
+
+function applyDraftChanges(before: Layout | Draft, edited: Draft, latest: Draft): Draft {
   const dashboards = {
     portrait: mergeDashboard(before.dashboards.portrait, edited.dashboards.portrait, latest.dashboards.portrait),
     landscape: mergeDashboard(before.dashboards.landscape, edited.dashboards.landscape, latest.dashboards.landscape),
@@ -764,8 +781,10 @@ export function travelHistory(history: DraftHistory, direction: 'undo' | 'redo')
   const source = undo ? history.past : history.future;
   const entry = source.at(-1);
   if (!history.draft || !entry) return history;
-  const draft = undo ? applyDraftChanges(entry.after, entry.before, history.draft)
-    : applyDraftChanges(entry.before, entry.after, history.draft);
+  const [from, to] = undo ? [entry.after, entry.before] : [entry.before, entry.after];
+  const draft = from.saved.version === history.draft.saved.version
+    ? applyDraftChanges(from, to, history.draft) : mergeIndependentChanges(from, to, history.draft);
+  if (!draft) return history;
   return {
     draft,
     past: undo ? source.slice(0, -1) : [...history.past, entry],

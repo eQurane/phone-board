@@ -42,6 +42,7 @@ export function createPageRotation(advance: (pageId: string) => void, clock = br
   let interacting = false;
   let transitioning = false;
   let pauseMs = 0;
+  let interactionPause = false;
   let pausedFor: number | undefined;
   let timer: { dueAt: number; cancel: () => void } | undefined;
 
@@ -53,12 +54,13 @@ export function createPageRotation(advance: (pageId: string) => void, clock = br
     return currentPageId !== undefined && pins[view] === currentPageId;
   }
 
-  function schedule(delay: number | undefined) {
+  function schedule(delay: number | undefined, pause = false) {
+    interactionPause = pause;
     timer?.cancel();
     timer = undefined;
     pausedFor = undefined;
     if (delay === undefined || !plan || isPinned()) return;
-    if (interacting || transitioning) {
+    if (interacting || (transitioning && !pause)) {
       pausedFor = delay;
       return;
     }
@@ -71,6 +73,10 @@ export function createPageRotation(advance: (pageId: string) => void, clock = br
         return;
       }
       timer = undefined;
+      if (transitioning) {
+        pausedFor = 0;
+        return;
+      }
       advance(plan.nextPageId);
     }
     const scheduled = { dueAt, cancel: clock.schedule(onDeadline, delay) };
@@ -84,7 +90,7 @@ export function createPageRotation(advance: (pageId: string) => void, clock = br
       if (!currentPageId || isPinned() === pinned) return;
       if (pinned) pins[view] = currentPageId;
       else delete pins[view];
-      schedule(pinned ? undefined : (pauseMs || plan?.durationMs));
+      schedule(pinned ? undefined : (pauseMs || plan?.durationMs), !pinned && pauseMs > 0);
     },
     reconcilePinnedPages(dashboards: Record<ViewOrientation, Dashboard>) {
       for (const orientation of ['portrait', 'landscape'] as const) {
@@ -95,18 +101,18 @@ export function createPageRotation(advance: (pageId: string) => void, clock = br
     },
     manualNavigation() {
       delete pins[view];
-      schedule(pauseMs > 0 ? pauseMs : remainingMs() ?? plan?.durationMs);
+      schedule(pauseMs > 0 ? pauseMs : remainingMs() ?? plan?.durationMs, pauseMs > 0);
     },
     isInteracting: () => interacting,
     setInteracting(value: boolean) {
       if (interacting === value) return;
       interacting = value;
-      schedule(!value && pauseMs > 0 && plan ? pauseMs : remainingMs());
+      schedule(!value && pauseMs > 0 && plan ? pauseMs : remainingMs(), !value && pauseMs > 0);
     },
     setTransitioning(value: boolean) {
       if (transitioning === value) return;
       transitioning = value;
-      schedule(remainingMs());
+      schedule(remainingMs(), interactionPause);
     },
     update(dashboard: Dashboard | undefined, pageId: string | undefined, active: boolean,
       orientation: ViewOrientation = 'portrait') {

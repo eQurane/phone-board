@@ -80,6 +80,7 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
                         }
                         val cards = page.getJSONArray("cards")
                         checkCards(cards, cardIds, allowEmpty = true, pageIds = dashboardPageIds)
+                        checkPlacement(cards, if (page.has("canvas")) 1 else 150)
                         checkResponsiveOrder(page, cards)
                     }
                 }
@@ -95,6 +96,24 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
             val id = item.opt("id") as? String ?: throw JSONException("Missing identifier")
             if (!identifier.matches(id) || !seen.add(id)) throw JSONException("Invalid or duplicate identifier")
             return id
+        }
+
+        private fun checkPlacement(cards: JSONArray, minimum: Int) {
+            val positioned = cards.optJSONObject(0)?.has("rect") == true
+            for (index in 0 until cards.length()) {
+                val card = cards.getJSONObject(index)
+                if (card.has("rect") != positioned) throw JSONException("Mixed card placement")
+                if (!positioned) continue
+                val rect = card.getJSONObject("rect")
+                fun validAxis(offset: String, size: String): Boolean {
+                    val start = rect.opt(offset) as? Int ?: return false
+                    val length = rect.opt(size) as? Int ?: return false
+                    return length in minimum..1000 && start in 0..(1000 - length)
+                }
+                if (rect.length() != 4 || !validAxis("x", "w") || !validAxis("y", "h")) {
+                    throw JSONException("Invalid card rectangle")
+                }
+            }
         }
 
         private fun checkCards(cards: JSONArray, seen: MutableSet<String>, allowEmpty: Boolean, pageIds: Set<String>? = null) {

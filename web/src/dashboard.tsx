@@ -23,13 +23,13 @@ export type ObserveMetric = (element: HTMLElement, id: string) => () => void;
 type OnArrange = (cards: Card[], changedId: string) => void;
 
 export function Dashboard({ cards, metrics, media = null, mediaControls, selected, onSelect, catalog = legacyCatalog,
-  published, monitoring = defaultMonitoring, observeMetric, landscape = false, snap = false, showGrid = false, onArrange, navigation, onNavigationButton, navigationPinned,
+  published, monitoring = defaultMonitoring, observeMetric, landscape = false, snap = false, showGrid = false, onArrange, onNavigationButton, navigationPinned,
   canvas = defaultPageCanvas(landscape ? 'landscape' : 'portrait'), onWorkAreaChange, onCanvasWarnings, responsiveOrder, onResponsiveReorder,
   appearance, pageName, workspace, safeInsets }: {
   appearance?: PageAppearance; pageName?: string; workspace?: DashboardWorkspace; safeInsets?: SafeInsets;
   cards: Card[]; metrics: Metrics | null; media?: MediaState | null; mediaControls?: MediaControls;
   selected?: string; onSelect?: (id: string) => void; catalog?: MetricDescriptor[]; published?: Card[];
-  monitoring?: Monitoring; observeMetric?: ObserveMetric; landscape?: boolean; snap?: boolean; showGrid?: boolean; onArrange?: OnArrange; navigation?: ReactNode;
+  monitoring?: Monitoring; observeMetric?: ObserveMetric; landscape?: boolean; snap?: boolean; showGrid?: boolean; onArrange?: OnArrange;
   onNavigationButton?: (button: NavigationButton) => void; navigationPinned?: boolean;
   canvas?: PageCanvas; responsiveOrder?: readonly string[]; onResponsiveReorder?: (id: string, index: number) => void;
   onWorkAreaChange?: (area: ScreenSize) => void; onCanvasWarnings?: (warnings: CanvasWarnings) => void;
@@ -83,7 +83,7 @@ export function Dashboard({ cards, metrics, media = null, mediaControls, selecte
   const columns = Math.max(1, Math.min(cards.length, landscape ? 3 : 2));
   const rows = Math.max(1, Math.ceil(cards.length / columns));
   const gridStyle = { '--canvas-columns': columns, '--canvas-rows': rows } as CSSProperties;
-  return <section className={`dashboard${landscape ? ' is-landscape' : ''}${positioned ? ' is-positioned' : ''}${showHeader ? ' has-header' : ''}${navigation ? ' has-page-navigation' : ''}`} style={appearanceStyle} aria-label="Панель мониторинга">
+  return <section className={`dashboard${landscape ? ' is-landscape' : ''}${positioned ? ' is-positioned' : ''}${showHeader ? ' has-header' : ''}`} style={appearanceStyle} aria-label="Панель мониторинга">
     {showHeader && <header className="dashboard-header">
       {showBrand && <div className="dashboard-title"><Icon name="logo" size={23} />Phone Box</div>}
       {title && <div className="dashboard-page-title">{title}</div>}
@@ -98,7 +98,6 @@ export function Dashboard({ cards, metrics, media = null, mediaControls, selecte
         selected={selected} onSelect={onSelect} snap={snap} showGrid={showGrid} onArrange={onArrange} />
         : <div className="dashboard-grid canvas-grid" style={gridStyle}>{contents}</div>}
     </PageCanvasView>
-    {navigation}
   </section>;
 }
 

@@ -17,6 +17,11 @@ export const defaultDashboardNavigation: Readonly<DashboardNavigation> = {
   showArrows: false, showCountdown: false,
 };
 
+export function reservedNavigation(count: number, settings = defaultDashboardNavigation) {
+  return count > 1 && settings.visibility === 'always' && settings.placement === 'separate'
+    ? settings.position : undefined;
+}
+
 function isOption(value: unknown, options: object): boolean {
   return typeof value === 'string' && Object.hasOwn(options, value);
 }

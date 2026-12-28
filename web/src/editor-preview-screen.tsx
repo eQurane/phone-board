@@ -75,6 +75,7 @@ export function EditorPreviewScreen({ view, phone, children }: {
       </div>
       {source === 'connected' && phone && <div className="preview-device-details">
         {phone.orientation !== view && <span>На телефоне {phone.width} × {phone.height} CSS px</span>}
+        {phone.workArea && <span>Рабочая область телефона {phone.workArea.width} × {phone.workArea.height} CSS px</span>}
         <span>Плотность {densityFormat.format(phone.density)}×</span>
         <SafeInsets insets={phone.safeInsets} />
       </div>}

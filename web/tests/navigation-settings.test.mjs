@@ -13,6 +13,16 @@ const publication = {
   },
 };
 
+test('a separate navigation row is reserved only for a permanently visible multi-page strip', async () => {
+  const { reservedNavigation, defaultDashboardNavigation } = await import('../src/navigation-settings.ts');
+  assert.equal(reservedNavigation(1), undefined);
+  assert.equal(reservedNavigation(2), 'bottom');
+  assert.equal(reservedNavigation(2, { ...defaultDashboardNavigation, position: 'top' }), 'top');
+  for (const settings of [{ placement: 'overlay' }, { visibility: 'autoHide' }, { visibility: 'hidden' }]) {
+    assert.equal(reservedNavigation(2, { ...defaultDashboardNavigation, ...settings }), undefined);
+  }
+});
+
 test('publishes navigation independently by orientation and undoes draft changes', () => {
   const navigation = { indicator: 'names', position: 'top', visibility: 'autoHide',
     placement: 'separate', showArrows: true, showCountdown: true };

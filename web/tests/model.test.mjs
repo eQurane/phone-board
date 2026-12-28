@@ -168,7 +168,7 @@ test('keeps edits when polling observes an updated version', () => {
   const latest = layoutWithCards([ram], { version: 5 });
   assert.deepEqual(receiveLayout(initial, latest), { saved: latest, orientation: 'auto', dashboards: latest.dashboards });
   const edited = receiveLayout(draft, latest);
-  assert.deepEqual(edited, { saved: latest, orientation: 'auto', dashboards: draft.dashboards });
+  assert.strictEqual(edited, draft, 'a remote deletion conflicts with an edit on that page');
   assert.strictEqual(receiveLayout(draft, { ...saved, version: 3 }), draft);
   assert.ok(isDirty(draft));
 });

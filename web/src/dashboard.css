@@ -30,8 +30,6 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 }
 
 .dashboard.has-header { grid-template-rows: auto minmax(0, 1fr); }
-.dashboard.has-page-navigation { grid-template-rows: minmax(0, 1fr) auto; }
-.dashboard.has-header.has-page-navigation { grid-template-rows: auto minmax(0, 1fr) auto; }
 .dashboard-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; }
 .dashboard-title { display: flex; align-items: center; gap: 7px; font-size: clamp(15px, 4cqi, 21px); font-weight: 650; letter-spacing: -.04em; white-space: nowrap; }
 .dashboard-title svg { width: 20px; height: 20px; color: #86e8c6; flex: none; }
@@ -182,5 +180,3 @@ button.metric-card:hover { border-color: #59666d; }
 .dashboard-card-position .metric-card:focus-visible { outline-offset: -3px; }
 
 @media (prefers-reduced-motion: reduce) { .metric-bar span { transition: none; } }
-
-.dashboard.has-page-navigation { grid-template-rows: auto minmax(0, 1fr) auto; }

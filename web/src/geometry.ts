@@ -9,9 +9,9 @@ function bound(value: number, low: number, high: number): number {
   return Number.isNaN(value) ? low : Math.min(high, Math.max(low, Math.round(value)));
 }
 
-export function clampRect(rect: Rect): Rect {
-  const w = bound(rect.w, minimum, extent);
-  const h = bound(rect.h, minimum, extent);
+export function clampRect(rect: Rect, previous?: Rect): Rect {
+  const w = bound(rect.w, Math.min(previous?.w ?? minimum, minimum), extent);
+  const h = bound(rect.h, Math.min(previous?.h ?? minimum, minimum), extent);
   return { x: bound(rect.x, 0, extent - w), y: bound(rect.y, 0, extent - h), w, h };
 }
 
@@ -26,8 +26,8 @@ function shift(value: number, delta: number, low: number, high: number, snap: bo
 export function adjustRect(rect: Rect, dx: number, dy: number, resize: boolean, snap: boolean): Rect {
   if (resize) return {
     ...rect,
-    w: shift(rect.w, dx, minimum, extent - rect.x, snap),
-    h: shift(rect.h, dy, minimum, extent - rect.y, snap),
+    w: shift(rect.w, dx, Math.min(rect.w, minimum), extent - rect.x, snap),
+    h: shift(rect.h, dy, Math.min(rect.h, minimum), extent - rect.y, snap),
   };
   return {
     ...rect,
@@ -86,9 +86,9 @@ export function positionAutomaticCards(cards: Card[], landscape: boolean, width:
   const columns = Math.min(cards.length, landscape ? 3 : 2);
   const rows = Math.ceil(cards.length / columns);
   const gutter = gap ?? Math.min(10, width * .02, height * .02);
-  // Free placement still needs each track to fit the minimum saved card size.
-  const horizontalGap = columns === 1 ? 0 : Math.min(gutter, width * (1 - columns * minimum / extent) / (columns - 1));
-  const verticalGap = rows === 1 ? 0 : Math.min(gutter, height * (1 - rows * minimum / extent) / (rows - 1));
+  // Preserve even dense tracks. Only cap gaps that would leave less than one stored unit per cell.
+  const horizontalGap = columns === 1 ? 0 : Math.min(gutter, width * (1 - columns / extent) / (columns - 1));
+  const verticalGap = rows === 1 ? 0 : Math.min(gutter, height * (1 - rows / extent) / (rows - 1));
   const cellWidth = (width - (columns - 1) * horizontalGap) / columns;
   const cellHeight = (height - (rows - 1) * verticalGap) / rows;
   return cards.map((card, index) => {
@@ -98,6 +98,6 @@ export function positionAutomaticCards(cards: Card[], landscape: boolean, width:
     const y = Math.round(top / height * extent);
     const w = Math.round((left + cellWidth) / width * extent) - x;
     const h = Math.round((top + cellHeight) / height * extent) - y;
-    return { ...card, rect: clampRect({ x, y, w, h }) };
+    return { ...card, rect: { x, y, w, h } };
   });
 }

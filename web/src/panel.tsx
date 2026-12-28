@@ -1,8 +1,8 @@
 import { useLayoutEffect, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { ObserveMetric } from './dashboard';
+import { Dashboard, type ObserveMetric } from './dashboard';
 import { PagedDashboard, type PageTransition } from './paged-dashboard';
-import { panelPageSelection } from './panel-page-selection';
+import { firstPageOnly, panelPageSelection } from './panel-page-selection';
 import { panelPublication } from './panel-publication';
 import type { ObserveSpectrum } from './media-cards';
 import { mediaCommands, type CommandError } from './media-commands';
@@ -28,7 +28,9 @@ let snapshot: {
 } = {
   layout: null, view: landscapeQuery.matches ? 'landscape' : 'portrait', metrics: null, media: null, errors: new Map(),
 };
-const { pageIds, remember, reconcile } = panelPageSelection();
+const readOnly = !window.PhoneBox;
+const { pageIds, remember, reconcile } = panelPageSelection(readOnly
+  ? () => ({ getItem: () => null, setItem: () => {} }) : undefined);
 const listeners = new Set<() => void>();
 
 function notify() {
@@ -254,7 +256,8 @@ window.addEventListener('message', event => {
   }
   if (update.type === 'screen') snapshot = { ...snapshot, screen: update.screen };
   if (update.type === 'layout') {
-    publication.receive(update.layout);
+    if (readOnly) applyPublication(firstPageOnly(update.layout));
+    else publication.receive(update.layout);
     return;
   }
   if (update.type === 'metrics') snapshot = { ...snapshot, metrics: update.metrics };
@@ -313,6 +316,16 @@ function Panel() {
   const pinned = rotation.isPinned();
   const pageId = pageIds[view];
   useLayoutEffect(refreshIntersections, [layout?.version, view, pageId]);
+  if (readOnly && layout && dashboard) {
+    const page = dashboard.pages[0];
+    return <main className="panel-screen read-only">
+      <div role="status">Доступна только первая страница. Обновите Android System WebView.</div>
+      <Dashboard cards={page.cards} pageName={page.name} appearance={page.appearance} landscape={view === 'landscape'}
+        canvas={page.canvas} responsiveOrder={page.responsiveOrder} workspace={dashboard.workspace}
+        safeInsets={screen?.orientation === view ? screen.safeInsets : undefined}
+        monitoring={layout.monitoring} metrics={metrics} media={media} />
+    </main>;
+  }
   return <main className="panel-screen">
     {layout && dashboard && <PagedDashboard key={view} pages={dashboard.pages} pageId={pageForView(layout, view, pageId).id}
       onPageSelect={id => selectPage(id)} pinned={pinned} navigation={dashboard.navigation} transition={dashboard.transition}

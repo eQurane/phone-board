@@ -223,9 +223,10 @@ pub struct Rect {
 }
 
 impl Rect {
-    fn valid(self) -> bool {
-        (150..=1000).contains(&self.w)
-            && (150..=1000).contains(&self.h)
+    fn valid(self, has_canvas: bool) -> bool {
+        let minimum = if has_canvas { 1 } else { 150 };
+        (minimum..=1000).contains(&self.w)
+            && (minimum..=1000).contains(&self.h)
             && self.x <= 1000 - self.w
             && self.y <= 1000 - self.h
     }
@@ -481,7 +482,9 @@ impl Layout {
                             })
                             && page.cards.iter().all(|card| {
                                 card.rect.is_some() == page.cards[0].rect.is_some()
-                                    && card.rect.is_none_or(Rect::valid)
+                                    && card
+                                        .rect
+                                        .is_none_or(|rect| rect.valid(page.canvas.is_some()))
                                     && card
                                         .valid_navigation(&dashboard.pages, self.legacy.is_some())
                             })

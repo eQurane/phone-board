@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AgentError, agentClient, getEditorToken } from './agent';
-import { Dashboard } from './dashboard';
+import { PagedDashboard } from './paged-dashboard';
 import { NavigationCardFields, RemoveLinkedPageDialog, navigationOption } from './editor-navigation-cards';
 import { defaultNavigationButton, navigationMetric } from './navigation-cards';
 import { PageAppearanceSettings, WorkspaceSettings } from './editor-appearance';
@@ -124,7 +124,8 @@ function Editor() {
   const upgradeRequired = phoneOnline && agent?.panelProtocol != null
     && !!draft && agent.panelProtocol < panelProtocol;
   const dirty = !!draft && isDirty(draft);
-  const canPublish = !!draft && dirty && connected && !publishing && !upgradeRequired && !previewing
+  const conflict = dirty && !publishing && !!agent && !!draft && agent.layout.version > draft.saved.version;
+  const canPublish = !!draft && dirty && !conflict && connected && !publishing && !upgradeRequired && !previewing
     && isLayout(layoutForPublication(draft));
   const emptyPageCount = draft ? Object.values(draft.dashboards).reduce((count, dashboard) =>
     count + dashboard.pages.filter(item => !item.cards.length).length, 0) : 0;
@@ -274,7 +275,7 @@ function Editor() {
     changeCards(current => current.map(card => {
       if (card.id !== id || !card.rect) return card;
       const limit = key === 'w' ? 1000 - card.rect.x : key === 'h' ? 1000 - card.rect.y : 1000;
-      return { ...card, rect: clampRect({ ...card.rect, [key]: Math.min(value, limit) }) };
+      return { ...card, rect: clampRect({ ...card.rect, [key]: Math.min(value, limit) }, card.rect) };
     }));
   }
 
@@ -309,7 +310,7 @@ function Editor() {
       if (error instanceof AgentError && error.status === 409) {
         const latest = await client.state(AbortSignal.timeout(3000)).catch(() => null);
         if (latest && (!request.latest || latest.layout.version > request.latest.version)) request.latest = latest.layout;
-        setNotice({ text: 'Версия макета изменилась. Ваши правки сохранены в редакторе. Попробуйте опубликовать ещё раз.', error: true });
+        setNotice({ text: 'Версия макета изменилась. Проверьте черновик перед публикацией.', error: true });
       } else {
         setNotice({ text: errorText(error, 'Не удалось опубликовать макет.'), error: true });
       }
@@ -380,6 +381,10 @@ function Editor() {
       </div>}
       {upgradeRequired && <div className="notice pairing-notice" role="status">
         <Icon name="phone" size={17} />Обновите Phone Box на телефоне, чтобы опубликовать этот макет.
+      </div>}
+      {conflict && <div className="notice error-notice" role="alert">
+        <Icon name="alert" size={17} />
+        Конфликт версий. Ваши правки остались в этой вкладке. Отмените конфликтующие изменения или перенесите их в новую вкладку редактора.
       </div>}
       {canPublish && emptyPageCount > 0 && <div className="notice warning-notice" role="status">
         <Icon name="alert" size={17} />
@@ -482,10 +487,10 @@ function Editor() {
               dashboard={interactivePreview.draft.dashboards[interactivePreview.view]}
               catalog={catalog} monitoring={interactivePreview.draft.monitoring}
               metrics={connected ? agent?.metrics ?? null : null} media={connected ? agent?.media ?? null : null} />
-              : draft ? <Dashboard key={pageId} cards={cards} catalog={catalog} published={publishedCards}
-              canvas={canvas} onCanvasWarnings={warnAboutCanvas}
-              workspace={draft.dashboards[view].workspace} pageName={page?.name} appearance={page?.appearance}
-              responsiveOrder={page?.responsiveOrder} onResponsiveReorder={responsive ? reorderCard : undefined}
+              : draft && page ? <PagedDashboard key={page.id} pages={pages} pageId={page.id} onPageSelect={selectPage}
+              catalog={catalog} published={publishedCards} onCanvasWarnings={warnAboutCanvas}
+              workspace={draft.dashboards[view].workspace} navigation={draft.dashboards[view].navigation}
+              onResponsiveReorder={responsive ? reorderCard : undefined}
               monitoring={draft.saved.monitoring}
               metrics={connected ? agent?.metrics ?? null : null} media={connected ? agent?.media ?? null : null}
               selected={active?.id} onSelect={setSelectedId} landscape={landscape}
@@ -663,8 +668,8 @@ function RectInspector({ rect, onChange }: { rect: Rect; onChange: (key: keyof R
     <div className="rect-fields">
       <RectInput label="Слева, %" value={rect.x} max={1000 - rect.w} onCommit={value => onChange('x', value)} />
       <RectInput label="Сверху, %" value={rect.y} max={1000 - rect.h} onCommit={value => onChange('y', value)} />
-      <RectInput label="Ширина, %" value={rect.w} min={150} max={1000 - rect.x} onCommit={value => onChange('w', value)} />
-      <RectInput label="Высота, %" value={rect.h} min={150} max={1000 - rect.y} onCommit={value => onChange('h', value)} />
+      <RectInput label="Ширина, %" value={rect.w} min={Math.min(150, rect.w)} max={1000 - rect.x} onCommit={value => onChange('w', value)} />
+      <RectInput label="Высота, %" value={rect.h} min={Math.min(150, rect.h)} max={1000 - rect.y} onCommit={value => onChange('h', value)} />
     </div>
   </fieldset>;
 }

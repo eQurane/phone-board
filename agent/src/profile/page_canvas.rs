@@ -51,6 +51,24 @@ mod tests {
     use serde_json::{json, to_value};
 
     #[test]
+    fn dense_grid_copy_fits_on_an_explicit_canvas() {
+        let mut wire = to_value(Layout::default()).unwrap();
+        let page = &mut wire["dashboards"]["portrait"]["pages"][0];
+        page["canvas"] = json!({
+            "width": 320, "height": 720, "mode": "fit",
+            "alignX": "center", "alignY": "center", "letterboxColor": "#111417"
+        });
+        for card in page["cards"].as_array_mut().unwrap() {
+            card["rect"] = json!({"x":600, "y":907, "w":400, "h":93});
+        }
+        assert!(serde_json::from_value::<Layout>(wire.clone())
+            .unwrap()
+            .valid());
+        wire["dashboards"]["portrait"]["pages"][0]["cards"][0]["rect"]["h"] = json!(0);
+        assert!(!serde_json::from_value::<Layout>(wire).unwrap().valid());
+    }
+
+    #[test]
     fn responsive_order_round_trips_without_changing_card_order() {
         let mut wire = to_value(Layout::default()).unwrap();
         let page = &mut wire["dashboards"]["portrait"]["pages"][0];

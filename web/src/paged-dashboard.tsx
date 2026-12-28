@@ -2,7 +2,7 @@ import { useContext, useLayoutEffect, useRef, useState, type ComponentProps, typ
 import { Dashboard } from './dashboard';
 import { runNavigationButton } from './navigation-cards';
 import type { Page } from './model';
-import { defaultDashboardNavigation, type DashboardNavigation } from './navigation-settings';
+import { defaultDashboardNavigation, reservedNavigation, type DashboardNavigation } from './navigation-settings';
 import { PageNavigation } from './page-navigation';
 import { createPageSwipe, type PageTransition, type SwipePreview } from './swipe-navigation';
 import { defaultWorkspace } from './page-appearance';
@@ -47,7 +47,7 @@ function pageDirection(pages: readonly Page[], source: Page, target: Page): Page
 
 export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePin, showPinControl = true, onTransitionChange,
   navigation = defaultDashboardNavigation, remainingRotationMs, transition = defaultDashboardTransition, transitionDirection, safeInsets, ...dashboard }:
-  PageSelection & Omit<ComponentProps<typeof Dashboard>, 'cards' | 'navigation' | 'canvas' | 'pageName' | 'appearance' | 'onNavigationButton' | 'navigationPinned' | 'responsiveOrder' | 'onResponsiveReorder'> & {
+  PageSelection & Omit<ComponentProps<typeof Dashboard>, 'cards' | 'canvas' | 'pageName' | 'appearance' | 'onNavigationButton' | 'navigationPinned' | 'responsiveOrder'> & {
     onTransitionChange?: ReportTransition;
     showPinControl?: boolean;
     navigation?: DashboardNavigation;
@@ -58,7 +58,6 @@ export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePi
   const previewInsets = useContext(PreviewSafeInsets);
   const page = pages.find(candidate => candidate.id === pageId) ?? pages[0];
   const showNavigation = pages.length > 1 && navigation.visibility !== 'hidden';
-  const reserveNavigation = showNavigation && navigation.visibility === 'always' && navigation.placement === 'separate';
   const surface = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const active = useRef<ActiveSwipe | null>(null);
@@ -94,6 +93,7 @@ export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePi
   });
 
   function start(event: PointerEvent<HTMLDivElement>) {
+    if (dashboard.onSelect) return; // Dragging in the editor moves cards.
     if (!event.isPrimary || event.button !== 0 || active.current || selection.animation) return;
     if (event.target instanceof Element && event.target.closest(
       'button, input, select, textarea, a[href], label, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="slider"]',
@@ -177,7 +177,7 @@ export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePi
 
   return <div ref={surface} className={pages.length > 1 ? 'paged-dashboard has-pages' : 'paged-dashboard'}
     style={cutoutStyle(safeInsets ?? previewInsets, (dashboard.workspace ?? defaultWorkspace).avoidCutout)}
-    data-reserved-navigation={reserveNavigation ? navigation.position : undefined}>
+    data-reserved-navigation={reservedNavigation(pages.length, navigation)}>
     <div className="paged-dashboard-viewport" ref={viewport}
       onPointerDown={start} onPointerMove={move} onPointerUp={event => finish(event, true)}
       onPointerCancel={event => finish(event, false)}

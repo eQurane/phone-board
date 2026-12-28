@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { confirmPublication, editCards, isLayout, layoutForPublication, pageForView, receiveLayout, recordEdit, travelHistory } from '../src/model.ts';
+import { confirmPublication, editCards, isDirty, isLayout, layoutForPublication, pageForView, receiveLayout, recordEdit, travelHistory } from '../src/model.ts';
 import { addPage, clonePage, copyPageToOrientation, insertPage, movePage, removePage, renamePage } from '../src/page-operations.ts';
 import { panelPageSelection } from '../src/panel-page-selection.ts';
+import { defaultWorkspace } from '../src/page-appearance.ts';
 
 const cpu = {
   id: 'cpu', label: 'Процессор', metric: 'cpu', color: '#70e3ba', bar: true, chart: true,
@@ -19,6 +20,31 @@ const base = {
   },
 };
 const initialHistory = () => ({ draft: receiveLayout(null, base), past: [], future: [] });
+
+test('undoing a rename restores a clean draft regardless of dashboard setting order', () => {
+  const layout = structuredClone(base);
+  Object.assign(layout.dashboards.portrait, {
+    workspace: { ...defaultWorkspace, gap: 15 }, rotation: { enabled: true }, transition: { effect: 'slide', durationMs: 300 },
+  });
+  const history = { ...initialHistory(), draft: receiveLayout(null, layout) };
+  const edited = recordEdit(history, draft => renamePage(draft, 'portrait', 'network', 'Адаптеры'));
+  assert.ok(!isDirty(travelHistory(edited, 'undo').draft));
+});
+
+test('concurrent page changes retain the local draft and original publication version on conflict', () => {
+  const full = structuredClone(base);
+  const pages = full.dashboards.portrait.pages;
+  while (pages.length < 31) pages.push({ id: 'p' + pages.length, name: 'Экран', cards: [] });
+  const initial = receiveLayout(null, full);
+  const local = addPage(initial, 'portrait', 'local');
+  const remote = layoutForPublication(addPage(initial, 'portrait', 'remote'));
+  remote.version++;
+  assert.strictEqual(receiveLayout(local, remote), local);
+  const renamed = renamePage(initial, 'portrait', 'network', 'Адаптеры');
+  const updated = layoutForPublication(editCards(initial, 'portrait', () => [{ ...cpu, id: 'new' }], 'network'));
+  updated.version++;
+  assert.strictEqual(receiveLayout(renamed, updated), renamed);
+});
 
 test('renames and moves a page with independent history and reopens in published order', () => {
   const renamed = recordEdit(initialHistory(), draft => renamePage(draft, 'portrait', 'network', 'Адаптеры'), 'portrait');
@@ -142,6 +168,20 @@ test('keeps the source automatic grid proportions when transferring coordinates 
       { x: 510, y: 0, w: 490, h: 496 },
       { x: 0, y: 504, w: 490, h: 496 },
     ]);
+  }
+});
+
+test('a dense grid keeps a 64 px gutter and sub-15% tracks on a 320 × 720 canvas', () => {
+  const { rect, ...automatic } = cpu;
+  const source = { id: 'grid', name: 'Сетка', cards: Array.from({ length: 12 }, (_, i) => ({ ...automatic, id: 'c' + i })) };
+  for (const mode of ['relative', 'keepCanvas']) {
+    const copy = copyPageToOrientation(source, 'portrait', mode, [], 'copy', card => card.id + '-copy', 64);
+    assert.deepEqual(copy.cards[0].rect, { x: 0, y: 0, w: 400, h: 93 });
+    assert.deepEqual(copy.cards[11].rect, { x: 600, y: 907, w: 400, h: 93 });
+    const draft = insertPage(initialHistory().draft, 'landscape', copy);
+    assert.ok(isLayout(layoutForPublication(draft)));
+    copy.cards[0].rect.h = 0;
+    assert.ok(!isLayout(layoutForPublication(draft)));
   }
 });
 
