@@ -17,7 +17,7 @@ import { addPage, clonePage, countPageLinks, insertPage, movePage, moveResponsiv
 import { RotationSettings } from './rotation-settings';
 import {
   cardLimit, colors, confirmPublication, defaultMonitoring, descriptorLabel, editCards,
-  editDashboardRotation, editPageCanvas, editPageRotation, initialView,
+  editDashboardRotation, editDashboardTransition, editPageCanvas, editPageRotation, initialView,
   isDirty, isLayout, isProcessName, layoutForPublication, legacyCatalog, mergeMonitoring, metricGroupLabel,
   moveCard, orientations, pageForView, pageLimit, panelProtocol, receiveLayout, recordEdit, travelHistory, watchedProcessMetric,
   type AgentState, type Card, type Draft, type DraftHistory, type Layout, type MetricDescriptor,
@@ -363,8 +363,10 @@ function Editor() {
               onRename={(id, name) => commit(current => renamePage(current, view, id, name), view)}
               onMove={(id, index) => commit(current => movePage(current, view, id, index), view)}
               onRemove={requestRemovePage} />
-            {draft && page && <RotationSettings key={view} rotation={draft.dashboards[view].rotation} page={page}
+            {draft && page && <RotationSettings key={view} rotation={draft.dashboards[view].rotation}
+              transition={draft.dashboards[view].transition} page={page}
               onDashboardChange={settings => commit(current => editDashboardRotation(current, view, settings), view)}
+              onTransitionChange={settings => commit(current => editDashboardTransition(current, view, settings), view)}
               onPageChange={(id, changes) => commit(current => editPageRotation(current, view, id, changes), view)} />}
           </div>
           <CardList key={pageId} cards={displayedCards} catalog={catalog} selected={active?.id} onSelect={setSelectedId}

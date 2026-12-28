@@ -17,6 +17,8 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
     companion object {
         private val identifier = Regex("[A-Za-z0-9-]{1,47}")
 
+        private val transitionEffects = setOf("fade", "slide", "none")
+
         fun decode(json: JSONObject, paged: Boolean): PanelLayout {
             val version = when (val raw = json.opt("version")) {
                 is Int -> raw.toLong()
@@ -41,6 +43,16 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
                         if (rotation.length() != expectedKeys || rotation.opt("enabled") !is Boolean ||
                             (hasPause && (pause == null || pause !in 0..3600))) {
                             throw JSONException("Invalid dashboard rotation")
+                        }
+                    }
+
+                    if (dashboard.has("transition")) {
+                        val transition = dashboard.getJSONObject("transition")
+                        val effect = transition.opt("effect") as? String
+                        val duration = transition.opt("durationMs") as? Int
+                        if (transition.length() != 2 || effect == null || effect !in transitionEffects ||
+                            duration == null || duration !in 100..2000) {
+                            throw JSONException("Invalid dashboard transition")
                         }
                     }
                     val pages = dashboard.getJSONArray("pages")

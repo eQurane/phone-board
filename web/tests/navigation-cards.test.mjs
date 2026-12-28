@@ -102,12 +102,12 @@ test('duplicates self-links and adapts unavailable targets when copying orientat
 test('buttons run manual selection by stable ID, wrap by order and use the pin control', () => {
   const pages = layout.dashboards.portrait.pages;
   const executed = [];
-  const selection = { select: id => executed.push(id), togglePin: () => executed.push('pin') };
+  const selection = { select: (id, direction) => executed.push([id, direction]), togglePin: () => executed.push('pin') };
   runNavigationButton(button.navigation, [...pages].reverse(), 'overview', selection);
   runNavigationButton({ action: 'previous' }, pages, 'overview', selection);
   runNavigationButton({ action: 'next' }, pages, 'network', selection);
   runNavigationButton({ action: 'togglePin' }, pages, 'overview', selection);
   runNavigationButton({ action: 'next' }, [pages[0]], 'overview', selection);
   runNavigationButton({ action: 'page', targetPageId: 'overview' }, pages, 'overview', selection);
-  assert.deepEqual(executed, ['network', 'network', 'overview', 'pin']);
+  assert.deepEqual(executed, [['network', undefined], ['network', 'previous'], ['overview', 'next'], 'pin']);
 });

@@ -2,6 +2,7 @@ import { defaultPageCanvas, isPageCanvas, type PageCanvas } from './page-canvas.
 import { isNavigationButton, navigationMetric, sameNavigationButton, type NavigationButton } from './navigation-cards.ts';
 import { isPanelScreen, type PanelScreen } from './panel-screen.ts';
 import { cardsInResponsiveOrder, isResponsiveOrder } from './responsive-layout.ts';
+import { defaultDashboardTransition, isDashboardTransition, type DashboardTransition } from './transition-settings.ts';
 
 export type Metric = string;
 export const watchedProcessMetric = 'process.watch';
@@ -60,7 +61,7 @@ export type Page = {
   responsiveOrder?: string[];
   rotation?: PageRotation;
 };
-export type Dashboard = { pages: Page[]; rotation?: DashboardRotation };
+export type Dashboard = { pages: Page[]; rotation?: DashboardRotation; transition?: DashboardTransition };
 type OrientedDashboards = { dashboards: Record<ViewOrientation, Dashboard> };
 export type Layout = OrientedDashboards & { version: number; orientation?: Orientation; monitoring?: Monitoring };
 export type MetricDescriptor = {
@@ -258,6 +259,7 @@ export function isLayout(value: unknown): value is Layout {
     const dashboard = (value.dashboards as Record<string, unknown>)[view];
     if (!isObject(dashboard) || !Array.isArray(dashboard.pages)
       || (dashboard.rotation !== undefined && !isDashboardRotation(dashboard.rotation))
+      || (dashboard.transition !== undefined && !isDashboardTransition(dashboard.transition))
       || dashboard.pages.length === 0 || dashboard.pages.length > pageLimit) return false;
     const dashboardPageIds = new Set<string>();
     for (const page of dashboard.pages) {
@@ -544,6 +546,16 @@ export function editDashboardRotation(draft: Draft, view: ViewOrientation, chang
   return { ...draft, dashboards: { ...draft.dashboards, [view]: dashboard } };
 }
 
+export function editDashboardTransition(draft: Draft, view: ViewOrientation, changes: Partial<DashboardTransition>): Draft {
+  const { transition: before = defaultDashboardTransition, ...settings } = draft.dashboards[view];
+  const transition = { ...before, ...changes };
+  if (!isDashboardTransition(transition)
+    || (transition.effect === before.effect && transition.durationMs === before.durationMs)) return draft;
+  const dashboard = transition.effect === defaultDashboardTransition.effect
+    && transition.durationMs === defaultDashboardTransition.durationMs ? settings : { ...settings, transition };
+  return { ...draft, dashboards: { ...draft.dashboards, [view]: dashboard } };
+}
+
 export function editPageRotation(draft: Draft, view: ViewOrientation, id: string, changes: Partial<PageRotation>): Draft {
   const { pages } = draft.dashboards[view];
   const page = pages.find(item => item.id === id);
@@ -602,9 +614,9 @@ export function receiveLayout(draft: Draft | null, saved: Layout): Draft {
 
 function mergeDashboard(before: Dashboard, edited: Dashboard, latest: Dashboard): Dashboard {
   if (!dashboardsChanged(edited, before)) return latest;
-  const { pages, ...settings } = edited;
-  const { pages: previousPages, ...previousSettings } = before;
-  const { pages: latestPages, ...latestSettings } = latest;
+  const { pages, transition, ...settings } = edited;
+  const { pages: previousPages, transition: previousTransition, ...previousSettings } = before;
+  const { pages: latestPages, transition: latestTransition, ...latestSettings } = latest;
   const byId = new Map(previousPages.map(page => [page.id, page]));
   const changed = new Map(pages.map(page => [page.id, page]));
   const remote = new Map(latestPages.map(page => [page.id, page]));
@@ -624,8 +636,11 @@ function mergeDashboard(before: Dashboard, edited: Dashboard, latest: Dashboard)
   }
   for (const page of merged.values()) ordered.push(page);
   if (localOrderChanged) ordered.push(...latestPages.filter(page => !byId.has(page.id) && !changed.has(page.id)));
+  const mergedTransition = transition?.effect === previousTransition?.effect
+    && transition?.durationMs === previousTransition?.durationMs ? latestTransition : transition;
   return {
     ...(JSON.stringify(settings) === JSON.stringify(previousSettings) ? latestSettings : settings),
+    ...(mergedTransition && { transition: mergedTransition }),
     pages: ordered.length ? ordered.slice(0, pageLimit) : [pages[0]],
   };
 }

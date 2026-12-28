@@ -53,7 +53,7 @@ export function adaptNavigationForPageCopy(copy: Page, destinationPages: readonl
 
 export function runNavigationButton(button: Pick<NavigationButton, 'action' | 'targetPageId'>,
   pages: readonly Pick<Page, 'id'>[], pageId: string,
-  { select, togglePin }: { select: (id: string) => void; togglePin?: () => void }) {
+  { select, togglePin }: { select: (id: string, direction?: 'next' | 'previous') => void; togglePin?: () => void }) {
   if (button.action === 'togglePin') {
     togglePin?.();
     return;
@@ -66,5 +66,5 @@ export function runNavigationButton(button: Pick<NavigationButton, 'action' | 't
   const index = pages.findIndex(page => page.id === pageId);
   if (index < 0 || pages.length < 2) return;
   const step = button.action === 'previous' ? -1 : 1;
-  select(pages[(index + step + pages.length) % pages.length].id);
+  select(pages[(index + step + pages.length) % pages.length].id, button.action);
 }

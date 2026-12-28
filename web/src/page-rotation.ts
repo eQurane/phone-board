@@ -40,6 +40,7 @@ export function createPageRotation(advance: (pageId: string) => void, clock = br
   let currentPageId: string | undefined;
   const pins: Partial<Record<ViewOrientation, string>> = {};
   let interacting = false;
+  let transitioning = false;
   let pauseMs = 0;
   let pausedFor: number | undefined;
   let timer: { dueAt: number; cancel: () => void } | undefined;
@@ -57,7 +58,7 @@ export function createPageRotation(advance: (pageId: string) => void, clock = br
     timer = undefined;
     pausedFor = undefined;
     if (delay === undefined || !plan || isPinned()) return;
-    if (interacting) {
+    if (interacting || transitioning) {
       pausedFor = delay;
       return;
     }
@@ -101,6 +102,11 @@ export function createPageRotation(advance: (pageId: string) => void, clock = br
       if (interacting === value) return;
       interacting = value;
       schedule(!value && pauseMs > 0 && plan ? pauseMs : remainingMs());
+    },
+    setTransitioning(value: boolean) {
+      if (transitioning === value) return;
+      transitioning = value;
+      schedule(remainingMs());
     },
     update(dashboard: Dashboard | undefined, pageId: string | undefined, active: boolean,
       orientation: ViewOrientation = 'portrait') {

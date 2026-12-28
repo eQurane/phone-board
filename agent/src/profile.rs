@@ -61,6 +61,8 @@ pub struct Dashboard {
     pub pages: Vec<Page>,
     #[serde(default, skip_serializing_if = "DashboardRotation::is_default")]
     pub rotation: DashboardRotation,
+    #[serde(default, skip_serializing_if = "DashboardTransition::is_default")]
+    transition: DashboardTransition,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -117,6 +119,40 @@ impl Default for DashboardRotation {
 impl DashboardRotation {
     fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+enum TransitionEffect {
+    Fade,
+    Slide,
+    None,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct DashboardTransition {
+    effect: TransitionEffect,
+    duration_ms: u16,
+}
+
+impl Default for DashboardTransition {
+    fn default() -> Self {
+        Self {
+            effect: TransitionEffect::Fade,
+            duration_ms: 300,
+        }
+    }
+}
+
+impl DashboardTransition {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn valid(&self) -> bool {
+        (100..=2000).contains(&self.duration_ms)
     }
 }
 
@@ -305,6 +341,7 @@ impl Dashboard {
                 rotation: PageRotation::default(),
             }],
             rotation: DashboardRotation::default(),
+            transition: DashboardTransition::default(),
         }
     }
 }
@@ -403,6 +440,7 @@ impl Layout {
             && self.dashboards().into_iter().all(|dashboard| {
                 (1..=MAX_PAGES).contains(&dashboard.pages.len())
                     && dashboard.rotation.interaction_pause_seconds <= 3600
+                    && dashboard.transition.valid()
                     && dashboard.pages.iter().all(|page| {
                         valid_id(&page.id)
                             && page_ids.insert(&page.id)
@@ -775,6 +813,34 @@ mod tests {
         assert_eq!(layout.for_client(PANEL_PROTOCOL), wire);
         for pause in [json!(-1), json!(3601), json!(1.5), json!("60"), json!(null)] {
             wire["dashboards"]["portrait"]["rotation"]["interactionPauseSeconds"] = pause;
+            assert!(
+                !serde_json::from_value::<Layout>(wire.clone()).is_ok_and(|layout| layout.valid())
+            );
+        }
+    }
+
+    #[test]
+    fn transition_settings_survive_the_panel_publication() -> Result<()> {
+        let mut wire = Layout::default().for_client(PANEL_PROTOCOL);
+        wire["dashboards"]["portrait"]["transition"] = json!({"effect": "slide", "durationMs": 100});
+        wire["dashboards"]["landscape"]["transition"] = json!({"effect": "none", "durationMs": 2000});
+        let publication: Layout = serde_json::from_value(wire.clone())?;
+        assert!(publication.valid());
+        assert_eq!(publication.for_client(PANEL_PROTOCOL), wire);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_invalid_transition_settings() {
+        let mut wire = Layout::default().for_client(PANEL_PROTOCOL);
+        for transition in [
+            json!(null),
+            json!({"effect": "unknown", "durationMs": 300}),
+            json!({"effect": "fade", "durationMs": 99}),
+            json!({"effect": "slide", "durationMs": 2001}),
+            json!({"effect": "none", "durationMs": "300"}),
+        ] {
+            wire["dashboards"]["portrait"]["transition"] = transition;
             assert!(
                 !serde_json::from_value::<Layout>(wire.clone()).is_ok_and(|layout| layout.valid())
             );
