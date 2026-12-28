@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef, useState, type ComponentProps, type CSSPropert
 import { Dashboard } from './dashboard';
 import { runNavigationButton } from './navigation-cards';
 import type { Page } from './model';
+import { defaultDashboardNavigation, type DashboardNavigation } from './navigation-settings';
+import { PageNavigation } from './page-navigation';
 import { createPageSwipe, type PageTransition, type SwipePreview } from './swipe-navigation';
 import { defaultDashboardTransition, type DashboardTransition } from './transition-settings';
 import './paged-dashboard.css';
@@ -15,18 +17,6 @@ type PageSelection = {
   pinned?: boolean;
   onTogglePin?: () => void;
 };
-
-export function PageNavigation({ pages, pageId, onPageSelect, pinned = false, onTogglePin }: PageSelection) {
-  if (pages.length < 2) return null;
-  return <nav className="page-navigation" aria-label="Страницы">
-    {pages.map(page => <button key={page.id} type="button" className="page-indicator"
-      aria-label={page.name} title={page.name} aria-current={pageId === page.id ? 'page' : undefined}
-      onClick={() => onPageSelect(page.id)}><span aria-hidden="true" /></button>)}
-    {onTogglePin && <button type="button" className="page-pin" aria-pressed={pinned} onClick={onTogglePin}>
-      Закрепить
-    </button>}
-  </nav>;
-}
 
 type ReportTransition = (transition: PageTransition | null) => void;
 type ActiveSwipe = {
@@ -54,14 +44,19 @@ function pageDirection(pages: readonly Page[], source: Page, target: Page): Page
 }
 
 export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePin, showPinControl = true, onTransitionChange,
-  transition = defaultDashboardTransition, transitionDirection, ...dashboard }:
+  navigation = defaultDashboardNavigation, remainingRotationMs, transition = defaultDashboardTransition, transitionDirection, ...dashboard }:
   PageSelection & Omit<ComponentProps<typeof Dashboard>, 'cards' | 'navigation' | 'canvas' | 'onNavigationButton' | 'navigationPinned' | 'responsiveOrder' | 'onResponsiveReorder'> & {
     onTransitionChange?: ReportTransition;
     showPinControl?: boolean;
+    navigation?: DashboardNavigation;
+    remainingRotationMs?: () => number | undefined;
     transition?: DashboardTransition;
     transitionDirection?: PageTransition['direction'];
   }) {
   const page = pages.find(candidate => candidate.id === pageId) ?? pages[0];
+  const showNavigation = pages.length > 1 && navigation.visibility !== 'hidden';
+  const reserveNavigation = showNavigation && navigation.visibility === 'always' && navigation.placement === 'separate';
+  const surface = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const active = useRef<ActiveSwipe | null>(null);
   const reported = useRef<{ transition: PageTransition; report: ReportTransition } | null>(null);
@@ -177,7 +172,8 @@ export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePi
     layers.push({ page: target, inert: true, style: { transform: `translateX(${targetOffset * 100}%)` } });
   }
 
-  return <div className={pages.length > 1 ? 'paged-dashboard has-pages' : 'paged-dashboard'}>
+  return <div ref={surface} className={pages.length > 1 ? 'paged-dashboard has-pages' : 'paged-dashboard'}
+    data-reserved-navigation={reserveNavigation ? navigation.position : undefined}>
     <div className="paged-dashboard-viewport" ref={viewport}
       onPointerDown={start} onPointerMove={move} onPointerUp={event => finish(event, true)}
       onPointerCancel={event => finish(event, false)}
@@ -195,6 +191,8 @@ export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePi
           onWorkAreaChange={layer.page.id === page.id ? dashboard.onWorkAreaChange : undefined} />
       </div>)}
     </div>
-    <PageNavigation pages={pages} pageId={page.id} onPageSelect={select} pinned={pinned} onTogglePin={showPinControl ? onTogglePin : undefined} />
+    {showNavigation && <PageNavigation pages={pages} pageId={page.id} onPageSelect={select} settings={navigation}
+      surface={surface} pinned={pinned} onTogglePin={showPinControl ? onTogglePin : undefined}
+      remainingRotationMs={remainingRotationMs} />}
   </div>;
 }

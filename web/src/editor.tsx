@@ -6,6 +6,7 @@ import { NavigationCardFields, RemoveLinkedPageDialog, navigationOption } from '
 import { defaultNavigationButton, navigationMetric } from './navigation-cards';
 import { PageCanvasSettings } from './editor-page-canvas';
 import { CopyPageDialog, PageList } from './editor-page-list';
+import { NavigationSettings } from './editor-navigation-settings';
 import { defaultPageCanvas, phoneCanvasSize } from './page-canvas';
 import type { CanvasWarnings } from './page-canvas-view';
 import { EditorPreviewScreen } from './editor-preview-screen';
@@ -20,7 +21,7 @@ import {
 import { RotationSettings } from './rotation-settings';
 import {
   cardLimit, colors, confirmPublication, defaultMonitoring, descriptorLabel, editCards,
-  editDashboardRotation, editDashboardTransition, editPageCanvas, editPageRotation, initialView,
+  editDashboardNavigation, editDashboardRotation, editDashboardTransition, editPageCanvas, editPageRotation, initialView,
   isDirty, isLayout, isProcessName, layoutForPublication, legacyCatalog, mergeMonitoring, metricGroupLabel,
   moveCard, orientations, pageForView, pageLimit, panelProtocol, receiveLayout, recordEdit, travelHistory, watchedProcessMetric,
   type AgentState, type Card, type Draft, type DraftHistory, type Layout, type MetricDescriptor,
@@ -386,6 +387,8 @@ function Editor() {
               onRename={(id, name) => commit(current => renamePage(current, view, id, name), view)}
               onMove={(id, index) => commit(current => movePage(current, view, id, index), view)}
               onRemove={requestRemovePage} />
+            {draft && <NavigationSettings settings={draft.dashboards[view].navigation}
+              onChange={settings => commit(current => editDashboardNavigation(current, view, settings), view)} />}
             {draft && page && <RotationSettings key={view} rotation={draft.dashboards[view].rotation}
               transition={draft.dashboards[view].transition} page={page}
               onDashboardChange={settings => commit(current => editDashboardRotation(current, view, settings), view)}

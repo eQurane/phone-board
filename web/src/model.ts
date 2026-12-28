@@ -2,6 +2,9 @@ import { defaultPageCanvas, isPageCanvas, type PageCanvas } from './page-canvas.
 import { isNavigationButton, navigationMetric, sameNavigationButton, type NavigationButton } from './navigation-cards.ts';
 import { isPanelScreen, type PanelScreen } from './panel-screen.ts';
 import { cardsInResponsiveOrder, isResponsiveOrder } from './responsive-layout.ts';
+import {
+  defaultDashboardNavigation, isDashboardNavigation, sameDashboardNavigation, type DashboardNavigation,
+} from './navigation-settings.ts';
 import { defaultDashboardTransition, isDashboardTransition, type DashboardTransition } from './transition-settings.ts';
 
 export type Metric = string;
@@ -61,7 +64,12 @@ export type Page = {
   responsiveOrder?: string[];
   rotation?: PageRotation;
 };
-export type Dashboard = { pages: Page[]; rotation?: DashboardRotation; transition?: DashboardTransition };
+export type Dashboard = {
+  pages: Page[];
+  rotation?: DashboardRotation;
+  navigation?: DashboardNavigation;
+  transition?: DashboardTransition;
+};
 type OrientedDashboards = { dashboards: Record<ViewOrientation, Dashboard> };
 export type Layout = OrientedDashboards & { version: number; orientation?: Orientation; monitoring?: Monitoring };
 export type MetricDescriptor = {
@@ -259,6 +267,7 @@ export function isLayout(value: unknown): value is Layout {
     const dashboard = (value.dashboards as Record<string, unknown>)[view];
     if (!isObject(dashboard) || !Array.isArray(dashboard.pages)
       || (dashboard.rotation !== undefined && !isDashboardRotation(dashboard.rotation))
+      || (dashboard.navigation !== undefined && !isDashboardNavigation(dashboard.navigation))
       || (dashboard.transition !== undefined && !isDashboardTransition(dashboard.transition))
       || dashboard.pages.length === 0 || dashboard.pages.length > pageLimit) return false;
     const dashboardPageIds = new Set<string>();
@@ -499,9 +508,9 @@ function pagesChanged(current: Page, previous: Page): boolean {
 
 function dashboardsChanged(current: Dashboard, previous: Dashboard): boolean {
   if (current === previous) return false;
-  const { pages, ...settings } = current;
-  const { pages: previousPages, ...previousSettings } = previous;
-  return pages.length !== previousPages.length || pages.some((page, index) => pagesChanged(page, previousPages[index]))
+  const { pages, navigation, ...settings } = current;
+  const { pages: previousPages, navigation: previousNavigation, ...previousSettings } = previous;
+  return !sameDashboardNavigation(navigation, previousNavigation) || pages.length !== previousPages.length || pages.some((page, index) => pagesChanged(page, previousPages[index]))
     || JSON.stringify(settings) !== JSON.stringify(previousSettings);
 }
 
@@ -529,6 +538,14 @@ export function editCards(draft: Draft, view: ViewOrientation, update: (cards: C
     ? { responsiveOrder: cardsInResponsiveOrder(cards, page.responsiveOrder).map(card => card.id) } : {};
   const edited = { ...page, cards, ...responsiveOrder };
   return editDashboard(draft, view, draft.dashboards[view].pages.map(item => item === page ? edited : item));
+}
+
+export function editDashboardNavigation(draft: Draft, view: ViewOrientation, changes: Partial<DashboardNavigation>): Draft {
+  const { navigation: previous = defaultDashboardNavigation, ...settings } = draft.dashboards[view];
+  const navigation = { ...previous, ...changes };
+  if (!isDashboardNavigation(navigation) || sameDashboardNavigation(navigation, previous)) return draft;
+  const dashboard = sameDashboardNavigation(navigation) ? settings : { ...settings, navigation };
+  return { ...draft, dashboards: { ...draft.dashboards, [view]: dashboard } };
 }
 
 export function editDashboardRotation(draft: Draft, view: ViewOrientation, changes: Partial<DashboardRotation>): Draft {
@@ -614,9 +631,10 @@ export function receiveLayout(draft: Draft | null, saved: Layout): Draft {
 
 function mergeDashboard(before: Dashboard, edited: Dashboard, latest: Dashboard): Dashboard {
   if (!dashboardsChanged(edited, before)) return latest;
-  const { pages, transition, ...settings } = edited;
-  const { pages: previousPages, transition: previousTransition, ...previousSettings } = before;
-  const { pages: latestPages, transition: latestTransition, ...latestSettings } = latest;
+  const { pages, navigation, transition, ...settings } = edited;
+  const { pages: previousPages, navigation: previousNavigation, transition: previousTransition, ...previousSettings } = before;
+  const { pages: latestPages, navigation: latestNavigation, transition: latestTransition, ...latestSettings } = latest;
+  const mergedNavigation = sameDashboardNavigation(navigation, previousNavigation) ? latestNavigation : navigation;
   const byId = new Map(previousPages.map(page => [page.id, page]));
   const changed = new Map(pages.map(page => [page.id, page]));
   const remote = new Map(latestPages.map(page => [page.id, page]));
@@ -640,6 +658,7 @@ function mergeDashboard(before: Dashboard, edited: Dashboard, latest: Dashboard)
     && transition?.durationMs === previousTransition?.durationMs ? latestTransition : transition;
   return {
     ...(JSON.stringify(settings) === JSON.stringify(previousSettings) ? latestSettings : settings),
+    ...(mergedNavigation && { navigation: mergedNavigation }),
     ...(mergedTransition && { transition: mergedTransition }),
     pages: ordered.length ? ordered.slice(0, pageLimit) : [pages[0]],
   };

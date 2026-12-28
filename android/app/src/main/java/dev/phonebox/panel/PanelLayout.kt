@@ -35,6 +35,7 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
                 val pageIds = mutableSetOf<String>()
                 for (orientation in listOf("portrait", "landscape")) {
                     val dashboard = dashboards.getJSONObject(orientation)
+                    checkDashboardNavigation(dashboard)
                     if (dashboard.has("rotation")) {
                         val rotation = dashboard.getJSONObject("rotation")
                         val hasPause = rotation.has("interactionPauseSeconds")

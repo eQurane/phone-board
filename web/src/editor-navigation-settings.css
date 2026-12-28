@@ -1,0 +1,5 @@
+.navigation-settings { color: var(--muted); font-size: 13px; }
+.navigation-settings summary { width: fit-content; color: #e0e5e9; cursor: pointer; }
+.navigation-settings > label, .navigation-option { display: flex; align-items: center; gap: 7px; margin-block: 7px; }
+.navigation-option { justify-content: space-between; }
+.navigation-option select { min-width: 0; max-width: 65%; }
