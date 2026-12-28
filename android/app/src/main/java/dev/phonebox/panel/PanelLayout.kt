@@ -57,9 +57,12 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
                     }
                     val pages = dashboard.getJSONArray("pages")
                     if (pages.length() !in 1..32) throw JSONException("Invalid page count")
+                    val dashboardPageIds = mutableSetOf<String>()
+                    for (index in 0 until pages.length()) {
+                        dashboardPageIds.add(checkId(pages.getJSONObject(index), pageIds))
+                    }
                     for (index in 0 until pages.length()) {
                         val page = pages.getJSONObject(index)
-                        checkId(page, pageIds)
                         val name = page.opt("name") as? String ?: throw JSONException("Missing page name")
                         if (name.isBlank() || name.codePointCount(0, name.length) > 64 ||
                             name.any { Character.isISOControl(it) }) throw JSONException("Invalid page name")
@@ -73,7 +76,7 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
                             }
                         }
                         val cards = page.getJSONArray("cards")
-                        checkCards(cards, cardIds, allowEmpty = true)
+                        checkCards(cards, cardIds, allowEmpty = true, pageIds = dashboardPageIds)
                         checkResponsiveOrder(page, cards)
                     }
                 }
@@ -85,18 +88,20 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
             return PanelLayout(version, json)
         }
 
-        private fun checkId(item: JSONObject, seen: MutableSet<String>) {
+        private fun checkId(item: JSONObject, seen: MutableSet<String>): String {
             val id = item.opt("id") as? String ?: throw JSONException("Missing identifier")
             if (!identifier.matches(id) || !seen.add(id)) throw JSONException("Invalid or duplicate identifier")
+            return id
         }
 
-        private fun checkCards(cards: JSONArray, seen: MutableSet<String>, allowEmpty: Boolean) {
+        private fun checkCards(cards: JSONArray, seen: MutableSet<String>, allowEmpty: Boolean, pageIds: Set<String>? = null) {
             if (cards.length() > 12 || (!allowEmpty && cards.length() == 0)) throw JSONException("Invalid card count")
             for (index in 0 until cards.length()) {
                 val card = cards.getJSONObject(index)
                 checkId(card, seen)
                 if (card.opt("metric") !is String || card.opt("label") !is String ||
                     card.opt("color") !is String || card.opt("bar") !is Boolean) throw JSONException("Invalid card")
+                checkNavigationCard(card, pageIds)
             }
         }
     }

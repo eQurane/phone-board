@@ -37,7 +37,7 @@ export function PageCanvasView({ canvas, children, onWorkAreaChange, onWarningsC
         '.metric-label, .metric-value, .metric-unit, .metric-detail, .metric-rows, .media-track-text > *, .media-channel-label',
       )].some(element => element.getClientRects().length > 0
         && parseFloat(getComputedStyle(element).fontSize) * narrowScale < 10);
-      const controls = [...content.current.querySelectorAll<HTMLElement>('.media-button, input[type="range"]')]
+      const controls = [...content.current.querySelectorAll<HTMLElement>('.media-button, .navigation-card, input[type="range"]')]
         .some(element => element.getClientRects().length > 0
           && Math.min(element.offsetWidth * scaleX, element.offsetHeight * scaleY) < 24);
       onWarningsChange({ text, controls });

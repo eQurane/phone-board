@@ -106,8 +106,8 @@ function displayedPageIds() {
     : [pageIds[snapshot.view]];
 }
 
-function displayedCardViews(pageIds = displayedPageIds()) {
-  return [...cardViews.values()].filter(card => card.orientation === snapshot.view && pageIds.includes(card.pageId));
+function displayedCardViews(pages = displayedPageIds()) {
+  return [...cardViews.values()].filter(card => card.orientation === snapshot.view && pages.includes(card.pageId));
 }
 
 function syncVisibility() {
@@ -295,7 +295,7 @@ function Panel() {
     {layout && dashboard && <PagedDashboard key={view} pages={dashboard.pages} pageId={pageForView(layout, view, pageId).id}
       onPageSelect={id => selectPage(id)} pinned={pinned} transition={dashboard.transition}
       transitionDirection={transitionDirection} onTransitionChange={reportTransition}
-      onTogglePin={dashboard.rotation?.enabled || pinned ? togglePin : undefined} landscape={view === 'landscape'}
+      onTogglePin={togglePin} showPinControl={dashboard.rotation?.enabled || pinned} landscape={view === 'landscape'}
       monitoring={layout.monitoring} metrics={metrics} media={media}
       mediaControls={controls} observeMetric={observeMetric} onWorkAreaChange={reportWorkArea} />}
   </main>;

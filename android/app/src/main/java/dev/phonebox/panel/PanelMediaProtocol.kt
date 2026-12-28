@@ -56,7 +56,8 @@ internal object PanelMediaProtocol {
         val cards = layout.firstPageCards(landscape)
         for (index in 0 until cards.length()) {
             val card = cards.getJSONObject(index)
-            if (!card.getString("metric").startsWith("media.")) ids.put(card.getString("id"))
+            val metric = card.getString("metric")
+            if (!metric.startsWith("media.") && metric != "navigation.button") ids.put(card.getString("id"))
         }
         return visibilityMessage(layout.version, true, ids)
     }

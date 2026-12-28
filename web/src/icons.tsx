@@ -24,6 +24,9 @@ const paths = {
   chevron: <path d="m9 18 6-6-6-6"/>,
   ellipsis: <><circle cx="5" cy="12" r=".8"/><circle cx="12" cy="12" r=".8"/><circle cx="19" cy="12" r=".8"/></>,
   down: <path d="m6 9 6 6 6-6"/>,
+  arrowRight: <path d="M5 12h14m-6-6 6 6-6 6"/>,
+  arrowLeft: <path d="M19 12H5m6 6-6 6 6 6"/>,
+  pin: <path d="M9 3h6l-1 6 3 4v2H7v-2l3-4-1-6ZM12 15v6"/>,
   arrowUp: <path d="M12 19V5m-6 6 6-6 6 6"/>,
   arrowDown: <path d="M12 5v14m-6-6 6 6 6-6"/>,
   send: <><path d="M21 3 3 10l7 3 3 8 8-18ZM10 13l5-5"/></>,
@@ -43,6 +46,7 @@ const paths = {
 export type IconName = keyof typeof paths;
 
 export function metricIcon(metric: string, group?: string): IconName {
+  if (metric === 'navigation.button') return 'arrowRight';
   if (metric === 'media.player') return 'music';
   if (metric === 'media.mixer') return 'mixer';
   if (metric === 'media.spectrum') return 'spectrum';

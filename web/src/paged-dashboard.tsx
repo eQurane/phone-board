@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties, type PointerEvent } from 'react';
 import { Dashboard } from './dashboard';
+import { runNavigationButton } from './navigation-cards';
 import type { Page } from './model';
 import { createPageSwipe, type PageTransition, type SwipePreview } from './swipe-navigation';
 import { defaultDashboardTransition, type DashboardTransition } from './transition-settings';
@@ -40,6 +41,7 @@ type DisplayedSelection = {
   pages: readonly Page[];
   page: Page;
   swipeTargetId?: string;
+  buttonTarget?: { id: string; direction: PageTransition['direction'] };
   animation?: AnimatedTransition;
 };
 
@@ -51,10 +53,11 @@ function pageDirection(pages: readonly Page[], source: Page, target: Page): Page
   return to > from ? 'next' : 'previous';
 }
 
-export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePin, onTransitionChange,
+export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePin, showPinControl = true, onTransitionChange,
   transition = defaultDashboardTransition, transitionDirection, ...dashboard }:
-  PageSelection & Omit<ComponentProps<typeof Dashboard>, 'cards' | 'navigation' | 'canvas' | 'responsiveOrder' | 'onResponsiveReorder'> & {
+  PageSelection & Omit<ComponentProps<typeof Dashboard>, 'cards' | 'navigation' | 'canvas' | 'onNavigationButton' | 'navigationPinned' | 'responsiveOrder' | 'onResponsiveReorder'> & {
     onTransitionChange?: ReportTransition;
+    showPinControl?: boolean;
     transition?: DashboardTransition;
     transitionDirection?: PageTransition['direction'];
   }) {
@@ -68,7 +71,8 @@ export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePi
   if (selection.pages !== pages || selection.page !== page) {
     const animation = selection.pages === pages && selection.swipeTargetId !== page.id && transition.effect !== 'none'
       ? { ...transition, sourcePageId: selection.page.id, targetPageId: page.id,
-        direction: transitionDirection ?? pageDirection(pages, selection.page, page) }
+        direction: selection.buttonTarget?.id === page.id ? selection.buttonTarget.direction
+          : transitionDirection ?? pageDirection(pages, selection.page, page) }
       : undefined;
     // Keep the old keyed layer mounted when the parent changes the selected page.
     setSelection({ pages, page, animation });
@@ -122,8 +126,9 @@ export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePi
     endSwipe(complete ? gesture.recognizer.finish(event) : undefined);
   }
 
-  function select(id: string) {
+  function select(id: string, direction?: PageTransition['direction']) {
     endSwipe();
+    if (direction) setSelection(current => ({ ...current, buttonTarget: { id, direction } }));
     onPageSelect(id);
   }
 
@@ -184,9 +189,12 @@ export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePi
           }
         }}>
         <Dashboard {...dashboard} cards={layer.page.cards} canvas={layer.page.canvas} responsiveOrder={layer.page.responsiveOrder}
+          navigationPinned={!!pinned} onNavigationButton={button => runNavigationButton(
+            button, pages, layer.page.id, { select, togglePin: onTogglePin },
+          )}
           onWorkAreaChange={layer.page.id === page.id ? dashboard.onWorkAreaChange : undefined} />
       </div>)}
     </div>
-    <PageNavigation pages={pages} pageId={page.id} onPageSelect={select} pinned={pinned} onTogglePin={onTogglePin} />
+    <PageNavigation pages={pages} pageId={page.id} onPageSelect={select} pinned={pinned} onTogglePin={showPinControl ? onTogglePin : undefined} />
   </div>;
 }

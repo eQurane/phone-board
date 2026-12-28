@@ -161,7 +161,7 @@ impl Plan {
             }
         }
         for card in layout.all_cards() {
-            if card.metric.starts_with("media.") {
+            if !card.is_monitored() {
                 continue;
             }
             let key = card.key();

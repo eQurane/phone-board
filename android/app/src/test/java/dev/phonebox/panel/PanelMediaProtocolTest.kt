@@ -77,7 +77,7 @@ class PanelMediaProtocolTest {
     @Test
     fun fallbackVisibilityUsesTheFirstPageOfTheCurrentDashboard() {
         val json = JSONObject("""
-            {"dashboards":{"portrait":{"pages":[{"cards":[{"id":"cpu","metric":"cpu"}]},
+            {"dashboards":{"portrait":{"pages":[{"cards":[{"id":"cpu","metric":"cpu"},{"id":"next","metric":"navigation.button"}]},
             {"cards":[{"id":"ram","metric":"ram"}]}]},"landscape":{"pages":[{"cards":[]}]}}}
         """.trimIndent())
         val layout = PanelLayout(12L, json)
