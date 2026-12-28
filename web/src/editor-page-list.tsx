@@ -9,6 +9,8 @@ type PageListProps = {
   selected?: string;
   disabled: boolean;
   onSelect: (id: string) => void;
+  canOpenOnPhone: (id: string) => boolean;
+  onOpenOnPhone: (id: string) => void;
   onAdd: () => void;
   onRename: (id: string, name: string) => void;
   onMove: (id: string, index: number) => void;
@@ -18,7 +20,7 @@ type PageListProps = {
   onRemove: (id: string) => void;
 };
 
-export function PageList({ pages, selected, disabled, onSelect, onAdd, onRename, onMove,
+export function PageList({ pages, selected, disabled, onSelect, canOpenOnPhone, onOpenOnPhone, onAdd, onRename, onMove,
   onDuplicate, copyDestinationFull, onCopy, onRemove }: PageListProps) {
   const [renaming, setRenaming] = useState<string>();
   const [name, setName] = useState('');
@@ -125,6 +127,10 @@ export function PageList({ pages, selected, disabled, onSelect, onAdd, onRename,
             </button>
           </div>
           {expanded && <div className="page-menu" id={`editor-page-actions-${page.id}`}>
+            <button type="button" disabled={!canOpenOnPhone(page.id)} onClick={() => {
+              setMenu(undefined);
+              onOpenOnPhone(page.id);
+            }}>Открыть на телефоне</button>
             <button type="button" onClick={() => startRename(page)}>Переименовать</button>
             <button type="button" disabled={full} onClick={() => {
               setMenu(undefined);

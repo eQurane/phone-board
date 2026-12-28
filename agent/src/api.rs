@@ -1,8 +1,9 @@
 use crate::{
     controller::{Input, Request as MediaRequest},
     monitor::Metrics,
+    panel_screen::Orientation,
     profile::{self, Layout, MAX_LAYOUT_BYTES, PANEL_PROTOCOL},
-    App,
+    App, Data,
 };
 use axum::{
     extract::{
@@ -53,6 +54,7 @@ pub fn editor(app: App) -> Router {
             "/api/publish",
             post(publish).layer(DefaultBodyLimit::max(MAX_LAYOUT_BYTES)),
         )
+        .route("/api/open-page", post(open_page))
         .route("/api/approve", post(approve))
         .route("/api/revoke", post(revoke))
         .route_layer(middleware::from_fn_with_state(app.clone(), editor_auth));
@@ -130,6 +132,7 @@ async fn state(State(app): State<App>) -> Json<Value> {
     Json(
         json!({"layout":s.layout,"metrics":*app.metrics.borrow(),"adb":s.adb,"paired":s.paired.is_some(),"connected":s.connected,"pending":pending,
             "panelProtocol":s.panel_protocol,"panelVisible":s.viewport.as_ref().map(|v|v.visible),"screen":s.screen,
+            "panelSession":s.connected.then(|| *app.session.borrow()),
             "media":*app.controller.state.borrow(),"catalog":crate::catalog::all().map(|d|d.wire()).collect::<Vec<_>>()}),
     )
 }
@@ -158,6 +161,70 @@ async fn publish(State(app): State<App>, Json(mut layout): Json<Layout>) -> Repl
     let _ = app.wake.try_send(());
     Ok(Json(json!({"version":s.layout.version})))
 }
+const PANEL_UNAVAILABLE: Error = (StatusCode::CONFLICT, "Панель телефона недоступна");
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenPage {
+    session: u64,
+    version: u64,
+    orientation: Orientation,
+    page_id: String,
+}
+
+impl OpenPage {
+    fn check(&self, data: &Data, session: u64) -> Result<(), Error> {
+        if self.session != session
+            || data.panel_protocol != Some(PANEL_PROTOCOL)
+            || !data.streaming()
+        {
+            return Err(PANEL_UNAVAILABLE);
+        }
+        if self.version != data.layout.version {
+            return Err((
+                StatusCode::CONFLICT,
+                "Версия опубликованного макета изменилась",
+            ));
+        }
+        if data.screen.as_ref().map(|screen| screen.orientation) != Some(self.orientation) {
+            return Err((
+                StatusCode::CONFLICT,
+                "Проверьте текущую ориентацию телефона",
+            ));
+        }
+        let dashboard = match self.orientation {
+            Orientation::Portrait => &data.layout.dashboards.portrait,
+            Orientation::Landscape => &data.layout.dashboards.landscape,
+        };
+        if !dashboard.pages.iter().any(|page| page.id == self.page_id) {
+            return Err((
+                StatusCode::NOT_FOUND,
+                "Страница отсутствует в опубликованном макете",
+            ));
+        }
+        Ok(())
+    }
+
+    fn message(self) -> Message {
+        Message::Text(
+            json!({"type":"openPage","version":self.version,"orientation":self.orientation,"pageId":self.page_id})
+                .to_string()
+                .into(),
+        )
+    }
+}
+
+async fn open_page(State(app): State<App>, Json(command): Json<OpenPage>) -> Reply {
+    let data = app.data.lock().await;
+    command.check(&data, *app.session.borrow())?;
+    data.page_commands
+        .as_ref()
+        .ok_or(PANEL_UNAVAILABLE)?
+        .try_send(command)
+        .map_err(|_| PANEL_UNAVAILABLE)?;
+    Ok(Json(json!({})))
+}
+
 #[derive(Deserialize)]
 struct Pair {
     token: String,
@@ -234,6 +301,7 @@ async fn revoke(State(app): State<App>) -> Reply {
     s.pending = None;
     s.connected = false;
     s.panel_protocol = None;
+    s.page_commands = None;
     s.viewport = None;
     s.screen = None;
     let _ = app.wake.try_send(());
@@ -343,6 +411,8 @@ async fn next_frame(frames: &mut Option<Frames>) -> Option<Message> {
 async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u8) {
     // Subscribe before waking the sampler: static sources only emit once.
     let mut metrics = app.metrics.subscribe();
+    // Only this stream receives its commands. Reconnect starts with an empty channel.
+    let (page_commands, mut page_requests) = tokio::sync::mpsc::channel(1);
     let (mut generation, id) = {
         let mut s = app.data.lock().await;
         if s.paired.as_ref() != Some(&hash) || panel_protocol < s.layout.protocol() {
@@ -351,6 +421,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
         app.session.send_modify(|n| *n += 1);
         s.connected = true;
         s.panel_protocol = Some(panel_protocol);
+        s.page_commands = Some(page_commands);
         s.viewport = None;
         s.screen = None;
         let _ = app.wake.try_send(());
@@ -385,6 +456,10 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
                 if !app.data.lock().await.layout.has("media.spectrum") ||
                     (reports_visibility && visible_version!=Some(*app.version.borrow())) {frames=None;}
                 Some(revision(*version.borrow_and_update()))
+            },
+            Some(command)=page_requests.recv()=>{
+                let data=app.data.lock().await;
+                command.check(&data, *generation.borrow()).ok().map(|()| command.message())
             },
             Some((id,ok))=acks.recv()=>Some(ack(id,ok)),
             _=media.changed(), if panel_protocol>=3 && (!reports_visibility || visible_version==Some(*app.version.borrow()))=>{
@@ -461,6 +536,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
     if *app.session.borrow() == id {
         s.connected = false;
         s.panel_protocol = None;
+        s.page_commands = None;
         s.viewport = None;
         s.screen = None;
         let _ = app.wake.try_send(());

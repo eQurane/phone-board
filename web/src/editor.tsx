@@ -272,6 +272,21 @@ function Editor() {
     }));
   }
 
+  function canOpenOnPhone(id: string): boolean {
+    return !!agent && phoneScreen?.orientation === view && agent.panelVisible === true && agent.panelSession != null
+      && (agent.panelProtocol ?? 0) >= panelProtocol && agent.layout.dashboards[view].pages.some(item => item.id === id);
+  }
+
+  async function openOnPhone(id: string) {
+    if (!canOpenOnPhone(id) || !agent || agent.panelSession == null) return;
+    setNotice(undefined);
+    try {
+      await client.openPage(agent.layout.version, view, id, agent.panelSession);
+    } catch (error) {
+      setNotice({ text: errorText(error, 'Не удалось открыть страницу на телефоне.'), error: true });
+    }
+  }
+
   async function publish() {
     if (!draft || !canPublish || publishRequest.current) return;
     const sent = layoutForPublication(draft);
@@ -383,6 +398,7 @@ function Editor() {
             </div>
             <PageList key={view} pages={pages} selected={pageId} onSelect={selectPage} onAdd={createPage}
               disabled={!draft} onDuplicate={duplicatePage} onCopy={setCopyPageId}
+              canOpenOnPhone={canOpenOnPhone} onOpenOnPhone={id => void openOnPhone(id)}
               copyDestinationFull={copyDestinationPages.length >= pageLimit}
               onRename={(id, name) => commit(current => renamePage(current, view, id, name), view)}
               onMove={(id, index) => commit(current => movePage(current, view, id, index), view)}

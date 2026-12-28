@@ -1,4 +1,4 @@
-import { isAgentState, type AgentState, type Layout } from './model';
+import { isAgentState, type AgentState, type Layout, type ViewOrientation } from './model';
 
 const storageKey = 'phone-box-editor-token';
 
@@ -44,5 +44,7 @@ export function agentClient(token: string) {
     approve: (code: string) => post('approve', { code }),
     revoke: () => post('revoke', {}),
     publish: (layout: Layout) => post('publish', layout),
+    openPage: (version: number, orientation: ViewOrientation, pageId: string, session: number) =>
+      post('open-page', { version, orientation, pageId, session }),
   };
 }

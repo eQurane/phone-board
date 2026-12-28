@@ -122,6 +122,7 @@ export type AgentState = {
   pending: Pending | null;
   catalog?: MetricDescriptor[];
   panelProtocol?: number | null;
+  panelSession?: number | null;
   panelVisible?: boolean | null;
   screen?: PanelScreen | null;
 };
@@ -132,6 +133,7 @@ export type PanelUpdate =
   | { type: 'media'; media: MediaState }
   | { type: 'spectrum'; bins: number[] }
   | { type: 'ack'; id: number; ok: boolean }
+  | { type: 'openPage'; version: number; orientation: ViewOrientation; pageId: string }
   | { type: 'offline' }
   | { type: 'foreground' };
 
@@ -409,6 +411,7 @@ export function isAgentState(value: unknown): value is AgentState {
     && typeof value.adb === 'string' && typeof value.paired === 'boolean' && typeof value.connected === 'boolean'
     && (value.catalog === undefined || isCatalog(value.catalog))
     && (value.panelVisible == null || typeof value.panelVisible === 'boolean')
+    && (value.panelSession == null || (Number.isSafeInteger(value.panelSession) && Number(value.panelSession) > 0))
     && (value.screen == null || isPanelScreen(value.screen))
     && (value.panelProtocol == null || (Number.isSafeInteger(value.panelProtocol) && Number(value.panelProtocol) > 0))
     && (value.pending === null || (isObject(value.pending)
@@ -467,6 +470,10 @@ export function parsePanelUpdate(data: unknown): PanelUpdate | null {
   if (!isObject(value)) return null;
   if (value.type === 'offline') return { type: 'offline' };
   if (value.type === 'foreground') return { type: 'foreground' };
+  if (value.type === 'openPage' && typeof value.version === 'number' && Number.isSafeInteger(value.version) && value.version > 0
+    && (value.orientation === 'portrait' || value.orientation === 'landscape') && isId(value.pageId)) {
+    return { type: 'openPage', version: value.version, orientation: value.orientation, pageId: value.pageId };
+  }
   if (value.type === 'layout') {
     const layout = readLayout(value.layout);
     return layout ? { type: 'layout', layout } : null;

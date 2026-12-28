@@ -49,6 +49,7 @@ struct Data {
     adb: String,
     connected: bool,
     panel_protocol: Option<u8>,
+    page_commands: Option<tokio::sync::mpsc::Sender<api::OpenPage>>,
     last_editor: Option<Instant>,
 }
 impl Data {
@@ -112,6 +113,7 @@ async fn run(headless: bool) -> Result<()> {
             pending: None,
             connected: false,
             panel_protocol: None,
+            page_commands: None,
             last_editor: None,
             adb: if manual {
                 "ADB отключён"
