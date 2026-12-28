@@ -185,6 +185,46 @@ impl Plan {
         plan
     }
 }
+// A publication can arrive mid-swipe. Keep sampling shared keys without granting
+// the previous viewport permission to stream data for the new version.
+#[derive(Default)]
+struct PublicationGrace {
+    session: u64,
+    visible: BTreeSet<String>,
+    deadline: Option<u64>,
+}
+
+impl PublicationGrace {
+    fn plan(&mut self, layout: &Layout, screen: Screen<'_>, session: u64, now: u64) -> Plan {
+        let mut plan = Plan::new(layout, screen);
+        match screen {
+            Screen::Panel(view) if view.visible => {
+                self.session = session;
+                self.deadline = None;
+                self.visible = layout
+                    .all_cards()
+                    .filter(|card| card.is_monitored() && view.cards.contains(&card.id))
+                    .map(|card| card.key())
+                    .filter(|key| plan.active.contains_key(key))
+                    .collect();
+            }
+            Screen::Waiting if self.session == session && !self.visible.is_empty() => {
+                // Two seconds for the longest animation and one for the viewport report.
+                let deadline = *self.deadline.get_or_insert(now + 3000);
+                self.visible.retain(|key| {
+                    now < deadline && plan.selected.contains(key) && !plan.disabled.contains(key)
+                });
+                for key in &self.visible {
+                    plan.active
+                        .insert(key.clone(), layout.monitoring.interval(key));
+                }
+            }
+            _ => *self = Self::default(),
+        }
+        plan
+    }
+}
+
 #[derive(Default)]
 struct Schedule {
     // period and next deadline, in monotonic milliseconds.
@@ -268,6 +308,7 @@ impl Store {
 pub fn run(app: App, quit: watch::Receiver<bool>, wake: Receiver<()>) {
     let mut sampler = Sampler::default();
     let mut schedule = Schedule::default();
+    let mut grace = PublicationGrace::default();
     let mut store = Store::default();
     let epoch = Instant::now();
     let clock = || epoch.elapsed().as_millis() as u64;
@@ -287,7 +328,7 @@ pub fn run(app: App, quit: watch::Receiver<bool>, wake: Receiver<()>) {
             } else {
                 Screen::Disconnected
             };
-            Plan::new(&s.layout, screen)
+            grace.plan(&s.layout, screen, *app.session.borrow(), clock())
         };
         let active = plan.active.keys().cloned().collect::<BTreeSet<_>>();
         let now = clock();
@@ -361,6 +402,56 @@ mod tests {
         assert!(!awaiting.display);
         assert_eq!(ids(&awaiting), ["cpu", "net.rx"]);
         assert_eq!(ids(&Plan::new(&l, Screen::Disconnected)), ["cpu", "net.rx"]);
+    }
+
+    #[test]
+    fn publication_keeps_only_shared_visible_measurements_for_three_seconds() {
+        let mut layout = Layout::default();
+        let view = Viewport {
+            visible: true,
+            cards: ["cpu".into(), "ram".into()].into(),
+        };
+        let mut grace = PublicationGrace::default();
+        let before = grace.plan(&layout, Screen::Panel(&view), 1, 0);
+        assert_eq!(ids(&before), ["cpu", "ram"]);
+        layout.version += 1;
+        layout.monitoring.rules.insert(
+            "ram".into(),
+            Rule {
+                mode: Mode::Off,
+                interval_ms: None,
+            },
+        );
+        let mut gpu = layout.dashboards.portrait.pages[0].cards[0].clone();
+        gpu.metric = "gpu".into();
+        gpu.id = "new".into();
+        layout.dashboards.portrait.pages[0].cards.push(gpu);
+        let pending = grace.plan(&layout, Screen::Waiting, 1, 100);
+        assert_eq!(ids(&pending), ["cpu"]);
+        assert!(!pending.display);
+        layout.version += 1;
+        assert_eq!(ids(&grace.plan(&layout, Screen::Waiting, 1, 3099)), ["cpu"]);
+        assert!(grace
+            .plan(&layout, Screen::Waiting, 1, 3100)
+            .active
+            .is_empty());
+
+        grace.plan(&layout, Screen::Panel(&view), 1, 3200);
+        assert!(grace
+            .plan(&layout, Screen::Waiting, 2, 3201)
+            .active
+            .is_empty());
+        grace.plan(&layout, Screen::Panel(&view), 2, 3300);
+        for dashboard in [
+            &mut layout.dashboards.portrait,
+            &mut layout.dashboards.landscape,
+        ] {
+            dashboard.pages[0].cards.retain(|card| card.metric != "cpu");
+        }
+        assert!(grace
+            .plan(&layout, Screen::Waiting, 2, 3301)
+            .active
+            .is_empty());
     }
 
     #[test]
