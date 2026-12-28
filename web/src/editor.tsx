@@ -5,7 +5,7 @@ import { Dashboard } from './dashboard';
 import { NavigationCardFields, RemoveLinkedPageDialog, navigationOption } from './editor-navigation-cards';
 import { defaultNavigationButton, navigationMetric } from './navigation-cards';
 import { PageCanvasSettings } from './editor-page-canvas';
-import { PageList } from './editor-page-list';
+import { CopyPageDialog, PageList } from './editor-page-list';
 import { defaultPageCanvas, phoneCanvasSize } from './page-canvas';
 import type { CanvasWarnings } from './page-canvas-view';
 import { EditorPreviewScreen } from './editor-preview-screen';
@@ -13,7 +13,10 @@ import { arrangeCards, clampRect } from './geometry';
 import { Icon, metricIcon } from './icons';
 import { MonitoringDialog } from './monitoring-dialog';
 import { cardsInResponsiveOrder } from './responsive-layout';
-import { addPage, clonePage, countPageLinks, insertPage, movePage, moveResponsiveCard, removePage, renamePage, type PageLinkResolution } from './page-operations';
+import {
+  addPage, clonePage, copyPageToOrientation, countPageLinks, insertPage, movePage, moveResponsiveCard, removePage, renamePage,
+  type PageCopyMode, type PageLinkResolution,
+} from './page-operations';
 import { RotationSettings } from './rotation-settings';
 import {
   cardLimit, colors, confirmPublication, defaultMonitoring, descriptorLabel, editCards,
@@ -41,6 +44,7 @@ function Editor() {
   const [showGrid, setShowGrid] = useState(true);
   const [snap, setSnap] = useState(true);
   const [removePageId, setRemovePageId] = useState<string>();
+  const [copyPageId, setCopyPageId] = useState<string>();
   const [showPairing, setShowPairing] = useState(false);
   const [showMonitoring, setShowMonitoring] = useState(false);
   const [publishing, setPublishing] = useState(false);
@@ -93,6 +97,9 @@ function Editor() {
   const page = draft ? pageForView(draft, view, pageSelection[view]) : undefined;
   const pageId = page?.id;
   const deletingPage = pages.find(candidate => candidate.id === removePageId);
+  const copyingPage = pages.find(candidate => candidate.id === copyPageId);
+  const copyTarget = landscape ? 'portrait' : 'landscape';
+  const copyDestinationPages = draft?.dashboards[copyTarget].pages ?? [];
   const cards = page?.cards ?? [];
   const canvas = page?.canvas ?? defaultPageCanvas(view);
   const responsive = canvas.mode === 'responsive';
@@ -123,7 +130,7 @@ function Editor() {
   }, [picker]);
 
   useEffect(() => {
-    if (picker || showMonitoring || showPairing || deletingPage) return;
+    if (picker || showMonitoring || showPairing || deletingPage || copyingPage) return;
     function onKey(event: KeyboardEvent) {
       if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.defaultPrevented) return;
       if (event.target instanceof HTMLElement
@@ -135,7 +142,7 @@ function Editor() {
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [picker, showMonitoring, showPairing, deletingPage]);
+  }, [picker, showMonitoring, showPairing, deletingPage, copyingPage]);
 
   function travel(direction: 'undo' | 'redo') {
     editGroup.current.active = undefined;
@@ -164,6 +171,21 @@ function Editor() {
     const copy = clonePage(source, crypto.randomUUID(), () => crypto.randomUUID());
     commit(current => insertPage(current, view, copy, id), view);
     selectPage(copy.id);
+  }
+
+  function confirmCopyPage(mode: PageCopyMode) {
+    if (!copyingPage || copyDestinationPages.length >= pageLimit) return;
+    const copy = copyPageToOrientation(
+      copyingPage, view, mode, copyDestinationPages, crypto.randomUUID(), () => crypto.randomUUID(),
+    );
+    setCopyPageId(undefined);
+    editGroup.current.active = undefined;
+    setHistory(current => {
+      const next = recordEdit(current, currentDraft => insertPage(currentDraft, copyTarget, copy), copyTarget);
+      return next === current ? current : { ...next, view: copyTarget };
+    });
+    setPageSelection(current => ({ ...current, [copyTarget]: copy.id }));
+    setNotice(undefined);
   }
 
   function requestRemovePage(id: string) {
@@ -359,7 +381,8 @@ function Editor() {
               </button>)}
             </div>
             <PageList key={view} pages={pages} selected={pageId} onSelect={selectPage} onAdd={createPage}
-              disabled={!draft} onDuplicate={duplicatePage}
+              disabled={!draft} onDuplicate={duplicatePage} onCopy={setCopyPageId}
+              copyDestinationFull={copyDestinationPages.length >= pageLimit}
               onRename={(id, name) => commit(current => renamePage(current, view, id, name), view)}
               onMove={(id, index) => commit(current => movePage(current, view, id, index), view)}
               onRemove={requestRemovePage} />
@@ -433,6 +456,8 @@ function Editor() {
     </main>
     {deletingPage && <RemoveLinkedPageDialog page={deletingPage} destinations={pages.filter(item => item !== deletingPage)}
       links={countPageLinks(pages, deletingPage.id)} onRemove={confirmRemovePage} onClose={() => setRemovePageId(undefined)} />}
+    {copyingPage && <CopyPageDialog page={copyingPage} target={copyTarget} destinationPages={copyDestinationPages}
+      onCopy={confirmCopyPage} onClose={() => setCopyPageId(undefined)} />}
     {picker && <MetricPicker catalog={picker.mode === 'add' ? [navigationOption, ...catalog] : catalog} selected={pickerCard?.metric} add={picker.mode === 'add'}
       onChoose={chooseMetric} onClose={() => setPicker(undefined)} />}
     {showPairing && <PairingDialog agent={connected ? agent : null} pending={pending} paired={!!paired} online={!!phoneOnline}

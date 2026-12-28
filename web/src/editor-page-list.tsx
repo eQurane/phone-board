@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from './icons';
-import { isPageName, pageLimit, type Page } from './model';
+import { isPageName, pageLimit, type Page, type ViewOrientation } from './model';
+import { countUnavailableNavigationTargets } from './navigation-cards';
+import type { PageCopyMode } from './page-operations';
 
 type PageListProps = {
   pages: Page[];
@@ -11,11 +13,13 @@ type PageListProps = {
   onRename: (id: string, name: string) => void;
   onMove: (id: string, index: number) => void;
   onDuplicate: (id: string) => void;
+  copyDestinationFull: boolean;
+  onCopy: (id: string) => void;
   onRemove: (id: string) => void;
 };
 
 export function PageList({ pages, selected, disabled, onSelect, onAdd, onRename, onMove,
-  onDuplicate, onRemove }: PageListProps) {
+  onDuplicate, copyDestinationFull, onCopy, onRemove }: PageListProps) {
   const [renaming, setRenaming] = useState<string>();
   const [name, setName] = useState('');
   const [menu, setMenu] = useState<string>();
@@ -126,6 +130,11 @@ export function PageList({ pages, selected, disabled, onSelect, onAdd, onRename,
               setMenu(undefined);
               onDuplicate(page.id);
             }}>Дублировать</button>
+            <button type="button" disabled={copyDestinationFull}
+              title={copyDestinationFull ? 'В целевом дашборде уже 32 страницы' : undefined} onClick={() => {
+                setMenu(undefined);
+                onCopy(page.id);
+              }}>Копировать в другую ориентацию</button>
             <button type="button" disabled={index === 0} onClick={() => onMove(page.id, index - 1)}>Переместить выше</button>
             <button type="button" disabled={index === pages.length - 1} onClick={() => onMove(page.id, index + 1)}>Переместить ниже</button>
             <button type="button" disabled={pages.length <= 1} onClick={() => {
@@ -137,4 +146,44 @@ export function PageList({ pages, selected, disabled, onSelect, onAdd, onRename,
       })}
     </ul>
   </section>;
+}
+
+const copyModes: Record<PageCopyMode, string> = {
+  adapt: 'Адаптировать под целевой холст',
+  relative: 'Перенести относительные координаты',
+  keepCanvas: 'Сохранить исходный холст с Fit',
+};
+
+export function CopyPageDialog({ page, target, destinationPages, onCopy, onClose }: {
+  page: Page; target: ViewOrientation; destinationPages: readonly Page[];
+  onCopy: (mode: PageCopyMode) => void; onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [mode, setMode] = useState<PageCopyMode>('adapt');
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  const unavailable = countUnavailableNavigationTargets(page, destinationPages);
+  const full = destinationPages.length >= pageLimit;
+
+  return <dialog className="pair-dialog" ref={dialog} onClose={onClose} aria-labelledby="copy-page-title">
+    <div className="dialog-header">
+      <div className="dialog-icon">
+        <Icon name="phone" size={20} className={target === 'landscape' ? 'phone-landscape' : undefined} />
+      </div>
+      <button type="button" className="icon-button" aria-label="Закрыть" onClick={() => dialog.current?.close()}>
+        <Icon name="close" />
+      </button>
+    </div>
+    <h2 id="copy-page-title">Копировать страницу «{page.name}»</h2>
+    <p>Целевой дашборд — {target === 'landscape' ? 'горизонтальный' : 'вертикальный'}.</p>
+    <label className="field">Способ переноса
+      <select autoFocus value={mode} onChange={event => setMode(event.currentTarget.value as PageCopyMode)}>
+        {Object.entries(copyModes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select>
+    </label>
+    {unavailable > 0 && <p>В копии кнопки с недоступной целью ({unavailable}) будут открывать следующую страницу.</p>}
+    {full && <p>В целевом дашборде уже 32 страницы.</p>}
+    <button type="button" className="button primary-button dialog-action" disabled={full}
+      onClick={() => onCopy(mode)}>Копировать</button>
+    <button type="button" className="button dialog-action" onClick={() => dialog.current?.close()}>Отмена</button>
+  </dialog>;
 }
