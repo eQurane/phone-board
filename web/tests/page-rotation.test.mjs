@@ -221,3 +221,24 @@ test('unpins after explicit unpinning or a manual navigation and waits the confi
   assert.equal(rotation.isPinned(), false);
   assert.equal(rotation.remainingMs(), 3_600_000);
 });
+
+test('gives a new page its display time after a longer page transition ends', context => {
+  const { clock, after } = panelClock(context);
+  const dashboard = { rotation: { enabled: true }, pages: [page('a', true, 1), page('b', true, 1)] };
+  const visited = [];
+  const rotation = createPageRotation(id => {
+    visited.push(id);
+    rotation.setTransitioning(true);
+    rotation.update(dashboard, id, true);
+  }, clock);
+  rotation.update(dashboard, 'a', true);
+  after(1000);
+  assert.deepEqual(visited, ['b']);
+  after(2000);
+  assert.deepEqual(visited, ['b']);
+  rotation.setTransitioning(false);
+  after(999);
+  assert.deepEqual(visited, ['b']);
+  after(1);
+  assert.deepEqual(visited, ['b', 'a']);
+});

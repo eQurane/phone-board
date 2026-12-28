@@ -50,3 +50,18 @@ test('rejects unsupported navigation options for either orientation', () => {
     }
   }
 });
+
+
+test('keeps unsaved navigation when a newer publication changes rotation and transitions', () => {
+  const initial = receiveLayout(null, publication);
+  const edited = editDashboardNavigation(initial, 'portrait', { showArrows: true });
+  const incoming = structuredClone(publication);
+  incoming.version = 2;
+  incoming.dashboards.portrait.rotation = { enabled: true };
+  incoming.dashboards.portrait.transition = { effect: 'slide', durationMs: 600 };
+
+  const merged = layoutForPublication(receiveLayout(edited, incoming)).dashboards.portrait;
+  assert.deepEqual(merged.rotation, { enabled: true });
+  assert.deepEqual(merged.transition, { effect: 'slide', durationMs: 600 });
+  assert.equal(merged.navigation.showArrows, true);
+});

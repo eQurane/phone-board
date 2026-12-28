@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import {
   defaultDashboardNavigation, navigationIndicators, navigationPlacements, navigationPositions, navigationVisibilityModes,
   type DashboardNavigation,
@@ -39,10 +40,11 @@ function Options<Option extends string>({ label, options, value, disabled, onCha
   disabled?: boolean;
   onChange: (value: Option) => void;
 }) {
-  return <label className="navigation-option">
-    <span>{label}</span>
-    <select value={value} disabled={disabled} onChange={event => onChange(event.currentTarget.value as Option)}>
+  const id = useId();
+  return <div className="navigation-option">
+    <label htmlFor={id}>{label}</label>
+    <select id={id} value={value} disabled={disabled} onChange={event => onChange(event.currentTarget.value as Option)}>
       {Object.entries(options).map(([key, text]) => <option key={key} value={key}>{String(text)}</option>)}
     </select>
-  </label>;
+  </div>;
 }

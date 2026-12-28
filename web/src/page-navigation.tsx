@@ -5,7 +5,7 @@ import type { DashboardNavigation } from './navigation-settings';
 import type { PageTransition } from './swipe-navigation';
 import './page-navigation.css';
 
-export type PageDirection = PageTransition['direction'];
+type PageDirection = PageTransition['direction'];
 
 type PageNavigationProps = {
   pages: readonly { id: string; name: string }[];

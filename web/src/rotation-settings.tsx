@@ -3,12 +3,20 @@ import {
   defaultDashboardRotation, defaultPageRotation, interactionPauseLimits, isInteractionPause, isPageDuration, pageDurationLimits,
   type DashboardRotation, type Page, type PageRotation,
 } from './model';
+import {
+  defaultDashboardTransition, isTransitionDuration, transitionDurationLimits, transitionEffects,
+  type DashboardTransition, type TransitionEffect,
+} from './transition-settings';
 import './rotation-settings.css';
 
-export function RotationSettings({ rotation, page, onDashboardChange, onPageChange }: {
+const effectLabels: Record<TransitionEffect, string> = { fade: 'Fade', slide: 'Slide', none: 'Без анимации' };
+
+export function RotationSettings({ rotation, transition = defaultDashboardTransition, page, onDashboardChange, onTransitionChange, onPageChange }: {
   rotation?: DashboardRotation;
+  transition?: DashboardTransition;
   page: Page;
   onDashboardChange: (changes: Partial<DashboardRotation>) => void;
+  onTransitionChange: (changes: Partial<DashboardTransition>) => void;
   onPageChange: (id: string, changes: Partial<PageRotation>) => void;
 }) {
   const settings = page.rotation ?? defaultPageRotation;
@@ -23,6 +31,15 @@ export function RotationSettings({ rotation, page, onDashboardChange, onPageChan
       value={rotation?.interactionPauseSeconds ?? defaultDashboardRotation.interactionPauseSeconds}
       limits={interactionPauseLimits} isValid={isInteractionPause}
       onCommit={interactionPauseSeconds => onDashboardChange({ interactionPauseSeconds })} />
+    <label className="rotation-duration">Эффект перехода
+      <select value={transition.effect}
+        onChange={event => onTransitionChange({ effect: event.currentTarget.value as TransitionEffect })}>
+        {transitionEffects.map(effect => <option key={effect} value={effect}>{effectLabels[effect]}</option>)}
+      </select>
+    </label>
+    <DurationInput label="Длительность перехода, мс" value={transition.durationMs}
+      limits={transitionDurationLimits} isValid={isTransitionDuration}
+      onCommit={durationMs => onTransitionChange({ durationMs })} />
     <fieldset>
       <legend>{page.name}</legend>
       <label>

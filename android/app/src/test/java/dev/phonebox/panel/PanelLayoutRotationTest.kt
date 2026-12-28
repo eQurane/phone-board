@@ -49,6 +49,26 @@ class PanelLayoutRotationTest {
         }
     }
 
+
+    @Test
+    fun decodedPublicationKeepsTransitionSettingsForWebView() {
+        val publication = layout()
+        val dashboards = publication.getJSONObject("dashboards")
+        dashboards.getJSONObject("portrait").put("transition", JSONObject("""{"effect":"slide","durationMs":100}"""))
+        dashboards.getJSONObject("landscape").put("transition", JSONObject("""{"effect":"none","durationMs":2000}"""))
+        assertEquals(publication.toString(), PanelLayout.decode(publication, paged = true).json.toString())
+    }
+
+    @Test
+    fun rejectsInvalidTransitionSettings() {
+        for ((effect, duration) in listOf("wipe" to 300, "fade" to 99, "slide" to 2001, "none" to "300")) {
+            val publication = layout()
+            publication.getJSONObject("dashboards").getJSONObject("portrait")
+                .put("transition", JSONObject().put("effect", effect).put("durationMs", duration))
+            assertThrows(JSONException::class.java) { PanelLayout.decode(publication, paged = true) }
+        }
+    }
+
     @Test
     fun invalidRotationDoesNotBecomeTheDisplayedPublication() {
         for (duration in listOf(0, 3601, -1, 1.5, "15", JSONObject.NULL)) {
