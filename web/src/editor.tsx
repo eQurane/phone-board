@@ -4,6 +4,7 @@ import { AgentError, agentClient, getEditorToken } from './agent';
 import { Dashboard } from './dashboard';
 import { NavigationCardFields, RemoveLinkedPageDialog, navigationOption } from './editor-navigation-cards';
 import { defaultNavigationButton, navigationMetric } from './navigation-cards';
+import { PageAppearanceSettings, WorkspaceSettings } from './editor-appearance';
 import { PageCanvasSettings } from './editor-page-canvas';
 import { CopyPageDialog, PageList } from './editor-page-list';
 import { NavigationSettings } from './editor-navigation-settings';
@@ -21,7 +22,8 @@ import {
 import { RotationSettings } from './rotation-settings';
 import {
   cardLimit, colors, confirmPublication, defaultMonitoring, descriptorLabel, editCards,
-  editDashboardNavigation, editDashboardRotation, editDashboardTransition, editPageCanvas, editPageRotation, initialView,
+  editDashboardNavigation, editDashboardRotation, editDashboardTransition, editDashboardWorkspace,
+  editPageAppearance, editPageCanvas, editPageRotation, initialView,
   isDirty, isLayout, isProcessName, layoutForPublication, legacyCatalog, mergeMonitoring, metricGroupLabel,
   moveCard, orientations, pageForView, pageLimit, panelProtocol, receiveLayout, recordEdit, travelHistory, watchedProcessMetric,
   type AgentState, type Card, type Draft, type DraftHistory, type Layout, type MetricDescriptor,
@@ -178,6 +180,7 @@ function Editor() {
     if (!copyingPage || copyDestinationPages.length >= pageLimit) return;
     const copy = copyPageToOrientation(
       copyingPage, view, mode, copyDestinationPages, crypto.randomUUID(), () => crypto.randomUUID(),
+      draft?.dashboards[view].workspace?.gap,
     );
     setCopyPageId(undefined);
     editGroup.current.active = undefined;
@@ -387,6 +390,8 @@ function Editor() {
               onRename={(id, name) => commit(current => renamePage(current, view, id, name), view)}
               onMove={(id, index) => commit(current => movePage(current, view, id, index), view)}
               onRemove={requestRemovePage} />
+            {draft && <WorkspaceSettings key={`workspace-${view}`} settings={draft.dashboards[view].workspace}
+              onChange={settings => commit(current => editDashboardWorkspace(current, view, settings), view)} />}
             {draft && <NavigationSettings settings={draft.dashboards[view].navigation}
               onChange={settings => commit(current => editDashboardNavigation(current, view, settings), view)} />}
             {draft && page && <RotationSettings key={view} rotation={draft.dashboards[view].rotation}
@@ -436,9 +441,16 @@ function Editor() {
             )}
             onColorEditStart={() => { editGroup.current.active = ++editGroup.current.count; }}
             onColorEditEnd={() => { editGroup.current.active = undefined; }} />}
+          {page && <PageAppearanceSettings key={`appearance-${page.id}`} settings={page.appearance}
+            onChange={(changes, grouped) => commit(
+              current => editPageAppearance(current, view, page.id, changes), view, grouped ? editGroup.current.active : undefined,
+            )}
+            onColorEditStart={() => { editGroup.current.active = ++editGroup.current.count; }}
+            onColorEditEnd={() => { editGroup.current.active = undefined; }} />}
           <EditorPreviewScreen view={view} phone={phoneScreen}>
             {draft ? <Dashboard key={pageId} cards={cards} catalog={catalog} published={publishedCards}
               canvas={canvas} onCanvasWarnings={warnAboutCanvas}
+              workspace={draft.dashboards[view].workspace} pageName={page?.name} appearance={page?.appearance}
               responsiveOrder={page?.responsiveOrder} onResponsiveReorder={responsive ? reorderCard : undefined}
               monitoring={draft.saved.monitoring}
               metrics={connected ? agent?.metrics ?? null : null} media={connected ? agent?.media ?? null : null}

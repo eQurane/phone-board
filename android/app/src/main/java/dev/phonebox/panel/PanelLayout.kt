@@ -35,6 +35,7 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
                 val pageIds = mutableSetOf<String>()
                 for (orientation in listOf("portrait", "landscape")) {
                     val dashboard = dashboards.getJSONObject(orientation)
+                    checkDashboardWorkspace(dashboard)
                     checkDashboardNavigation(dashboard)
                     if (dashboard.has("rotation")) {
                         val rotation = dashboard.getJSONObject("rotation")
@@ -68,6 +69,7 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
                         if (name.isBlank() || name.codePointCount(0, name.length) > 64 ||
                             name.any { Character.isISOControl(it) }) throw JSONException("Invalid page name")
                         checkPageCanvas(page)
+                        checkPageAppearance(page)
                         if (page.has("rotation")) {
                             val rotation = page.getJSONObject("rotation")
                             val duration = rotation.opt("durationSeconds") as? Int

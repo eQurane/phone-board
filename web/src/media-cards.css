@@ -6,8 +6,11 @@
   gap: 13px;
   padding: clamp(12px, 4.3cqi, 20px);
   background:
-    radial-gradient(ellipse at top right, color-mix(in srgb, var(--accent) 9%, transparent), transparent 65%),
-    linear-gradient(155deg, #20252b, #191d22 76%);
+    radial-gradient(ellipse at top right, color-mix(in srgb,
+      color-mix(in srgb, var(--accent) 9%, transparent) var(--dashboard-card-opacity, 100%), transparent), transparent 65%),
+    linear-gradient(155deg,
+      color-mix(in srgb, #20252b var(--dashboard-card-opacity, 100%), transparent),
+      color-mix(in srgb, #191d22 var(--dashboard-card-opacity, 100%), transparent) 76%);
 }
 
 .media-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

@@ -1,4 +1,4 @@
-use anyhow::{ensure, Result};
+use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -28,9 +28,11 @@ impl Orientation {
 pub const PANEL_PROTOCOL: u8 = 6;
 mod navigation;
 mod navigation_cards;
+mod page_appearance;
 mod page_canvas;
 use navigation::DashboardNavigation;
-use navigation_cards::{NavigationButton, NAVIGATION_METRIC};
+use navigation_cards::{NAVIGATION_METRIC, NavigationButton};
+use page_appearance::{DashboardWorkspace, PageAppearance};
 use page_canvas::PageCanvas;
 
 pub const MAX_LAYOUT_BYTES: usize = 1024 * 1024;
@@ -61,6 +63,12 @@ pub struct Dashboards {
 #[serde(deny_unknown_fields)]
 pub struct Dashboard {
     pub pages: Vec<Page>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    workspace: Option<DashboardWorkspace>,
     #[serde(default, skip_serializing_if = "DashboardRotation::is_default")]
     pub rotation: DashboardRotation,
     #[serde(default, skip_serializing_if = "DashboardNavigation::is_default")]
@@ -80,6 +88,12 @@ pub struct Page {
         deserialize_with = "present"
     )]
     pub canvas: Option<PageCanvas>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    appearance: Option<PageAppearance>,
     #[serde(
         default,
         rename = "responsiveOrder",
@@ -340,10 +354,12 @@ impl Dashboard {
                 id: id.into(),
                 name: "Обзор".into(),
                 canvas: None,
+                appearance: None,
                 responsive_order: None,
                 cards,
                 rotation: PageRotation::default(),
             }],
+            workspace: None,
             rotation: DashboardRotation::default(),
             navigation: DashboardNavigation::default(),
             transition: DashboardTransition::default(),
@@ -446,6 +462,10 @@ impl Layout {
                 (1..=MAX_PAGES).contains(&dashboard.pages.len())
                     && dashboard.rotation.interaction_pause_seconds <= 3600
                     && dashboard.transition.valid()
+                    && dashboard
+                        .workspace
+                        .as_ref()
+                        .is_none_or(DashboardWorkspace::valid)
                     && dashboard.pages.iter().all(|page| {
                         valid_id(&page.id)
                             && page_ids.insert(&page.id)
@@ -453,6 +473,7 @@ impl Layout {
                             && page.name.chars().count() <= 64
                             && !page.name.chars().any(char::is_control)
                             && page.canvas.as_ref().is_none_or(PageCanvas::valid)
+                            && page.appearance.as_ref().is_none_or(PageAppearance::valid)
                             && (1..=3600).contains(&page.rotation.duration_seconds)
                             && page.cards.len() <= MAX_CARDS
                             && page.responsive_order.as_ref().is_none_or(|order| {
@@ -644,8 +665,8 @@ mod tests {
         });
         for target in ["landscape", "missing"] {
             let mut bad_wire = wire.clone();
-            bad_wire["dashboards"]["portrait"]["pages"][0]["cards"][0]["navigation"]
-                ["targetPageId"] = json!(target);
+            bad_wire["dashboards"]["portrait"]["pages"][0]["cards"][0]["navigation"]["targetPageId"] =
+                json!(target);
             let candidate: Layout = serde_json::from_value(bad_wire)?;
             assert!(publish(&mut database, &candidate).is_err());
         }
@@ -870,8 +891,10 @@ mod tests {
     #[test]
     fn transition_settings_survive_the_panel_publication() -> Result<()> {
         let mut wire = Layout::default().for_client(PANEL_PROTOCOL);
-        wire["dashboards"]["portrait"]["transition"] = json!({"effect": "slide", "durationMs": 100});
-        wire["dashboards"]["landscape"]["transition"] = json!({"effect": "none", "durationMs": 2000});
+        wire["dashboards"]["portrait"]["transition"] =
+            json!({"effect": "slide", "durationMs": 100});
+        wire["dashboards"]["landscape"]["transition"] =
+            json!({"effect": "none", "durationMs": 2000});
         let publication: Layout = serde_json::from_value(wire.clone())?;
         assert!(publication.valid());
         assert_eq!(publication.for_client(PANEL_PROTOCOL), wire);

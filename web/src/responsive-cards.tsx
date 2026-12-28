@@ -4,18 +4,19 @@ import type { ScreenSize } from './preview-screen';
 import { responsiveGrid } from './responsive-layout';
 import './responsive-cards.css';
 
-export function ResponsiveCards({ cards, contents, area, onReorder }: {
+export function ResponsiveCards({ cards, contents, area, gap, onReorder }: {
   cards: readonly Card[];
   contents: readonly ReactNode[];
   area: ScreenSize;
+  gap?: number;
   onReorder?: (id: string, index: number) => void;
 }) {
   const drag = useRef<string | undefined>(undefined);
   const [target, setTarget] = useState<number>();
-  const { columns, rowHeight, gap, contentHeight } = responsiveGrid(area, cards.length);
+  const { columns, rowHeight, gap: gutter, contentHeight } = responsiveGrid(area, cards.length, gap);
   const canDrag = !!onReorder && cards.length > 1;
   const style = {
-    '--canvas-columns': columns, gridAutoRows: rowHeight, gap, height: contentHeight,
+    '--canvas-columns': columns, gridAutoRows: rowHeight, gap: gutter, height: contentHeight,
   } as CSSProperties;
 
   function finishDrag() {

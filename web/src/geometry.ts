@@ -81,16 +81,19 @@ export function arrangeCards(cards: Card[], landscape: boolean): Card[] {
 }
 
 // The automatic grid uses equal tracks, including on a partially filled last row.
-export function positionAutomaticCards(cards: Card[], landscape: boolean, width: number, height: number): Card[] {
+export function positionAutomaticCards(cards: Card[], landscape: boolean, width: number, height: number, gap?: number): Card[] {
   if (!cards.length || cards[0].rect) return cards;
   const columns = Math.min(cards.length, landscape ? 3 : 2);
   const rows = Math.ceil(cards.length / columns);
-  const gutter = Math.min(10, width * .02, height * .02);
-  const cellWidth = (width - (columns - 1) * gutter) / columns;
-  const cellHeight = (height - (rows - 1) * gutter) / rows;
+  const gutter = gap ?? Math.min(10, width * .02, height * .02);
+  // Free placement still needs each track to fit the minimum saved card size.
+  const horizontalGap = columns === 1 ? 0 : Math.min(gutter, width * (1 - columns * minimum / extent) / (columns - 1));
+  const verticalGap = rows === 1 ? 0 : Math.min(gutter, height * (1 - rows * minimum / extent) / (rows - 1));
+  const cellWidth = (width - (columns - 1) * horizontalGap) / columns;
+  const cellHeight = (height - (rows - 1) * verticalGap) / rows;
   return cards.map((card, index) => {
-    const left = index % columns * (cellWidth + gutter);
-    const top = Math.floor(index / columns) * (cellHeight + gutter);
+    const left = index % columns * (cellWidth + horizontalGap);
+    const top = Math.floor(index / columns) * (cellHeight + verticalGap);
     const x = Math.round(left / width * extent);
     const y = Math.round(top / height * extent);
     const w = Math.round((left + cellWidth) / width * extent) - x;
