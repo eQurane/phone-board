@@ -32,10 +32,13 @@ internal class PanelConnection(private val store: PanelStore, private val listen
         fun panelEventReceived(message: String)
     }
 
-    private class EventSession {
+    private data class DiscordEvent(val version: Long, val message: String)
+
+    private class EventSession(val supportsDiscord: Boolean) {
         @Volatile var socket: WebSocket? = null
         @Volatile var isOpen = false
         @Volatile var media: String? = null
+        @Volatile var discord: DiscordEvent? = null
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -93,7 +96,16 @@ internal class PanelConnection(private val store: PanelStore, private val listen
     fun sendPanelRequest(message: String): Boolean =
         events?.takeIf { !stopped && it.isOpen }?.socket?.send(message) == true
 
+    fun sendBridgeRequest(message: String) {
+        val session = events?.takeIf { !stopped && it.isOpen } ?: return
+        val request = PanelMediaProtocol.request(message, session.supportsDiscord) ?: return
+        session.socket?.send(request)
+    }
+
     fun currentMedia(): String? = events?.takeIf { it.isOpen }?.media
+
+    fun currentDiscord(version: Long): String? =
+        events?.takeIf { it.isOpen }?.discord?.takeIf { it.version == version }?.message
 
     private fun findAgent() {
         try {
@@ -197,7 +209,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
     private fun openEvents(client: PanelTransport) {
         if (stopped) return
         show(PanelStatus.Connecting)
-        val session = EventSession()
+        val session = EventSession(client.eventProtocol >= DISCORD_PROTOCOL)
         events = session
         val socket = client.openEvents(object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -256,6 +268,16 @@ internal class PanelConnection(private val store: PanelStore, private val listen
                 session.media = text
                 deliverPanelEvent(session, text)
             }
+            "discord" -> {
+                val version = latestLayout?.version ?: return
+                if (!session.supportsDiscord || !PanelMediaProtocol.validDiscord(event, version)) return
+                session.discord = DiscordEvent(version, text)
+                deliver {
+                    if (events === session && session.isOpen && session.discord?.version == version) {
+                        panelEventReceived(text)
+                    }
+                }
+            }
             "ack" -> if (PanelMediaProtocol.validAck(event)) deliverPanelEvent(session, text)
         }
     }
@@ -267,6 +289,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
     }
 
     private fun publishLayout(layout: PanelLayout) {
+        if (latestLayout?.version != layout.version) events?.discord = null
         latestLayout = layout
         try {
             store.saveLayout(layout)

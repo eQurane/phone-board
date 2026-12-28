@@ -25,6 +25,19 @@
 .button:disabled { cursor: default; opacity: .55; }
 .button svg, .icon-button svg { flex: none; }
 .device-button.attention { color: var(--warning); border-color: #7c6347; }
+.discord-preview-setting { color: #cbc6ff; }
+.discord-preview-setting label { display: flex; align-items: center; gap: 7px; }
+.discord-preview-setting .text-button { color: #cbc6ff; font-size: 12px; }
+.discord-parts { padding: 0; margin: 0 0 16px; border: 0; min-width: 0; font-size: 13px; }
+.discord-parts legend { padding: 0; margin-bottom: 6px; color: #cbd1d9; }
+.discord-parts > div { display: flex; align-items: center; gap: 4px; min-height: 34px; color: var(--muted); }
+.discord-parts > .is-included { color: #e6e9f4; }
+.discord-parts label { display: flex; align-items: center; gap: 7px; flex: 1; cursor: pointer; }
+.discord-preview-setting input, .discord-parts input { accent-color: #b6aaff; margin: 0; width: 15px; height: 15px; }
+.discord-parts span { display: flex; gap: 4px; }
+.discord-parts .icon-button { width: 26px; height: 26px; }
+.discord-parts .text-button { padding: 4px 0; color: #bdb4ff; font-size: 12px; }
+.discord-parts .text-button:disabled { display: none; }
 .device-button .status-dot { margin-left: 3px; }
 .primary-button { color: #10251d; background: var(--accent); border-color: var(--accent); }
 .primary-button:hover:not(:disabled) { color: #11251e; background: #a6f2d8; border-color: #a6f2d8; }

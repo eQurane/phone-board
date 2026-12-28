@@ -67,6 +67,12 @@ pub struct Card {
     pub chart: bool,
     label: String,
     pub metric: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub parts: Option<Vec<crate::discord_panel::Part>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<String>,
     color: String,
@@ -99,6 +105,7 @@ impl Default for Layout {
             chart: false,
             label: label.into(),
             metric: metric.into(),
+            parts: None,
             process: None,
             color: color.into(),
             bar: true,
@@ -128,6 +135,9 @@ impl Layout {
     }
 
     pub fn protocol(&self) -> u8 {
+        if self.all_cards().any(|c| c.metric.starts_with("discord.")) {
+            return 6;
+        }
         if self.landscape.is_some() || self.cards.iter().any(|c| c.rect.is_some()) {
             return 5;
         }
@@ -152,7 +162,7 @@ impl Layout {
     }
     pub fn selected(&self) -> std::collections::BTreeSet<String> {
         self.all_cards()
-            .filter(|c| !c.metric.starts_with("media."))
+            .filter(|c| crate::catalog::sensor(&c.metric).is_some())
             .map(Card::key)
             .collect()
     }
@@ -176,6 +186,7 @@ impl Layout {
                     && c.label.chars().count() <= 32
                     && !c.label.chars().any(char::is_control)
                     && crate::catalog::all().any(|item| item.id == c.metric)
+                    && crate::discord_panel::valid_parts(c)
                     && (!c.chart
                         || crate::catalog::sensor(&c.metric).is_some_and(|d| d.intervals()[1] > 0))
                     && match (&c.process, c.metric.as_str()) {

@@ -188,6 +188,7 @@ button.metric-card:hover { border-color: #59666d; }
   scrollbar-width: thin;
   border-radius: 12px;
 }
+:is(.dashboard-card-position, .is-landscape .dashboard-grid) > .metric-card.discord-card { container-name: discord; }
 :is(.dashboard-card-position, .is-landscape .dashboard-grid) .metric-header { flex-shrink: 0; gap: clamp(4px, 4cqi, 8px); }
 :is(.dashboard-card-position, .is-landscape .dashboard-grid) .metric-icon {
   width: clamp(19px, 12cqi, 32px);

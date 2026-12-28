@@ -1,3 +1,5 @@
+import { isDiscordMetric, isDiscordPanelState, validDiscordParts, type DiscordPanelCommand, type DiscordPanelState, type DiscordPart } from './discord.ts';
+
 export type Metric = string;
 export const watchedProcessMetric = 'process.watch';
 export const mediaMetrics = ['media.player', 'media.mixer', 'media.spectrum'] as const;
@@ -11,6 +13,7 @@ export type Card = {
   color: string;
   bar: boolean;
   process?: string;
+  parts?: DiscordPart[];
   chart?: boolean;
   rect?: Rect;
 };
@@ -75,6 +78,7 @@ export type MediaState = { player: MediaPlayer | null; mixer: { master: MixerCha
 export type MediaAction = 'play' | 'pause' | 'previous' | 'next' | 'seek' | 'volume' | 'mute';
 export type MediaCommand = { action: MediaAction; target: string; value?: number };
 export type PanelRequest =
+  | ({ type: 'discordCommand'; id: number; version: number; card: string } & DiscordPanelCommand)
   | ({ type: 'command'; id: number; version: number } & MediaCommand)
   | { type: 'spectrum'; visible: boolean }
   | { type: 'visibility'; version: number; visible: boolean; cards: string[] };
@@ -84,6 +88,7 @@ export type AgentState = {
   layout: Layout;
   metrics: Metrics | null;
   media?: MediaState | null;
+  discord?: DiscordPanelState;
   adb: string;
   paired: boolean;
   connected: boolean;
@@ -94,6 +99,7 @@ export type AgentState = {
 };
 
 export type PanelUpdate =
+  | { type: 'discord'; version: number; discord: DiscordPanelState }
   | { type: 'layout'; layout: Layout }
   | { type: 'metrics'; metrics: Metrics }
   | { type: 'media'; media: MediaState }
@@ -122,6 +128,7 @@ export function cardsForView(layout: OrientedCards, view: ViewOrientation): Card
 }
 
 export function requiredPanelProtocol(cards: Card[], orientation: Orientation, monitoring?: Monitoring, landscape?: Card[]): number {
+  if ([...cards, ...landscape ?? []].some(card => isDiscordMetric(card.metric))) return 6;
   if (landscape || cards.some(card => card.rect)) return 5;
   if (cards.some(card => card.chart) || normalizeMonitoring(monitoring)) return 4;
   if (orientation !== 'auto' || cards.some(card => isMediaMetric(card.metric))) return 3;
@@ -191,7 +198,7 @@ function isMonitoring(value: unknown): value is Monitoring {
   return isObject(value) && isOneOf(value.profile, monitoringProfiles) && isOneOf(value.hidden, hiddenPolicies)
     && typeof value.minutes === 'number' && Number.isInteger(value.minutes) && value.minutes >= 1 && value.minutes <= 60
     && typeof value.disconnected === 'boolean' && isObject(value.rules)
-    && Object.entries(value.rules).every(([id, rule]) => isMetric(id) && !isMediaMetric(id) && isObject(rule)
+    && Object.entries(value.rules).every(([id, rule]) => isMetric(id) && !isMediaMetric(id) && !isDiscordMetric(id) && isObject(rule)
       && isOneOf(rule.mode, monitoringModes) && (rule.intervalMs === undefined || isMonitoringInterval(id, rule.intervalMs)));
 }
 
@@ -223,7 +230,9 @@ function isCardList(cards: unknown, ids: Set<string>): cards is Card[] {
     if (!isObject(card) || typeof card.id !== 'string' || !/^[a-z0-9-]{1,47}$/i.test(card.id) || ids.has(card.id)) return false;
     if (typeof card.label !== 'string' || !card.label.trim() || [...card.label].length > 32) return false;
     if (!isMetric(card.metric) || !isColor(card.color) || typeof card.bar !== 'boolean') return false;
-    if (card.chart !== undefined && (typeof card.chart !== 'boolean' || (card.chart && isMediaMetric(card.metric)))) return false;
+    if (card.metric.startsWith('discord.') && !isDiscordMetric(card.metric)) return false;
+    if (card.parts !== undefined && (card.metric !== 'discord.voice' || !validDiscordParts(card.parts))) return false;
+    if (card.chart !== undefined && (typeof card.chart !== 'boolean' || (card.chart && (isMediaMetric(card.metric) || isDiscordMetric(card.metric))))) return false;
     if (card.metric === watchedProcessMetric ? !isProcessName(card.process) : card.process !== undefined) return false;
     if (positioned ? !isRect(card.rect) : card.rect !== undefined) return false;
     ids.add(card.id);
@@ -290,6 +299,7 @@ function isCatalog(value: unknown): value is MetricDescriptor[] {
 export function isAgentState(value: unknown): value is AgentState {
   return isObject(value) && isLayout(value.layout) && (value.metrics === null || isMetrics(value.metrics))
     && (value.media == null || isMediaState(value.media))
+    && (value.discord === undefined || isDiscordPanelState(value.discord))
     && typeof value.adb === 'string' && typeof value.paired === 'boolean' && typeof value.connected === 'boolean'
     && (value.catalog === undefined || isCatalog(value.catalog))
     && (value.panelVisible == null || typeof value.panelVisible === 'boolean')
@@ -346,6 +356,10 @@ export function parsePanelUpdate(data: unknown): PanelUpdate | null {
   if (value.type === 'layout' && isLayout(value.layout)) return { type: 'layout', layout: value.layout };
   if (value.type === 'metrics' && isMetrics(value.metrics)) return { type: 'metrics', metrics: value.metrics };
   if (value.type === 'media' && isMediaState(value.media)) return { type: 'media', media: value.media };
+  if (value.type === 'discord' && typeof value.version === 'number' && Number.isSafeInteger(value.version)
+    && value.version >= 0 && isDiscordPanelState(value.discord)) {
+    return { type: 'discord', version: value.version, discord: value.discord };
+  }
   if (value.type === 'spectrum' && Array.isArray(value.bins) && (value.bins.length === 0
     || (value.bins.length === 32 && value.bins.every(bin => Number.isInteger(bin) && inRange(bin, 255))))) {
     return { type: 'spectrum', bins: value.bins };
@@ -375,6 +389,7 @@ function cardsChanged(current?: Card[], previous?: Card[]): boolean {
     const before = previous[index];
     return card.id !== before.id || card.label !== before.label || card.metric !== before.metric
       || card.color !== before.color || card.bar !== before.bar || card.process !== before.process
+      || card.parts?.join() !== before.parts?.join()
       || !!card.chart !== !!before.chart || !sameRect(card.rect, before.rect);
   });
 }

@@ -61,17 +61,119 @@ class PanelMediaProtocolTest {
         val layout = PanelLayout(12L, JSONObject("""{"cards":[
             {"id":"a","metric":"cpu"},
             {"id":"b","metric":"media.player"},
-            {"id":"c","metric":"ram"}
+            {"id":"c","metric":"ram"},
+            {"id":"discord","metric":"discord.voice"}
         ]}"""))
         val message = JSONObject(requireNotNull(PanelMediaProtocol.request(PanelMediaProtocol.wholePage(layout))))
         assertEquals(12L, message.getLong("version"))
         assertTrue(message.getBoolean("visible"))
-        assertEquals("""["a","c"]""", message.getJSONArray("cards").toString())
+        assertEquals("""["a","c","discord"]""", message.getJSONArray("cards").toString())
         assertEquals(message.toString(), PanelMediaProtocol.wholePage(layout, landscape = true))
         layout.json.put("landscape", JSONArray("""[{"id":"d","metric":"gpu"},{"id":"e","metric":"media.mixer"}]"""))
         val rotated = JSONObject(PanelMediaProtocol.wholePage(layout, landscape = true))
         assertEquals("""["d"]""", rotated.getJSONArray("cards").toString())
         assertEquals(message.toString(), PanelMediaProtocol.wholePage(layout))
+    }
+
+    @Test
+    fun validatesDiscordMetricsAndPartsInBothOrientations() {
+        val metrics = listOf("voice", "controls", "members", "volume", "mute", "deaf", "disconnect", "channel", "connection", "profile")
+        val cards = metrics.map { JSONObject().put("id", it).put("metric", "discord.$it") }
+        val portrait = JSONObject().put("id", "cpu").put("metric", "cpu")
+        val layout = JSONObject().put("version", 3).put("cards", JSONArray().put(portrait)).put("landscape", JSONArray(cards))
+        val voice = cards.first()
+        val order = JSONArray(listOf("profile", "members", "controls", "channel", "connection", "volume"))
+        voice.put("parts", order)
+        val parsed = requireNotNull(PanelMediaProtocol.layout(layout, DISCORD_PROTOCOL))
+        assertEquals(order.toString(), parsed.json.getJSONArray("landscape").getJSONObject(0).getJSONArray("parts").toString())
+        assertNull(PanelMediaProtocol.layout(layout, 5))
+        assertNull(PanelMediaProtocol.layout(layout, 4))
+
+        val invalidParts = listOf(
+            JSONArray(), JSONArray(listOf("channel", "channel")), JSONArray(listOf("unknown")),
+            JSONArray(listOf(1)), JSONArray((0..6).map { "channel" }), JSONObject.NULL, "channel",
+        )
+        invalidParts.forEach {
+            voice.put("parts", it)
+            assertNull(voice.toString(), PanelMediaProtocol.layout(layout, DISCORD_PROTOCOL))
+        }
+        voice.remove("parts")
+        voice.put("metric", "discord.unknown")
+        assertNull(PanelMediaProtocol.layout(layout, DISCORD_PROTOCOL))
+        voice.put("metric", "discord.voice")
+        cards[1].put("parts", order)
+        assertNull(PanelMediaProtocol.layout(layout, DISCORD_PROTOCOL))
+        layout.remove("landscape")
+        assertEquals(3L, requireNotNull(PanelMediaProtocol.layout(layout, 4)).version)
+        portrait.put("parts", order)
+        assertNull(PanelMediaProtocol.layout(layout, DISCORD_PROTOCOL))
+    }
+
+    @Test
+    fun forwardsDiscordCommandsWithValidatedActionFields() {
+        val member = "123456789012345678"
+        val commands = listOf(
+            discordCommand("mute", "", 1), discordCommand("deaf", "", 0), discordCommand("disconnect", "", 0),
+            discordCommand("volume", "", 200), discordCommand("memberMute", member, 1),
+            discordCommand("memberVolume", member, 200),
+        )
+        commands.forEach { command ->
+            command.put("ignored", "ignored")
+            val sent = validated(command)
+            command.remove("ignored")
+            assertEquals(command.toString(), sent.toString())
+            assertNull(PanelMediaProtocol.request(command.toString(), supportsDiscord = false))
+        }
+        assertEquals("command", JSONObject(requireNotNull(PanelMediaProtocol.request(
+            command("play").toString(), supportsDiscord = false,
+        ))).getString("type"))
+    }
+
+    @Test
+    fun rejectsMalformedDiscordCommands() {
+        val invalid = listOf(
+            discordCommand("join", "", 0), discordCommand("mute", "1", 1), discordCommand("deaf", "", 2),
+            discordCommand("disconnect", "", 1), discordCommand("volume", "", 201),
+            discordCommand("volume", "", -1), discordCommand("memberMute", "", 1),
+            discordCommand("memberMute", "１２", 1), discordCommand("memberMute", "1", 2),
+            discordCommand("memberVolume", "1".repeat(21), 200), discordCommand("memberVolume", "1", 201),
+            discordCommand("mute", "", 1).put("card", "voice_card"),
+            discordCommand("mute", "", 1).put("id", 0), discordCommand("mute", "", 1).put("id", 9_007_199_254_740_992L),
+            discordCommand("mute", "", 1).put("version", 0), discordCommand("mute", "", 1).put("revision", -1),
+            discordCommand("mute", "", 1).put("revision", "4"), discordCommand("mute", "", 1).put("value", true),
+        )
+        invalid.forEach { assertNull(it.toString(), PanelMediaProtocol.request(it.toString())) }
+    }
+
+    @Test
+    fun acceptsOnlyCurrentDiscordSnapshotsWithBoundedCollections() {
+        val event = JSONObject("""{"type":"discord","version":3,"discord":{
+            "status":"connected","revision":4,"channel":"Общий","mute":false,"deaf":false,"volume":200,
+            "username":"Игрок","guild":null,"elapsed":5,"ping":12.5,"averagePing":23,"pings":[3,4.5],"members":[]
+        }}""")
+        val state = event.getJSONObject("discord")
+        fun member(id: Int) = JSONObject("""{"id":"$id","name":"Участник","self":false,"bot":false,
+            "speaking":true,"mute":false,"deaf":false,"localMute":false,"volume":200}""")
+        val members = JSONArray((1..64).map(::member))
+        val pings = JSONArray((1..20).toList())
+        state.put("members", members).put("pings", pings).put("memberCount", 64)
+        assertTrue(PanelMediaProtocol.validDiscord(event, 3))
+        assertFalse(PanelMediaProtocol.validDiscord(event, 2))
+        members.put(member(65))
+        assertFalse(PanelMediaProtocol.validDiscord(event, 3))
+        state.put("members", JSONArray().put(member(1).put("localMute", 1)))
+        assertFalse(PanelMediaProtocol.validDiscord(event, 3))
+        state.put("members", JSONArray())
+        pings.put(21)
+        assertFalse(PanelMediaProtocol.validDiscord(event, 3))
+        state.put("pings", JSONArray().put(-1))
+        assertFalse(PanelMediaProtocol.validDiscord(event, 3))
+        state.put("pings", JSONArray()).put("username", "a".repeat(129))
+        assertFalse(PanelMediaProtocol.validDiscord(event, 3))
+        state.put("username", JSONObject.NULL)
+        assertTrue(PanelMediaProtocol.validDiscord(event, 3))
+        state.remove("username")
+        assertFalse(PanelMediaProtocol.validDiscord(event, 3))
     }
 
     @Test
@@ -147,6 +249,10 @@ class PanelMediaProtocolTest {
     private fun command(action: String): JSONObject =
         JSONObject().put("type", "command").put("id", 1).put("version", 3)
             .put("action", action).put("target", "sample-player")
+
+    private fun discordCommand(action: String, target: String, value: Int): JSONObject =
+        JSONObject().put("type", "discordCommand").put("id", 5).put("version", 3).put("card", "discord-card")
+            .put("revision", 4).put("action", action).put("target", target).put("value", value)
 
     private fun visibility(cards: JSONArray): JSONObject =
         JSONObject().put("type", "visibility").put("version", 1).put("visible", true).put("cards", cards)

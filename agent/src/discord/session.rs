@@ -1,7 +1,10 @@
 use super::{
     oauth,
     rpc::{Rejected, Rpc},
-    save, Action, Change, Command, Credentials, Status, Voice, Worker, OFFLINE, STALE,
+    save,
+    state::{label, volume, Identity, PanelAction},
+    Action, Change, Command, Credentials, Request, Status, Voice, Worker, OFFLINE, QUEUE_TIMEOUT,
+    REPLY_TIMEOUT, STALE,
 };
 use axum::Json;
 use serde_json::{json, Value};
@@ -9,8 +12,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::mpsc,
-    time::Duration,
+    time::{timeout_at, Duration},
 };
+
+const CHANNEL_TOPICS: [&str; 5] = [
+    "VOICE_STATE_CREATE",
+    "VOICE_STATE_UPDATE",
+    "VOICE_STATE_DELETE",
+    "SPEAKING_START",
+    "SPEAKING_STOP",
+];
 
 fn now() -> u64 {
     SystemTime::now()
@@ -68,7 +79,11 @@ impl Worker<'_> {
         self.persist(config, token).await
     }
 
-    async fn authenticate(&self, rpc: &mut Rpc, config: &mut Credentials) -> Result<(), Status> {
+    async fn authenticate(
+        &self,
+        rpc: &mut Rpc,
+        config: &mut Credentials,
+    ) -> Result<Identity, Status> {
         let token = config.token.as_ref().ok_or(Status::Denied)?;
         if token.expires_at <= now() + 60 {
             let renewed = oauth::refresh(&config.client_id, &config.client_secret, token).await?;
@@ -89,8 +104,10 @@ impl Worker<'_> {
         if config.token.is_none() {
             self.authorize(&mut rpc, config).await?;
         }
-        self.authenticate(&mut rpc, config).await?;
-        let mut current = subscribe(&mut rpc).await?;
+        let identity = self.authenticate(&mut rpc, config).await?;
+        let mut current = subscribe(&mut rpc, identity).await?;
+        let mut subscriptions = ChannelSubscriptions::default();
+        subscriptions.update(&mut rpc, &mut current).await?;
         let (sender, mut commands) = mpsc::channel(1);
         {
             let mut data = self.data().await?;
@@ -108,25 +125,32 @@ impl Worker<'_> {
                 biased;
                 event = rpc.event() => {
                     let event = event?;
-                    match event["evt"].as_str() {
+                    let payload = &event["data"];
+                    match event["evt"].as_str().unwrap_or_default() {
                         // Events may be partial, or queued behind a newer command
                         // response. Read the current pair of flags in either case.
-                        Some("VOICE_SETTINGS_UPDATE") => current.read_settings(&mut rpc).await?,
-                        Some("VOICE_CHANNEL_SELECT") => current.channel = channel(&mut rpc).await?,
+                        "VOICE_SETTINGS_UPDATE" => current.read_settings(&mut rpc).await?,
+                        "VOICE_CHANNEL_SELECT" => {
+                            let rejoined = payload.get("channel_id").is_some()
+                                && payload["channel_id"].as_str() != current.call.channel_id.as_deref();
+                            current.read_channel(&mut rpc, rejoined).await?;
+                        }
+                        topic if current.call.dispatch(topic, payload) => {}
                         _ => continue,
                     }
                 }
                 Some(command) = commands.recv() => {
                     self.execute(&mut rpc, command, &mut current).await?;
-                    continue;
                 }
                 _ = check.tick() => {
                     if config.token.as_ref().is_some_and(|t| t.expires_at <= now() + 60) {
                         self.authenticate(&mut rpc, config).await?;
                     }
-                    current = read_voice(&mut rpc).await?;
+                    current.read_settings(&mut rpc).await?;
+                    current.read_channel(&mut rpc, false).await?;
                 }
             }
+            subscriptions.update(&mut rpc, &mut current).await?;
             self.data().await?.discord.publish(current.clone());
         }
     }
@@ -138,19 +162,38 @@ impl Worker<'_> {
         current: &mut Voice,
     ) -> Result<(), Status> {
         let Command {
-            change,
+            request,
             sent,
             reply,
         } = command;
-        if reply.is_closed()
-            || sent.elapsed() >= Duration::from_secs(1)
-            || change.revision != self.data().await?.discord.snapshot.revision
-            || !crate::desktop::unlocked()
-        {
+        let action = {
+            let data = self.data().await?;
+            if reply.is_closed()
+                || sent.elapsed() >= QUEUE_TIMEOUT
+                || request.revision() != data.discord.snapshot.revision
+                || !crate::desktop::unlocked()
+            {
+                None
+            } else {
+                match &request {
+                    Request::Editor(change) => Some(change.action()),
+                    Request::Panel(command)
+                        if crate::discord_panel::allowed(self.app, &data, command) =>
+                    {
+                        current.panel_action(command)
+                    }
+                    Request::Panel(_) => None,
+                }
+            }
+        };
+        let Some(action) = action else {
             let _ = reply.send(Err(STALE));
             return Ok(());
-        }
-        match current.apply(rpc, change).await {
+        };
+        let result = timeout_at(sent + REPLY_TIMEOUT, current.apply(rpc, action))
+            .await
+            .unwrap_or(Err(Status::Unavailable));
+        match result {
             Ok(()) => {
                 let mut data = self.data().await?;
                 data.discord.publish(current.clone());
@@ -175,21 +218,41 @@ impl Worker<'_> {
 pub(super) async fn authenticate_token<S: AsyncRead + AsyncWrite + Unpin>(
     rpc: &mut Rpc<S>,
     token: &oauth::Token,
-) -> Result<(), Status> {
-    rpc.call(
-        "AUTHENTICATE",
-        json!({"access_token":token.access_token}),
-        None,
-    )
-    .await?;
-    Ok(())
+) -> Result<Identity, Status> {
+    let data = rpc
+        .call(
+            "AUTHENTICATE",
+            json!({"access_token":token.access_token}),
+            None,
+        )
+        .await?;
+    Ok(Identity::from_user(&data["user"]))
 }
 
 impl Change {
-    pub(super) fn args(&self) -> Value {
+    pub(super) fn action(&self) -> PanelAction<'static> {
         match self.action {
-            Action::Mute => json!({"mute":self.value}),
-            Action::Deaf => json!({"deaf":self.value}),
+            Action::Mute => PanelAction::Mute(self.value),
+            Action::Deaf => PanelAction::Deaf(self.value),
+        }
+    }
+}
+
+impl PanelAction<'_> {
+    pub(super) fn rpc(&self) -> (&'static str, Value) {
+        match self {
+            Self::Mute(value) => ("SET_VOICE_SETTINGS", json!({"mute": value})),
+            Self::Deaf(value) => ("SET_VOICE_SETTINGS", json!({"deaf": value})),
+            Self::Volume(value) => ("SET_VOICE_SETTINGS", json!({"output": {"volume": value}})),
+            Self::Disconnect => ("SELECT_VOICE_CHANNEL", json!({"channel_id": null})),
+            Self::MemberMute(id, value) => (
+                "SET_USER_VOICE_SETTINGS",
+                json!({"user_id": id, "mute": value}),
+            ),
+            Self::MemberVolume(id, value) => (
+                "SET_USER_VOICE_SETTINGS",
+                json!({"user_id": id, "volume": value}),
+            ),
         }
     }
 }
@@ -198,11 +261,41 @@ impl Voice {
     pub(super) async fn apply<S: AsyncRead + AsyncWrite + Unpin>(
         &mut self,
         rpc: &mut Rpc<S>,
-        change: Change,
+        action: PanelAction<'_>,
     ) -> Result<(), Status> {
-        let settings = rpc.call("SET_VOICE_SETTINGS", change.args(), None).await?;
-        if self.settings(&settings).is_err() {
-            self.read_settings(rpc).await?;
+        let (cmd, args) = action.rpc();
+        let result = rpc.call(cmd, args, None).await?;
+        match action {
+            PanelAction::Mute(_) | PanelAction::Deaf(_) | PanelAction::Volume(_) => {
+                self.volume = volume(&result["output"]["volume"]).or(self.volume);
+                if self.settings(&result).is_err()
+                    || (matches!(action, PanelAction::Volume(_))
+                        && volume(&result["output"]["volume"]).is_none())
+                {
+                    self.read_settings(rpc).await?;
+                }
+            }
+            PanelAction::Disconnect => {
+                if result.is_null() {
+                    self.update_channel(&result, false);
+                } else {
+                    self.read_channel(rpc, false).await?;
+                }
+                if self.channel.is_some() {
+                    return Err(Status::Denied);
+                }
+            }
+            PanelAction::MemberMute(id, _) | PanelAction::MemberVolume(id, _) => {
+                let has_value = match action {
+                    PanelAction::MemberMute(..) => result["mute"].is_boolean(),
+                    _ => volume(&result["volume"]).is_some(),
+                };
+                if !has_value {
+                    self.read_channel(rpc, false).await?;
+                } else if let Some(member) = self.call.member_mut(id) {
+                    member.settings(&result);
+                }
+            }
         }
         Ok(())
     }
@@ -211,7 +304,10 @@ impl Voice {
         &mut self,
         rpc: &mut Rpc<S>,
     ) -> Result<(), Status> {
-        self.settings(&rpc.call("GET_VOICE_SETTINGS", json!({}), None).await?)
+        let data = rpc.call("GET_VOICE_SETTINGS", json!({}), None).await?;
+        self.settings(&data)?;
+        self.volume = volume(&data["output"]["volume"]);
+        Ok(())
     }
 
     fn settings(&mut self, data: &Value) -> Result<(), Status> {
@@ -221,38 +317,80 @@ impl Voice {
         self.deaf = Some(deaf);
         Ok(())
     }
-}
 
-async fn channel<S: AsyncRead + AsyncWrite + Unpin>(
-    rpc: &mut Rpc<S>,
-) -> Result<Option<String>, Status> {
-    let channel = rpc
-        .call("GET_SELECTED_VOICE_CHANNEL", json!({}), None)
-        .await?;
-    if channel.is_null() {
-        return Ok(None);
+    async fn read_channel<S: AsyncRead + AsyncWrite + Unpin>(
+        &mut self,
+        rpc: &mut Rpc<S>,
+        rejoined: bool,
+    ) -> Result<(), Status> {
+        let channel = rpc
+            .call("GET_SELECTED_VOICE_CHANNEL", json!({}), None)
+            .await?;
+        self.update_channel(&channel, rejoined);
+        Ok(())
     }
-    Ok(Some(
-        channel["name"]
-            .as_str()
-            .filter(|v| !v.is_empty())
-            .unwrap_or("Звонок")
-            .to_owned(),
-    ))
-}
-
-async fn read_voice<S: AsyncRead + AsyncWrite + Unpin>(rpc: &mut Rpc<S>) -> Result<Voice, Status> {
-    let mut voice = Voice::default();
-    voice.read_settings(rpc).await?;
-    voice.channel = channel(rpc).await?;
-    Ok(voice)
 }
 
 pub(super) async fn subscribe<S: AsyncRead + AsyncWrite + Unpin>(
     rpc: &mut Rpc<S>,
+    identity: Identity,
 ) -> Result<Voice, Status> {
     for topic in ["VOICE_SETTINGS_UPDATE", "VOICE_CHANNEL_SELECT"] {
         rpc.call("SUBSCRIBE", json!({}), Some(topic)).await?;
     }
-    read_voice(rpc).await
+    let mut voice = Voice::default();
+    voice.call.identity = identity;
+    voice.read_settings(rpc).await?;
+    voice.read_channel(rpc, false).await?;
+    rpc.optional("SUBSCRIBE", json!({}), Some("VOICE_CONNECTION_STATUS"))
+        .await?;
+    Ok(voice)
+}
+
+#[derive(Default)]
+pub(super) struct ChannelSubscriptions {
+    channel: Option<String>,
+    topics: Vec<&'static str>,
+}
+
+impl ChannelSubscriptions {
+    pub(super) async fn update<S: AsyncRead + AsyncWrite + Unpin>(
+        &mut self,
+        rpc: &mut Rpc<S>,
+        voice: &mut Voice,
+    ) -> Result<(), Status> {
+        if self.channel == voice.call.channel_id {
+            return Ok(());
+        }
+        if let Some(old) = &self.channel {
+            for topic in self.topics.drain(..) {
+                rpc.optional("UNSUBSCRIBE", json!({"channel_id": old}), Some(topic))
+                    .await?;
+            }
+            // Scoped payloads may only identify the user. Clear frames read from the
+            // old subscriptions before starting to listen on the new channel.
+            rpc.discard_events(&CHANNEL_TOPICS);
+        }
+        self.channel = voice.call.channel_id.clone();
+        if let Some(id) = &self.channel {
+            for topic in CHANNEL_TOPICS {
+                if rpc
+                    .optional("SUBSCRIBE", json!({"channel_id": id}), Some(topic))
+                    .await?
+                    .is_some()
+                {
+                    self.topics.push(topic);
+                }
+            }
+        }
+        if voice.call.guild.is_none() {
+            if let Some(id) = &voice.call.guild_id {
+                voice.call.guild = rpc
+                    .optional("GET_GUILD", json!({"guild_id": id}), None)
+                    .await?
+                    .and_then(|guild| label(&guild["name"]));
+            }
+        }
+        Ok(())
+    }
 }

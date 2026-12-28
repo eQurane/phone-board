@@ -149,6 +149,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
             connection.sendPanelRequest(PanelMediaProtocol.wholePage(layout, panel.view.width > panel.view.height))
         }
         connection.currentMedia()?.let(panel::send)
+        connection.currentDiscord(layout.version)?.let(panel::send)
     }
 
     private fun stopPanelUpdates() {
@@ -161,8 +162,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
 
     private fun bridgeMessage(message: String) {
         if (!foreground || status != PanelStatus.Connected || !panel.isReady) return
-        val request = PanelMediaProtocol.request(message) ?: return
-        connection.sendPanelRequest(request)
+        connection.sendBridgeRequest(message)
     }
 
     private fun updateView() {

@@ -1,15 +1,19 @@
-//! Desktop integration. Only the authenticated editor can configure or test it.
+//! Only the authenticated editor can configure the Discord connection.
 //! The public snapshot is independent of the layout and contains no credentials.
+mod avatars;
 mod oauth;
 mod rpc;
 mod session;
+mod state;
 
-use crate::{profile::dpapi, App, Data};
+use crate::{discord_panel, profile::dpapi, App, Data};
 use axum::{extract::State, http::StatusCode, Json};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use state::Call;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::{timeout, Duration, Instant};
+use tokio::time::{Duration, Instant};
 
 #[derive(Serialize, Deserialize)]
 struct Credentials {
@@ -46,11 +50,15 @@ enum Status {
     Error,
 }
 
-#[derive(Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Default, Serialize)]
 struct Voice {
     channel: Option<String>,
     mute: Option<bool>,
     deaf: Option<bool>,
+    #[serde(skip)]
+    call: Call,
+    #[serde(skip)]
+    volume: Option<u16>,
 }
 
 #[derive(Clone, Serialize)]
@@ -64,6 +72,7 @@ pub(crate) struct Snapshot {
 }
 
 pub(crate) struct Integration {
+    avatars: avatars::Cache,
     snapshot: Snapshot,
     changed: watch::Sender<()>,
     commands: Option<mpsc::Sender<Command>>,
@@ -81,6 +90,7 @@ impl Integration {
         };
         (
             Self {
+                avatars: Default::default(),
                 snapshot: Snapshot {
                     status,
                     client_id,
@@ -95,6 +105,7 @@ impl Integration {
     }
 
     fn set_status(&mut self, status: Status) {
+        self.avatars.clear();
         self.commands = None;
         self.snapshot.status = status;
         self.snapshot.voice = Voice::default();
@@ -102,11 +113,40 @@ impl Integration {
     }
 
     fn publish(&mut self, voice: Voice) {
-        if self.snapshot.status != Status::Connected || self.snapshot.voice != voice {
+        if self.snapshot.status != Status::Connected || self.snapshot.voice.controls_changed(&voice)
+        {
             self.snapshot.status = Status::Connected;
-            self.snapshot.voice = voice;
             self.snapshot.revision += 1;
         }
+        self.snapshot.voice = voice;
+    }
+
+    pub(crate) fn panel(&self) -> Value {
+        let Voice {
+            channel,
+            mute,
+            deaf,
+            call,
+            volume,
+        } = &self.snapshot.voice;
+        let mut state = json!({
+            "status": self.snapshot.status,
+            "revision": self.snapshot.revision,
+            "channel": channel,
+            "mute": mute,
+            "deaf": deaf,
+            "volume": volume,
+            "username": call.identity.username,
+            "guild": call.guild,
+            "elapsed": call.joined.map(|joined| joined.elapsed().as_secs()),
+            "members": call.members,
+            "memberCount": call.members.len(),
+            "ping": call.latency.ping,
+            "averagePing": call.latency.average,
+            "pings": call.latency.pings,
+        });
+        self.avatars.attach(call, &mut state);
+        state
     }
 
     fn restart(&mut self, client_id: Option<String>) -> Json<Snapshot> {
@@ -202,34 +242,67 @@ pub(crate) struct Change {
 }
 
 struct Command {
-    change: Change,
+    request: Request,
     sent: Instant,
     reply: oneshot::Sender<Reply>,
 }
 
-pub(crate) async fn voice(State(app): State<App>, Json(change): Json<Change>) -> Reply {
+enum Request {
+    Editor(Change),
+    Panel(discord_panel::PanelCommand),
+}
+
+impl Request {
+    fn revision(&self) -> u64 {
+        match self {
+            Self::Editor(change) => change.revision,
+            Self::Panel(command) => command.revision,
+        }
+    }
+}
+
+const QUEUE_TIMEOUT: Duration = Duration::from_secs(1);
+const REPLY_TIMEOUT: Duration = Duration::from_secs(8);
+
+async fn send_command(app: &App, request: Request) -> Reply {
+    let sent = Instant::now();
     let (reply, result) = oneshot::channel();
-    {
+    tokio::time::timeout_at(sent + REPLY_TIMEOUT, async {
         let data = app.data.lock().await;
-        let integration = &data.discord;
-        if change.revision != integration.snapshot.revision {
+        if sent.elapsed() >= QUEUE_TIMEOUT || request.revision() != data.discord.snapshot.revision {
             return Err(STALE);
         }
-        integration
+        if let Request::Panel(command) = &request {
+            if !crate::desktop::unlocked()
+                || !discord_panel::allowed(app, &data, command)
+                || data.discord.snapshot.voice.panel_action(command).is_none()
+            {
+                return Err(STALE);
+            }
+        }
+        data.discord
             .commands
             .as_ref()
             .ok_or(OFFLINE)?
             .try_send(Command {
-                change,
-                sent: Instant::now(),
+                request,
+                sent,
                 reply,
             })
             .map_err(|_| STALE)?;
-    }
-    timeout(Duration::from_secs(8), result)
-        .await
-        .map_err(|_| OFFLINE)?
-        .map_err(|_| OFFLINE)?
+        drop(data);
+        result.await.map_err(|_| OFFLINE)?
+    })
+    .await
+    .map_err(|_| OFFLINE)?
+}
+
+pub(crate) async fn voice(State(app): State<App>, Json(change): Json<Change>) -> Reply {
+    send_command(&app, Request::Editor(change)).await
+}
+
+pub(crate) async fn panel_command(app: App, command: discord_panel::PanelCommand) -> bool {
+    send_command(&app, Request::Panel(command)).await.is_ok()
 }
 
 // A configuration change cancels all in-flight work, including a pending approval.
@@ -296,7 +369,7 @@ pub(crate) async fn run(
             biased;
             _ = stop.changed() => break,
             _ = changes.changed() => continue,
-            _ = worker.manage() => {}
+            _ = async { tokio::join!(worker.manage(), worker.load_avatars()); } => {}
         }
         tokio::select! {
             _ = stop.changed() => break,

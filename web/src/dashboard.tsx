@@ -3,6 +3,8 @@ import { adjustRect } from './geometry';
 import { HistoryChart } from './history-chart';
 import { Icon, metricIcon } from './icons';
 import { MediaCard, type MediaControls } from './media-cards';
+import { isDiscordMetric, type DiscordPanelCommand, type DiscordPanelState } from './discord';
+import { DiscordCard } from './discord-widget';
 import {
   defaultMonitoring, formatMetricNumber, isMediaMetric, legacyCatalog, metricKey, monitoringRule, readingFor, sameRect,
   type Card, type MediaState, type MetricDescriptor, type Metrics, type Monitoring, type Rect,
@@ -13,17 +15,24 @@ export type ObserveMetric = (element: HTMLElement, id: string) => () => void;
 type OnArrange = (cards: Card[], changedId: string) => void;
 
 export function Dashboard({ cards, metrics, media = null, mediaControls, selected, onSelect, catalog = legacyCatalog,
+  discord = null, sendDiscord, discordDemo = false, discordPending,
   published, monitoring = defaultMonitoring, observeMetric, landscape = false, snap = false, showGrid = false, onArrange }: {
+  discord?: DiscordPanelState | null; sendDiscord?: (cardId: string, command: DiscordPanelCommand) => void;
+  discordDemo?: boolean; discordPending?: ReadonlySet<string>;
   cards: Card[]; metrics: Metrics | null; media?: MediaState | null; mediaControls?: MediaControls;
   selected?: string; onSelect?: (id: string) => void; catalog?: MetricDescriptor[]; published?: Card[];
   monitoring?: Monitoring; observeMetric?: ObserveMetric; landscape?: boolean; snap?: boolean; showGrid?: boolean; onArrange?: OnArrange;
 }) {
   const publishedKeys = published && new Set(published.map(metricKey));
   const publishedCharts = published && new Set(published.filter(card => card.chart).map(metricKey));
-  const live = !!(metrics || media);
+  const live = !!(metrics || media || (sendDiscord && discord));
   const positioned = cards.length > 0 && cards.every((card): card is Card & { rect: Rect } => !!card.rect);
   const contents = cards.map(card => {
     const select = onSelect ? () => onSelect(card.id) : undefined;
+    if (isDiscordMetric(card.metric)) return <DiscordCard key={card.id} card={card} discord={discord}
+      send={sendDiscord} error={mediaControls?.errors.get(card.id)} observeMetric={observeMetric}
+      pending={discordPending?.has(card.id)}
+      selected={selected === card.id} onSelect={select} />;
     if (isMediaMetric(card.metric)) return <MediaCard key={card.id} card={{ ...card, metric: card.metric }} media={media}
       controls={mediaControls} connected={live} selected={selected === card.id} onSelect={select} />;
 
@@ -43,7 +52,7 @@ export function Dashboard({ cards, metrics, media = null, mediaControls, selecte
     <header className="dashboard-header">
       <div className="dashboard-title"><Icon name="logo" size={23} />Phone Box</div>
       <span className={`dashboard-status${live ? ' is-live' : ''}`}>
-        <span aria-hidden="true" />{live ? 'Данные с ПК' : 'Ожидание данных'}
+        <span aria-hidden="true" />{discordDemo ? 'Discord · демо' : live ? 'Данные с ПК' : 'Ожидание данных'}
       </span>
     </header>
     {positioned ? <PositionedCards key={landscape ? 'landscape' : 'portrait'} cards={cards} contents={contents}

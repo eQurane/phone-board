@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { AgentError, agentClient, getEditorToken } from './agent';
 import { Dashboard } from './dashboard';
 import { DiscordDialog } from './discord-dialog';
+import { isDiscordMetric } from './discord';
+import { demoDiscord, DiscordPartsEditor } from './discord-editor';
 import { arrangeCards, clampRect } from './geometry';
 import { Icon, metricIcon } from './icons';
 import { MonitoringDialog } from './monitoring-dialog';
@@ -32,6 +34,7 @@ function Editor() {
   const [showPairing, setShowPairing] = useState(false);
   const [showMonitoring, setShowMonitoring] = useState(false);
   const [showDiscord, setShowDiscord] = useState(false);
+  const [sample, setSample] = useState<boolean>();
   const [publishing, setPublishing] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
   const [picker, setPicker] = useState<{ mode: 'add' } | { mode: 'change'; cardId: string }>();
@@ -83,6 +86,9 @@ function Editor() {
   const activeDescriptor = catalog.find(item => item.id === active?.metric);
   const pickerCard = picker?.mode === 'change' ? cards.find(card => card.id === picker.cardId) : undefined;
   const connected = connection === 'ready';
+  const hasDiscord = cards.some(card => isDiscordMetric(card.metric));
+  const previewDiscord = connected ? agent?.discord : undefined;
+  const demo = hasDiscord && (sample ?? previewDiscord?.status !== 'connected');
   const phoneOnline = connected && agent?.connected;
   const upgradeRequired = phoneOnline && agent?.panelProtocol != null
     && !!draft && agent.panelProtocol < requiredPanelProtocol(draft.cards, orientation, draft.monitoring, draft.landscape);
@@ -148,7 +154,7 @@ function Editor() {
       const previous = catalog.find(item => item.id === pickerCard.metric);
       const original = legacyCatalog.find(item => item.id === pickerCard.metric);
       updateCard(pickerCard.id, {
-        metric: option.id, process: nextProcess,
+        metric: option.id, process: nextProcess, parts: undefined,
         label: !pickerCard.label.trim() || pickerCard.label === original?.label || (previous && pickerCard.label === descriptorLabel(previous))
           ? defaults.label : pickerCard.label,
         color: previous && pickerCard.color.toLowerCase() === previous.color.toLowerCase() ? defaults.color : pickerCard.color,
@@ -300,6 +306,13 @@ function Editor() {
             </div>
           </div>
           <div className="preview-settings">
+            {hasDiscord && <div className="preview-setting discord-preview-setting">
+              <label><input type="checkbox" checked={demo} onChange={event => setSample(event.target.checked)} />
+                Пример звонка Discord</label>
+              <button type="button" className="text-button" onClick={() => setShowDiscord(true)}>
+                {previewDiscord?.status === 'connected' ? 'Подключено' : 'Настроить Discord'}
+              </button>
+            </div>}
             <div className="preview-setting">
               <span id="view-label">Редактируемый вид</span>
               <div className="orientation-controls" role="group" aria-labelledby="view-label">
@@ -338,6 +351,7 @@ function Editor() {
             <div className="device-shell"><div className="device-screen">
               {draft ? <Dashboard key={view} cards={cards} catalog={catalog} published={cardsForView(draft.saved, view)}
                 monitoring={draft.saved.monitoring}
+                discord={demo ? demoDiscord : previewDiscord} discordDemo={demo}
                 metrics={connected ? agent?.metrics ?? null : null} media={connected ? agent?.media ?? null : null}
                 selected={active?.id} onSelect={setSelectedId} landscape={landscape}
                 onArrange={positioned ? arrange : undefined} snap={snap} showGrid={showGrid} />
@@ -462,6 +476,8 @@ function Inspector({ card, descriptor, processInput, canRemove, index, count, on
           <Icon name="down" size={14} />
         </button>
       </div>
+      {card.metric === 'discord.voice' && <DiscordPartsEditor parts={card.parts}
+        onChange={parts => onChange(card.id, { parts })} />}
       {card.metric === watchedProcessMetric && <label className="field">Имя процесса
         <input type="text" ref={processInput} value={name} placeholder="chrome.exe" autoComplete="off" spellCheck={false}
           onFocus={onEditStart} onBlur={onEditEnd} aria-invalid={invalidName} aria-describedby="process-hint"
@@ -548,7 +564,8 @@ function MetricPicker({ catalog, selected, add, onChoose, onClose }: {
   const groups = new Map<string, MetricDescriptor[]>();
   for (const option of catalog) {
     const group = metricGroupLabel(option.group);
-    const haystack = `${option.label} ${option.id} ${option.group} ${group}`.toLocaleLowerCase('ru-RU');
+    const alias = option.group === 'Discord' ? 'дискорд' : '';
+    const haystack = `${option.label} ${option.id} ${option.group} ${group} ${alias}`.toLocaleLowerCase('ru-RU');
     if (!terms.every(term => haystack.includes(term))) continue;
     const options = groups.get(group);
     if (options) options.push(option);

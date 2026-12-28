@@ -1,6 +1,10 @@
 import type { CSSProperties } from 'react';
 
 const paths = {
+  microphone: <><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1m-7 8v3"/></>,
+  members: <><circle cx="9" cy="8" r="3"/><path d="M3 20v-1a6 6 0 0 1 12 0v1m0-15a3 3 0 0 1 0 6m2 3a6 6 0 0 1 4 6"/></>,
+  profile: <><circle cx="12" cy="8" r="4"/><path d="M4 21a8 7 0 0 1 16 0"/></>,
+  hangup: <path d="M2 14q10-10 20 0l-2 4-5-2v-3q-3-1-6 0v3l-5 2z"/>,
   logo: <><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M7 13h2l2-4 2 6 2-4h2"/></>,
   cpu: <><rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 3v2m6-2v2M9 19v2m6-2v2M3 9h2m-2 6h2m14-6h2m-2 6h2"/></>,
   gpu: <><rect x="3" y="5" width="16" height="13" rx="2"/><circle cx="10" cy="11.5" r="3"/><path d="M19 8h2m-2 7h2M6 18v3m4-3v3"/></>,
@@ -43,6 +47,14 @@ const paths = {
 export type IconName = keyof typeof paths;
 
 export function metricIcon(metric: string, group?: string): IconName {
+  if (metric === 'discord.mute') return 'microphone';
+  if (metric === 'discord.disconnect') return 'hangup';
+  if (metric === 'discord.members') return 'members';
+  if (metric === 'discord.profile') return 'profile';
+  if (metric === 'discord.connection') return 'activity';
+  if (metric === 'discord.volume' || metric === 'discord.channel') return 'volume';
+  if (metric === 'discord.controls') return 'tune';
+  if (metric.startsWith('discord.')) return 'headphones';
   if (metric === 'media.player') return 'music';
   if (metric === 'media.mixer') return 'mixer';
   if (metric === 'media.spectrum') return 'spectrum';

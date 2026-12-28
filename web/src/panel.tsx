@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Dashboard, type ObserveMetric } from './dashboard';
+import { isDiscordMetric, type DiscordPanelCommand, type DiscordPanelState } from './discord';
 import type { ObserveSpectrum } from './media-cards';
 import { mediaCommands, type CommandError } from './media-commands';
 import {
@@ -15,9 +16,11 @@ declare global {
 
 const landscapeQuery = window.matchMedia('(orientation: landscape)');
 let snapshot: {
+  discord: DiscordPanelState | null;
+  pending: ReadonlySet<string>;
   layout: Layout | null; view: ViewOrientation; metrics: Metrics | null; media: MediaState | null; errors: ReadonlyMap<string, CommandError>;
 } = {
-  layout: null, view: landscapeQuery.matches ? 'landscape' : 'portrait', metrics: null, media: null, errors: new Map(),
+  layout: null, view: landscapeQuery.matches ? 'landscape' : 'portrait', metrics: null, media: null, discord: null, errors: new Map(), pending: new Set(),
 };
 const listeners = new Set<() => void>();
 
@@ -36,11 +39,13 @@ function post(message: PanelRequest): boolean {
 }
 
 const commands = mediaCommands(post, (cardId, error) => {
-  if (snapshot.errors.get(cardId) === error) return;
+  if (snapshot.errors.get(cardId) === error && !snapshot.pending.has(cardId)) return;
+  const pending = new Set(snapshot.pending);
+  pending.delete(cardId);
   const errors = new Map(snapshot.errors);
   if (error) errors.set(cardId, error);
   else errors.delete(cardId);
-  snapshot = { ...snapshot, errors };
+  snapshot = { ...snapshot, errors, pending };
   notify();
 });
 
@@ -51,10 +56,23 @@ function send(cardId: string, command: MediaCommand) {
   }
 }
 
+function sendDiscord(cardId: string, command: DiscordPanelCommand) {
+  const { layout, view, discord } = snapshot;
+  if (visibilityActive && layout && !snapshot.pending.has(cardId) && discord?.status === 'connected' && discord.revision === command.revision
+    && cardsForView(layout, view).some(card => card.id === cardId && isDiscordMetric(card.metric))) {
+    const errors = new Map(snapshot.errors);
+    errors.delete(cardId);
+    snapshot = { ...snapshot, pending: new Set(snapshot.pending).add(cardId), errors };
+    notify();
+    commands.send(cardId, layout.version, command);
+  }
+}
+
 function keepMediaFeedback(before: Card[], after: Card[]) {
   const errors = new Map(snapshot.errors);
   for (const card of before) {
-    if (!isMediaMetric(card.metric) || after.some(next => next.id === card.id && next.metric === card.metric)) continue;
+    if ((!isMediaMetric(card.metric) && !isDiscordMetric(card.metric))
+      || after.some(next => next.id === card.id && next.metric === card.metric && next.parts?.join() === card.parts?.join())) continue;
     commands.cancel(card.id);
     errors.delete(card.id);
   }
@@ -138,8 +156,8 @@ landscapeQuery.addEventListener('change', event => {
   const view = event.matches ? 'landscape' : 'portrait';
   const { layout } = snapshot;
   const errors = layout ? keepMediaFeedback(cardsForView(layout, snapshot.view), cardsForView(layout, view)) : snapshot.errors;
-  snapshot = { ...snapshot, view, errors };
-  syncVisibility();
+  snapshot = { ...snapshot, view, errors, discord: null, pending: new Set() };
+  syncVisibility(true);
   syncSpectrum();
   notify();
 });
@@ -170,17 +188,21 @@ window.addEventListener('message', event => {
     const errors = keepMediaFeedback(previous, cardsForView(update.layout, snapshot.view));
     const hasMedia = (card: Card) => isMediaMetric(card.metric);
     const media = update.layout.cards.some(hasMedia) || update.layout.landscape?.some(hasMedia) ? snapshot.media : null;
-    snapshot = { ...snapshot, layout: update.layout, metrics: sameVersion ? snapshot.metrics : null, media, errors };
+    snapshot = { ...snapshot, layout: update.layout, metrics: sameVersion ? snapshot.metrics : null, media, errors,
+      discord: sameVersion ? snapshot.discord : null, pending: sameVersion ? snapshot.pending : new Set() };
     visibilityActive = true;
     syncVisibility(!sameVersion);
   }
   if (update.type === 'metrics') snapshot = { ...snapshot, metrics: update.metrics };
   if (update.type === 'media') snapshot = { ...snapshot, media: update.media };
+  if (update.type === 'discord' && visibilityActive && snapshot.layout?.version === update.version) {
+    snapshot = { ...snapshot, discord: update.discord };
+  }
   if (update.type === 'offline') {
     visibilityActive = false;
     lastVisibility = undefined;
     commands.reset();
-    snapshot = { ...snapshot, metrics: null, media: null, errors: new Map() };
+    snapshot = { ...snapshot, metrics: null, media: null, discord: null, errors: new Map(), pending: new Set() };
   }
   syncSpectrum();
   notify();
@@ -192,11 +214,12 @@ function subscribe(listener: () => void) {
 }
 
 function Panel() {
-  const { layout, view, metrics, media, errors } = useSyncExternalStore(subscribe, () => snapshot);
+  const { layout, view, metrics, media, discord, errors, pending } = useSyncExternalStore(subscribe, () => snapshot);
   const controls = window.PhoneBox ? { send, observeSpectrum, errors } : undefined;
   return <main className="panel-screen">
     {layout && <Dashboard key={view} cards={cardsForView(layout, view)} landscape={view === 'landscape'}
       monitoring={layout.monitoring} metrics={metrics} media={media}
+      discord={discord} discordPending={pending} sendDiscord={window.PhoneBox ? sendDiscord : undefined}
       mediaControls={controls} observeMetric={observeMetric} />}
   </main>;
 }

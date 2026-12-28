@@ -19,6 +19,7 @@ const MAX_QUEUED_EVENTS: usize = 32;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(4);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(6);
+const OPTIONAL_TIMEOUT: Duration = Duration::from_millis(350);
 const AUTHORIZE_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug)]
@@ -117,6 +118,27 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Rpc<S> {
         timeout(deadline, self.command(cmd, args, evt))
             .await
             .context("Discord RPC command timed out")?
+    }
+
+    pub(super) async fn optional(
+        &mut self,
+        cmd: &str,
+        args: Value,
+        evt: Option<&str>,
+    ) -> Result<Option<Value>> {
+        match timeout(OPTIONAL_TIMEOUT, self.command(cmd, args, evt)).await {
+            Ok(Ok(value)) => Ok(Some(value)),
+            Ok(Err(error)) if !error.is::<Rejected>() => Err(error),
+            _ => Ok(None),
+        }
+    }
+
+    pub(super) fn discard_events(&mut self, topics: &[&str]) {
+        self.events.retain(|event| {
+            !event["evt"]
+                .as_str()
+                .is_some_and(|topic| topics.contains(&topic))
+        });
     }
 
     async fn command(&mut self, cmd: &str, args: Value, evt: Option<&str>) -> Result<Value> {

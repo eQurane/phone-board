@@ -6,6 +6,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -25,9 +26,10 @@ import javax.net.ssl.X509TrustManager
 private const val HOST = "127.0.0.1"
 private const val PORT = 43821
 private const val PROTOCOL_HEADER = "X-PhoneBox-Protocol"
-private const val CURRENT_PROTOCOL = "5"
-private const val LEGACY_PROTOCOL = "4"
+internal const val DISCORD_PROTOCOL = 6
+private const val LEGACY_PROTOCOL = 4
 private const val MAX_LAYOUT_BYTES = 1_048_576L
+private const val UPGRADE_REQUIRED = 426
 
 internal class Pairing(val token: String, val leaf: ByteArray) {
     val verificationCode: String
@@ -66,7 +68,8 @@ internal fun probeLeaf(port: Int = PORT): ByteArray {
 }
 
 internal class PanelTransport(private val pairing: Pairing, private val port: Int = PORT) {
-    private var eventProtocol = CURRENT_PROTOCOL
+    var eventProtocol = DISCORD_PROTOCOL
+        private set
     private val trust = LeafTrust { certificate ->
         if (!MessageDigest.isEqual(certificate.encoded, pairing.leaf)) {
             throw ChangedCertificateException()
@@ -97,13 +100,15 @@ internal class PanelTransport(private val pairing: Pairing, private val port: In
     }
 
     fun fetchLayout(): LayoutResponse {
-        // An agent from 0.4 treats an unknown protocol as version 1. Only
-        // retry a version mismatch, with the same pinned client and token.
-        val response = fetchLayout(CURRENT_PROTOCOL)
-        return if (response.code == 426) fetchLayout(LEGACY_PROTOCOL) else response
+        // Older agents can interpret an unknown protocol as version 1.
+        for (protocol in DISCORD_PROTOCOL downTo LEGACY_PROTOCOL) {
+            val response = fetchLayout(protocol)
+            if (response.code != UPGRADE_REQUIRED) return response
+        }
+        return LayoutResponse(UPGRADE_REQUIRED)
     }
 
-    private fun fetchLayout(protocol: String): LayoutResponse {
+    private fun fetchLayout(protocol: Int): LayoutResponse {
         val request = authorized("https://$HOST:$port/layout", protocol).build()
         return client.newCall(request).execute().use { response ->
             if (response.code != 200) return LayoutResponse(response.code)
@@ -111,9 +116,14 @@ internal class PanelTransport(private val pairing: Pairing, private val port: In
             val source = response.body?.source() ?: throw IOException("Missing layout body")
             if (source.request(MAX_LAYOUT_BYTES + 1)) throw IOException("Layout exceeds size limit")
             val json = JSONObject(source.readUtf8())
-            json.getJSONArray("cards")
-            eventProtocol = if (response.header(PROTOCOL_HEADER) == CURRENT_PROTOCOL) CURRENT_PROTOCOL else LEGACY_PROTOCOL
-            LayoutResponse(response.code, PanelLayout(json.getLong("version"), json))
+            val supportedProtocol = when (response.header(PROTOCOL_HEADER)) {
+                "6" -> DISCORD_PROTOCOL
+                "5" -> 5
+                else -> LEGACY_PROTOCOL
+            }.coerceAtMost(protocol)
+            val layout = PanelMediaProtocol.layout(json, supportedProtocol) ?: throw JSONException("Invalid panel layout")
+            eventProtocol = supportedProtocol
+            LayoutResponse(response.code, layout)
         }
     }
 
@@ -126,8 +136,9 @@ internal class PanelTransport(private val pairing: Pairing, private val port: In
         client.connectionPool.evictAll()
     }
 
-    private fun authorized(url: String, protocol: String): Request.Builder {
-        return Request.Builder().url(url).header(PROTOCOL_HEADER, protocol).header("Authorization", "Bearer ${pairing.token}")
+    private fun authorized(url: String, protocol: Int): Request.Builder {
+        return Request.Builder().url(url).header(PROTOCOL_HEADER, protocol.toString())
+            .header("Authorization", "Bearer ${pairing.token}")
     }
 }
 

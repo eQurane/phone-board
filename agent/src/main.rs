@@ -5,6 +5,7 @@ mod catalog;
 mod controller;
 mod desktop;
 mod discord;
+mod discord_panel;
 mod gpu;
 mod history;
 mod io_metrics;

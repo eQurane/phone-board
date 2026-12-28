@@ -80,7 +80,7 @@ class PanelTransportTest {
                 return published
             }
             subscribeToLayout(1L)
-            assertEquals(5, admin("state").getInt("panelProtocol"))
+            assertEquals(DISCORD_PROTOCOL, admin("state").getInt("panelProtocol"))
             val metrics = next("metrics").getJSONObject("metrics")
             assertTrue(metrics.getDouble("cpu") in 0.0..100.0)
             assertTrue(metrics.getLong("totalMiB") > 0)
@@ -103,7 +103,7 @@ class PanelTransportTest {
             mediaLayout.getJSONArray("cards").getJSONObject(0)
                 .put("metric", "media.mixer").put("bar", false).put("chart", false)
             admin("publish", mediaLayout)
-            subscribeToLayout(3L)
+            val discordLayout = subscribeToLayout(3L).json
             assertTrue(next("media").getJSONObject("media").has("mixer"))
             val command = PanelMediaProtocol.request(
                 """{"type":"command","id":5,"version":3,"action":"volume","target":"missing-session","value":50}"""
@@ -112,6 +112,25 @@ class PanelTransportTest {
             val ack = next("ack")
             assertEquals(5, ack.getInt("id"))
             assertFalse(ack.getBoolean("ok"))
+
+            val card = discordLayout.getJSONArray("cards").getJSONObject(0)
+                .put("metric", "discord.voice").put("parts", JSONArray(listOf("channel", "controls")))
+            discordLayout.put("cards", JSONArray().put(card))
+            discordLayout.remove("landscape")
+            admin("publish", discordLayout)
+            subscribeToLayout(4L)
+            val event = next("discord")
+            assertTrue(PanelMediaProtocol.validDiscord(event, 4))
+            val discord = event.getJSONObject("discord")
+            assertEquals("disabled", discord.getString("status"))
+            val mute = JSONObject().put("type", "discordCommand").put("id", 6).put("version", 4)
+                .put("card", card.getString("id")).put("revision", discord.getLong("revision"))
+                .put("action", "mute").put("target", "").put("value", 1)
+            assertTrue(ws.send(requireNotNull(PanelMediaProtocol.request(mute.toString()))))
+            val discordAck = next("ack")
+            assertEquals(6, discordAck.getInt("id"))
+            assertFalse(discordAck.getBoolean("ok"))
+
             ws.cancel()
             val wrong = PanelTransport(Pairing(pair.token, byteArrayOf(0)), port)
             try {

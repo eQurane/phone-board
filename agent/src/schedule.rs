@@ -161,7 +161,7 @@ impl Plan {
             }
         }
         for card in layout.all_cards() {
-            if card.metric.starts_with("media.") {
+            if catalog::sensor(&card.metric).is_none() {
                 continue;
             }
             let key = card.key();
