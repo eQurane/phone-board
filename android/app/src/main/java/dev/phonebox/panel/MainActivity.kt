@@ -80,6 +80,12 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
     }
 
     override fun layoutReceived(layout: PanelLayout) {
+        latestLayout = layout
+        if (!panel.hasBridge) applyOrientation(layout)
+        syncPanel()
+    }
+
+    private fun applyOrientation(layout: PanelLayout) {
         val orientation = when (layout.json.optString("orientation")) {
             "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             "landscape" -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
@@ -88,8 +94,6 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
             else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
         if (requestedOrientation != orientation) requestedOrientation = orientation
-        latestLayout = layout
-        syncPanel()
     }
 
     override fun metricsReceived(metrics: String) {
@@ -154,11 +158,11 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
             return
         }
         panel.send(JSONObject().put("type", "layout").put("layout", layout.json).toString())
-        displayedLayoutVersion = layout.version
         if (panel.hasBridge) {
             panel.send("""{"type":"foreground"}""")
         } else {
             // Read-only fallback for older WebViews without an origin-scoped bridge.
+            displayedLayoutVersion = layout.version
             connection.sendPanelRequest(PanelMediaProtocol.wholePage(layout, panel.view.width > panel.view.height))
         }
         connection.currentMedia()?.let(panel::send)
@@ -179,7 +183,14 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
             measuredWorkArea = MeasuredWorkArea.read(request) ?: return
             queueScreenReport()
         } else {
-            PanelMediaProtocol.request(request)?.let(connection::sendPanelRequest)
+            val messageToAgent = PanelMediaProtocol.request(request) ?: return
+            val layout = latestLayout
+            if (request.opt("type") == "visibility" && layout != null && request.optLong("version") == layout.version) {
+                // This report identifies the layout committed by the WebView.
+                displayedLayoutVersion = layout.version
+                applyOrientation(layout)
+            }
+            connection.sendPanelRequest(messageToAgent)
         }
     }
 

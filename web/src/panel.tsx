@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import type { ObserveMetric } from './dashboard';
 import { PagedDashboard, type PageTransition } from './paged-dashboard';
 import { panelPageSelection } from './panel-page-selection';
+import { panelPublication } from './panel-publication';
 import type { ObserveSpectrum } from './media-cards';
 import { mediaCommands, type CommandError } from './media-commands';
 import { createPageRotation } from './page-rotation';
@@ -85,7 +86,11 @@ function rotationActive() {
 const rotation = createPageRotation(id => {
   if (rotationActive()) selectPage(id, 'rotation');
 });
-const interaction = observePageInteraction(window, rotation.setInteracting);
+const publication = panelPublication(applyPublication, () => rotation.isInteracting() || pageTransition !== null);
+const interaction = observePageInteraction(window, active => {
+  if (!active) publication.settle();
+  rotation.setInteracting(active);
+});
 
 function syncRotation() {
   const { layout, view } = snapshot;
@@ -198,6 +203,26 @@ landscapeQuery.addEventListener('change', event => {
   notify();
 });
 
+function applyPublication(layout: Layout) {
+  const sameVersion = snapshot.layout?.version === layout.version;
+  const previous = snapshot.layout ? cardsForView(snapshot.layout, snapshot.view, pageIds[snapshot.view]) : [];
+  rotation.reconcilePinnedPages(layout.dashboards);
+  reconcile(layout);
+  const errors = keepMediaFeedback(previous, cardsForView(layout, snapshot.view, pageIds[snapshot.view]));
+  const hasMedia = Object.values(layout.dashboards).some(dashboard =>
+    dashboard.pages.some(page => page.cards.some(card => isMediaMetric(card.metric))));
+  const media = hasMedia ? snapshot.media : null;
+  snapshot = { ...snapshot, layout, metrics: sameVersion ? snapshot.metrics : null, media, errors };
+  visibilityActive = true;
+  syncRotation();
+  if (!sameVersion) {
+    lastVisibility = undefined;
+    spectrumRequested = false;
+  }
+  queueVisibility();
+  notify();
+}
+
 window.addEventListener('message', event => {
   const update = parsePanelUpdate(event.data);
   if (!update) return;
@@ -226,22 +251,8 @@ window.addEventListener('message', event => {
     return;
   }
   if (update.type === 'layout') {
-    const sameVersion = snapshot.layout?.version === update.layout.version;
-    const previous = snapshot.layout ? cardsForView(snapshot.layout, snapshot.view, pageIds[snapshot.view]) : [];
-    rotation.reconcilePinnedPages(update.layout.dashboards);
-    reconcile(update.layout);
-    const errors = keepMediaFeedback(previous, cardsForView(update.layout, snapshot.view, pageIds[snapshot.view]));
-    const hasMedia = Object.values(update.layout.dashboards).some(dashboard =>
-      dashboard.pages.some(page => page.cards.some(card => isMediaMetric(card.metric))));
-    const media = hasMedia ? snapshot.media : null;
-    snapshot = { ...snapshot, layout: update.layout, metrics: sameVersion ? snapshot.metrics : null, media, errors };
-    visibilityActive = true;
-    syncRotation();
-    if (!sameVersion) {
-      lastVisibility = undefined;
-      spectrumRequested = false;
-    }
-    queueVisibility();
+    publication.receive(update.layout);
+    return;
   }
   if (update.type === 'metrics') snapshot = { ...snapshot, metrics: update.metrics };
   if (update.type === 'media') {
@@ -250,6 +261,7 @@ window.addEventListener('message', event => {
   }
   if (update.type === 'offline') {
     visibilityActive = false;
+    publication.disconnect();
     syncRotation();
     lastVisibility = undefined;
     commands.reset();
@@ -278,6 +290,7 @@ function selectPage(id: string, source: 'manual' | 'rotation' = 'manual') {
 
 function reportTransition(transition: PageTransition | null) {
   pageTransition = transition;
+  if (!transition) publication.settle();
   rotation.setTransitioning(transition !== null);
   refreshIntersections();
 }

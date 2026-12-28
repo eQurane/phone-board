@@ -1,1 +1,2 @@
 .panel-screen { height: 100vh; height: 100dvh; display: grid; }
+.panel-screen button { touch-action: manipulation; }
