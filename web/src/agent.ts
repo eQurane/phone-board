@@ -1,3 +1,4 @@
+import { discordStatuses, type DiscordCredentials, type DiscordState, type DiscordVoiceCommand } from './discord';
 import { isAgentState, type AgentState, type Layout, type ViewOrientation } from './model';
 
 const storageKey = 'phone-box-editor-token';
@@ -35,6 +36,20 @@ export function agentClient(token: string) {
     return request(path, { method: 'POST', body: JSON.stringify(body) });
   }
 
+  async function discord(path: 'discord' | 'discord/voice', init: RequestInit): Promise<DiscordState> {
+    const value = await request(path, init) as Partial<DiscordState> | null;
+    if (!value || !value.status || !discordStatuses.includes(value.status)
+      || typeof value.revision !== 'number' || !Number.isSafeInteger(value.revision) || value.revision < 0
+      || (value.clientId !== null && typeof value.clientId !== 'string')
+      || (value.channel !== null && typeof value.channel !== 'string')
+      || (value.mute !== null && typeof value.mute !== 'boolean')
+      || (value.deaf !== null && typeof value.deaf !== 'boolean')) {
+      throw new Error('Агент вернул неожиданный ответ.');
+    }
+    const { status, revision, clientId, channel, mute, deaf } = value;
+    return { status, revision, clientId, channel, mute, deaf };
+  }
+
   return {
     async state(signal: AbortSignal): Promise<AgentState> {
       const value: unknown = await request('state', { signal });
@@ -46,5 +61,11 @@ export function agentClient(token: string) {
     publish: (layout: Layout) => post('publish', layout),
     openPage: (version: number, orientation: ViewOrientation, pageId: string, session: number) =>
       post('open-page', { version, orientation, pageId, session }),
+    discord: (signal: AbortSignal) => discord('discord', { signal }),
+    connectDiscord: (credentials: DiscordCredentials | undefined, signal: AbortSignal) =>
+      discord('discord', { method: 'POST', body: JSON.stringify(credentials ?? {}), signal }),
+    disconnectDiscord: (signal: AbortSignal) => discord('discord', { method: 'DELETE', signal }),
+    discordVoice: (command: DiscordVoiceCommand, signal: AbortSignal) =>
+      discord('discord/voice', { method: 'POST', body: JSON.stringify(command), signal }),
   };
 }

@@ -4,12 +4,13 @@ import { Dashboard, type ObserveMetric } from './dashboard';
 import { PagedDashboard, type PageTransition } from './paged-dashboard';
 import { firstPageOnly, panelPageSelection } from './panel-page-selection';
 import { panelPublication } from './panel-publication';
+import { isDiscordMetric, type DiscordPanelCommand, type DiscordPanelState } from './discord';
 import type { ObserveSpectrum } from './media-cards';
 import { mediaCommands, type CommandError } from './media-commands';
 import { createPageRotation } from './page-rotation';
 import { observePageInteraction } from './page-interaction';
 import {
-  cardsForView, isMediaMetric, pageForView, panelVisibility, parsePanelUpdate,
+  cardsForView, hasDiscordCards, isMediaMetric, pageForView, panelVisibility, parsePanelUpdate,
   type Card, type Layout, type MediaCommand, type MediaState, type Metrics, type PanelRequest, type ViewOrientation,
 } from './model';
 import type { PanelScreen } from './panel-screen';
@@ -24,9 +25,11 @@ const landscapeQuery = window.matchMedia('(orientation: landscape)');
 let snapshot: {
   screen?: PanelScreen;
   transitionDirection?: PageTransition['direction'];
+  discord: DiscordPanelState | null;
+  pending: ReadonlySet<string>;
   layout: Layout | null; view: ViewOrientation; metrics: Metrics | null; media: MediaState | null; errors: ReadonlyMap<string, CommandError>;
 } = {
-  layout: null, view: landscapeQuery.matches ? 'landscape' : 'portrait', metrics: null, media: null, errors: new Map(),
+  layout: null, view: landscapeQuery.matches ? 'landscape' : 'portrait', metrics: null, media: null, discord: null, errors: new Map(), pending: new Set(),
 };
 const readOnly = !window.PhoneBox;
 const { pageIds, remember, reconcile } = panelPageSelection(readOnly
@@ -48,11 +51,13 @@ function post(message: PanelRequest): boolean {
 }
 
 const commands = mediaCommands(post, (cardId, error) => {
-  if (snapshot.errors.get(cardId) === error) return;
+  if (snapshot.errors.get(cardId) === error && !snapshot.pending.has(cardId)) return;
+  const pending = new Set(snapshot.pending);
+  pending.delete(cardId);
   const errors = new Map(snapshot.errors);
   if (error) errors.set(cardId, error);
   else errors.delete(cardId);
-  snapshot = { ...snapshot, errors };
+  snapshot = { ...snapshot, errors, pending };
   notify();
 });
 
@@ -63,14 +68,31 @@ function send(cardId: string, command: MediaCommand) {
   }
 }
 
-function keepMediaFeedback(before: Card[], after: Card[]) {
+function sendDiscord(cardId: string, command: DiscordPanelCommand) {
+  const { layout, view, discord } = snapshot;
+  if (rotationActive() && layout && lastVisibility?.version === layout.version && visibleDiscordCards.has(cardId)
+    && !snapshot.pending.has(cardId) && discord?.status === 'connected' && discord.revision === command.revision
+    && cardsForView(layout, view, pageIds[view]).some(card => card.id === cardId && isDiscordMetric(card.metric))) {
+    const errors = new Map(snapshot.errors);
+    errors.delete(cardId);
+    snapshot = { ...snapshot, pending: new Set(snapshot.pending).add(cardId), errors };
+    notify();
+    commands.send(cardId, layout.version, command);
+  }
+}
+
+function keepCommandFeedback(before: Card[], after: Card[], resetDiscord = false) {
   const errors = new Map(snapshot.errors);
+  const pending = new Set(snapshot.pending);
   for (const card of before) {
-    if (!isMediaMetric(card.metric) || after.some(next => next.id === card.id && next.metric === card.metric)) continue;
+    const discord = isDiscordMetric(card.metric);
+    if (!isMediaMetric(card.metric) && !discord) continue;
+    if (!(resetDiscord && discord) && after.some(next => next.id === card.id && next.metric === card.metric)) continue;
     commands.cancel(card.id);
     errors.delete(card.id);
+    pending.delete(card.id);
   }
-  return errors;
+  return { errors, pending };
 }
 
 type ObservedCard = { orientation: ViewOrientation; pageId: string; visible?: boolean } & (
@@ -79,6 +101,7 @@ type ObservedCard = { orientation: ViewOrientation; pageId: string; visible?: bo
 const cardViews = new Map<Element, ObservedCard>();
 let visibilityActive = false;
 let lastVisibility: ReturnType<typeof panelVisibility> | undefined;
+let visibleDiscordCards = new Set<string>();
 let pageTransition: PageTransition | null = null;
 let visibilityFrame = 0;
 let spectrumRequested = false;
@@ -135,7 +158,19 @@ function syncVisibility() {
     const previous = lastVisibility;
     if (previous?.version !== message.version || previous.visible !== message.visible
       || previous.cards.length !== message.cards.length || previous.cards.some((id, index) => id !== message.cards[index])) {
-      if (post(message)) lastVisibility = message;
+      if (post(message)) {
+        const reported = new Set(message.cards);
+        const discordCards = new Set(pages.flatMap(id => cardsForView(layout, view, id))
+          .filter(card => isDiscordMetric(card.metric) && reported.has(card.id)).map(card => card.id));
+        const changed = discordCards.size !== visibleDiscordCards.size
+          || [...discordCards].some(id => !visibleDiscordCards.has(id));
+        visibleDiscordCards = discordCards;
+        lastVisibility = message;
+        if (changed && snapshot.discord) {
+          snapshot = { ...snapshot, discord: null };
+          notify();
+        }
+      }
     }
   }
 
@@ -201,8 +236,8 @@ document.addEventListener('visibilitychange', () => {
 landscapeQuery.addEventListener('change', event => {
   const view = event.matches ? 'landscape' : 'portrait';
   const { layout } = snapshot;
-  const errors = layout ? keepMediaFeedback(cardsForView(layout, snapshot.view, pageIds[snapshot.view]), cardsForView(layout, view, pageIds[view])) : snapshot.errors;
-  snapshot = { ...snapshot, view, errors };
+  const feedback = layout ? keepCommandFeedback(cardsForView(layout, snapshot.view, pageIds[snapshot.view]), cardsForView(layout, view, pageIds[view])) : {};
+  snapshot = { ...snapshot, view, ...feedback, discord: null };
   syncRotation();
   notify();
 });
@@ -212,15 +247,17 @@ function applyPublication(layout: Layout) {
   const previous = snapshot.layout ? cardsForView(snapshot.layout, snapshot.view, pageIds[snapshot.view]) : [];
   rotation.reconcilePinnedPages(layout.dashboards);
   reconcile(layout);
-  const errors = keepMediaFeedback(previous, cardsForView(layout, snapshot.view, pageIds[snapshot.view]));
+  const feedback = keepCommandFeedback(previous, cardsForView(layout, snapshot.view, pageIds[snapshot.view]), !sameVersion);
   const hasMedia = Object.values(layout.dashboards).some(dashboard =>
     dashboard.pages.some(page => page.cards.some(card => isMediaMetric(card.metric))));
   const media = hasMedia ? snapshot.media : null;
-  snapshot = { ...snapshot, layout, metrics: sameVersion ? snapshot.metrics : null, media, errors };
+  snapshot = { ...snapshot, layout, metrics: sameVersion ? snapshot.metrics : null, media,
+    discord: sameVersion ? snapshot.discord : null, ...feedback };
   visibilityActive = true;
   syncRotation();
   if (!sameVersion) {
     lastVisibility = undefined;
+    visibleDiscordCards.clear();
     spectrumRequested = false;
   }
   queueVisibility();
@@ -265,13 +302,18 @@ window.addEventListener('message', event => {
     snapshot = { ...snapshot, media: update.media };
     queueVisibility();
   }
+  if (update.type === 'discord' && rotationActive() && snapshot.layout?.version === update.version) {
+    const visible = readOnly ? hasDiscordCards(snapshot.layout, snapshot.view) : visibleDiscordCards.size > 0;
+    if (visible) snapshot = { ...snapshot, discord: update.discord };
+  }
   if (update.type === 'offline') {
     visibilityActive = false;
     publication.disconnect();
     syncRotation();
     lastVisibility = undefined;
     commands.reset();
-    snapshot = { ...snapshot, metrics: null, media: null, errors: new Map() };
+    visibleDiscordCards.clear();
+    snapshot = { ...snapshot, metrics: null, media: null, discord: null, errors: new Map(), pending: new Set() };
     syncVisibility();
   }
   notify();
@@ -286,9 +328,9 @@ function selectPage(id: string, source: 'manual' | 'rotation' = 'manual') {
   const { layout, view } = snapshot;
   if (!layout || id === pageIds[view] || !layout.dashboards[view].pages.some(page => page.id === id)) return;
   const previous = cardsForView(layout, view, pageIds[view]);
-  const errors = keepMediaFeedback(previous, cardsForView(layout, view, id));
+  const feedback = keepCommandFeedback(previous, cardsForView(layout, view, id));
   remember(view, id);
-  snapshot = { ...snapshot, errors, transitionDirection: source === 'rotation' ? 'next' : undefined };
+  snapshot = { ...snapshot, ...feedback, transitionDirection: source === 'rotation' ? 'next' : undefined };
   syncRotation();
   if (source === 'manual') rotation.manualNavigation();
   notify();
@@ -310,7 +352,7 @@ function reportWorkArea({ width, height }: ScreenSize) {
 }
 
 function Panel() {
-  const { layout, view, metrics, media, errors, transitionDirection, screen } = useSyncExternalStore(subscribe, () => snapshot);
+  const { layout, view, metrics, media, discord, errors, pending, transitionDirection, screen } = useSyncExternalStore(subscribe, () => snapshot);
   const controls = window.PhoneBox ? { send, observeSpectrum, errors } : undefined;
   const dashboard = layout?.dashboards[view];
   const pinned = rotation.isPinned();
@@ -323,7 +365,7 @@ function Panel() {
       <Dashboard cards={page.cards} pageName={page.name} appearance={page.appearance} landscape={view === 'landscape'}
         canvas={page.canvas} responsiveOrder={page.responsiveOrder} workspace={dashboard.workspace}
         safeInsets={screen?.orientation === view ? screen.safeInsets : undefined}
-        monitoring={layout.monitoring} metrics={metrics} media={media} />
+        monitoring={layout.monitoring} metrics={metrics} media={media} discord={discord} />
     </main>;
   }
   return <main className="panel-screen">
@@ -334,6 +376,7 @@ function Panel() {
       onTogglePin={togglePin} showPinControl={dashboard.rotation?.enabled || pinned} landscape={view === 'landscape'}
       workspace={dashboard.workspace} safeInsets={screen?.orientation === view ? screen.safeInsets : undefined}
       monitoring={layout.monitoring} metrics={metrics} media={media}
+      discord={discord} discordPending={pending} sendDiscord={window.PhoneBox ? sendDiscord : undefined}
       mediaControls={controls} observeMetric={observeMetric} onWorkAreaChange={reportWorkArea} />}
   </main>;
 }

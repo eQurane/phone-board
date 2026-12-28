@@ -169,6 +169,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
             connection.sendPanelRequest(PanelMediaProtocol.wholePage(layout, panel.view.width > panel.view.height))
         }
         connection.currentMedia()?.let(panel::send)
+        connection.currentDiscord(layout.version)?.let(panel::send)
     }
 
     private fun stopPanelUpdates() {
@@ -186,14 +187,13 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
             measuredWorkArea = MeasuredWorkArea.read(request) ?: return
             queueScreenReport()
         } else {
-            val messageToAgent = PanelMediaProtocol.request(request) ?: return
             val layout = latestLayout
-            if (request.opt("type") == "visibility" && layout != null && request.optLong("version") == layout.version) {
+            if (connection.sendBridgeRequest(request) && request.opt("type") == "visibility" &&
+                layout != null && request.optLong("version") == layout.version) {
                 // This report identifies the layout committed by the WebView.
                 displayedLayoutVersion = layout.version
                 applyOrientation(layout)
             }
-            connection.sendPanelRequest(messageToAgent)
         }
     }
 

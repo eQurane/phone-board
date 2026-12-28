@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::{ensure, Result};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -31,7 +31,7 @@ mod navigation_cards;
 mod page_appearance;
 mod page_canvas;
 use navigation::DashboardNavigation;
-use navigation_cards::{NAVIGATION_METRIC, NavigationButton};
+use navigation_cards::{NavigationButton, NAVIGATION_METRIC};
 use page_appearance::{DashboardWorkspace, PageAppearance};
 use page_canvas::PageCanvas;
 
@@ -240,6 +240,12 @@ pub struct Card {
     pub chart: bool,
     label: String,
     pub metric: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub parts: Option<Vec<crate::discord_panel::Part>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<String>,
     color: String,
@@ -278,6 +284,7 @@ impl Default for LegacyLayout {
             chart: false,
             label: label.into(),
             metric: metric.into(),
+            parts: None,
             process: None,
             color: color.into(),
             bar: true,
@@ -296,7 +303,11 @@ impl Default for LegacyLayout {
 }
 impl Card {
     pub fn is_monitored(&self) -> bool {
-        !self.metric.starts_with("media.") && !self.is_navigation()
+        !self.metric.starts_with("media.") && !self.is_navigation() && !self.is_discord()
+    }
+
+    pub fn is_discord(&self) -> bool {
+        self.metric.starts_with("discord.")
     }
 
     pub fn is_navigation(&self) -> bool {
@@ -441,6 +452,9 @@ impl Layout {
     }
 
     pub fn protocol(&self) -> u8 {
+        if self.all_cards().any(Card::is_discord) {
+            return crate::discord_panel::DISCORD_PROTOCOL;
+        }
         self.legacy
             .as_ref()
             .map_or(PANEL_PROTOCOL, LegacyLayout::protocol)
@@ -497,6 +511,7 @@ impl Layout {
                     && c.label.chars().count() <= 32
                     && !c.label.chars().any(char::is_control)
                     && (c.is_navigation() || crate::catalog::all().any(|item| item.id == c.metric))
+                    && crate::discord_panel::valid_parts(c)
                     && (!c.chart
                         || crate::catalog::sensor(&c.metric).is_some_and(|d| d.intervals()[1] > 0))
                     && match (&c.process, c.metric.as_str()) {
@@ -526,7 +541,7 @@ fn valid_id(id: &str) -> bool {
 }
 
 // DPAPI owns the output buffer. Copy it before releasing it with LocalFree.
-fn dpapi(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
+pub(crate) fn dpapi(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
     let input = CRYPT_INTEGER_BLOB {
         cbData: bytes.len().try_into()?,
         pbData: bytes.as_ptr().cast_mut(),
@@ -668,8 +683,8 @@ mod tests {
         });
         for target in ["landscape", "missing"] {
             let mut bad_wire = wire.clone();
-            bad_wire["dashboards"]["portrait"]["pages"][0]["cards"][0]["navigation"]["targetPageId"] =
-                json!(target);
+            bad_wire["dashboards"]["portrait"]["pages"][0]["cards"][0]["navigation"]
+                ["targetPageId"] = json!(target);
             let candidate: Layout = serde_json::from_value(bad_wire)?;
             assert!(publish(&mut database, &candidate).is_err());
         }
@@ -723,6 +738,40 @@ mod tests {
         );
         let publication: Layout = serde_json::from_value(json)?;
         assert!(publication.valid());
+        assert_eq!(publication.protocol(), PANEL_PROTOCOL);
+        Ok(())
+    }
+
+    #[test]
+    fn migrated_discord_layout_preserves_sections_and_requires_discord_protocol() -> Result<()> {
+        let mut legacy = LegacyLayout::default();
+        legacy.version = 3;
+        legacy.cards[0].metric = "discord.voice".into();
+        let parts = vec![
+            crate::discord_panel::Part::Members,
+            crate::discord_panel::Part::Volume,
+        ];
+        legacy.cards[0].parts = Some(parts.clone());
+        let layout = Layout::from_storage(&serde_json::to_string(&legacy)?)?;
+        assert!(layout.valid());
+        assert_eq!(layout.protocol(), crate::discord_panel::DISCORD_PROTOCOL);
+        let wire = layout.for_client(crate::discord_panel::DISCORD_PROTOCOL);
+        assert!(wire.get("cards").is_none());
+        let mut publication: Layout = serde_json::from_value(wire)?;
+        assert!(publication.valid());
+        assert_eq!(
+            publication.protocol(),
+            crate::discord_panel::DISCORD_PROTOCOL
+        );
+        for dashboard in publication.dashboards() {
+            assert_eq!(dashboard.pages[0].cards[0].parts.as_ref(), Some(&parts));
+        }
+        publication.dashboards.portrait.pages[0].cards.remove(0);
+        assert_eq!(
+            publication.protocol(),
+            crate::discord_panel::DISCORD_PROTOCOL
+        );
+        publication.dashboards.landscape.pages[0].cards.remove(0);
         assert_eq!(publication.protocol(), PANEL_PROTOCOL);
         Ok(())
     }

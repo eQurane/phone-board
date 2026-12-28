@@ -19,7 +19,7 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
 
         private val transitionEffects = setOf("fade", "slide", "none")
 
-        fun decode(json: JSONObject, paged: Boolean): PanelLayout {
+        fun decode(json: JSONObject, paged: Boolean, supportsDiscord: Boolean = false): PanelLayout {
             val version = when (val raw = json.opt("version")) {
                 is Int -> raw.toLong()
                 is Long -> raw
@@ -79,7 +79,7 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
                             }
                         }
                         val cards = page.getJSONArray("cards")
-                        checkCards(cards, cardIds, allowEmpty = true, pageIds = dashboardPageIds)
+                        checkCards(cards, cardIds, allowEmpty = true, pageIds = dashboardPageIds, supportsDiscord = supportsDiscord)
                         checkPlacement(cards, if (page.has("canvas")) 1 else 150)
                         checkResponsiveOrder(page, cards)
                     }
@@ -116,13 +116,17 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
             }
         }
 
-        private fun checkCards(cards: JSONArray, seen: MutableSet<String>, allowEmpty: Boolean, pageIds: Set<String>? = null) {
+        private fun checkCards(
+            cards: JSONArray, seen: MutableSet<String>, allowEmpty: Boolean,
+            pageIds: Set<String>? = null, supportsDiscord: Boolean = false,
+        ) {
             if (cards.length() > 12 || (!allowEmpty && cards.length() == 0)) throw JSONException("Invalid card count")
             for (index in 0 until cards.length()) {
                 val card = cards.getJSONObject(index)
                 checkId(card, seen)
                 if (card.opt("metric") !is String || card.opt("label") !is String ||
                     card.opt("color") !is String || card.opt("bar") !is Boolean) throw JSONException("Invalid card")
+                if (!PanelMediaProtocol.validDiscordCard(card, supportsDiscord)) throw JSONException("Invalid Discord card")
                 checkNavigationCard(card, pageIds)
             }
         }

@@ -1,5 +1,6 @@
 use crate::{
     controller::{Input, Request as MediaRequest},
+    discord_panel::DISCORD_PROTOCOL,
     monitor::Metrics,
     panel_screen::Orientation,
     profile::{self, Layout, MAX_LAYOUT_BYTES, PANEL_PROTOCOL},
@@ -55,6 +56,13 @@ pub fn editor(app: App) -> Router {
             post(publish).layer(DefaultBodyLimit::max(MAX_LAYOUT_BYTES)),
         )
         .route("/api/open-page", post(open_page))
+        .route(
+            "/api/discord",
+            get(crate::discord::status)
+                .post(crate::discord::configure)
+                .delete(crate::discord::disconnect),
+        )
+        .route("/api/discord/voice", post(crate::discord::voice))
         .route("/api/approve", post(approve))
         .route("/api/revoke", post(revoke))
         .route_layer(middleware::from_fn_with_state(app.clone(), editor_auth));
@@ -133,6 +141,7 @@ async fn state(State(app): State<App>) -> Json<Value> {
         json!({"layout":s.layout,"metrics":*app.metrics.borrow(),"adb":s.adb,"paired":s.paired.is_some(),"connected":s.connected,"pending":pending,
             "panelProtocol":s.panel_protocol,"panelVisible":s.viewport.as_ref().map(|v|v.visible),"screen":s.screen,
             "panelSession":s.connected.then(|| *app.session.borrow()),
+            "discord":s.discord.panel(),
             "media":*app.controller.state.borrow(),"catalog":crate::catalog::all().map(|d|d.wire()).collect::<Vec<_>>()}),
     )
 }
@@ -175,7 +184,7 @@ pub struct OpenPage {
 impl OpenPage {
     fn check(&self, data: &Data, session: u64) -> Result<(), Error> {
         if self.session != session
-            || data.panel_protocol != Some(PANEL_PROTOCOL)
+            || data.panel_protocol.is_none_or(|v| v < PANEL_PROTOCOL)
             || !data.streaming()
         {
             return Err(PANEL_UNAVAILABLE);
@@ -312,6 +321,7 @@ const PROTOCOL_HEADER: &str = "x-phonebox-protocol";
 
 fn upgrade(required: u8) -> Error {
     let message = match required {
+        DISCORD_PROTOCOL => "Для карточек Discord обновите APK до версии с протоколом 7",
         PANEL_PROTOCOL => "Для этого макета обновите APK до 0.6",
         5 => "Для этого макета обновите APK до 0.5",
         _ => "Для этого макета обновите APK до 0.4",
@@ -321,6 +331,7 @@ fn upgrade(required: u8) -> Error {
 
 fn protocol(headers: &HeaderMap) -> u8 {
     match headers.get(PROTOCOL_HEADER).and_then(|v| v.to_str().ok()) {
+        Some("7") => DISCORD_PROTOCOL,
         Some("6") => PANEL_PROTOCOL,
         Some("5") => 5,
         Some("4") => 4,
@@ -345,10 +356,11 @@ async fn layout(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoR
             ("cache-control", "no-store"),
             (
                 PROTOCOL_HEADER,
-                if client_protocol >= PANEL_PROTOCOL {
-                    "6"
-                } else {
-                    "5"
+                match client_protocol {
+                    DISCORD_PROTOCOL => "7",
+                    PANEL_PROTOCOL => "6",
+                    // APK 0.5 only recognises "5" and otherwise falls back to 4.
+                    _ => "5",
                 },
             ),
         ],
@@ -432,6 +444,10 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
     media.mark_changed();
     let mut frames = None;
     let mut visible_version = None;
+    let mut discord_visible = false;
+    let mut discord_last = None;
+    let mut discord_tick = tokio::time::interval(Duration::from_millis(150));
+    discord_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let (reply, mut acks) = tokio::sync::mpsc::channel(8);
     let mut previous = 0;
     let mut command_time = None;
@@ -453,15 +469,28 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
         msg = tokio::select! {
             _=generation.changed()=>break,
             _=version.changed()=>{
+                let published = *version.borrow_and_update();
+                if visible_version != Some(published) {
+                    discord_visible = false;
+                    discord_last = None;
+                }
                 if !app.data.lock().await.layout.has("media.spectrum") ||
                     (reports_visibility && visible_version!=Some(*app.version.borrow())) {frames=None;}
-                Some(revision(*version.borrow_and_update()))
+                Some(revision(published))
             },
             Some(command)=page_requests.recv()=>{
                 let data=app.data.lock().await;
                 command.check(&data, *generation.borrow()).ok().map(|()| command.message())
             },
             Some((id,ok))=acks.recv()=>Some(ack(id,ok)),
+            _=discord_tick.tick(), if discord_visible=>{
+                let data=app.data.lock().await;
+                let next=crate::discord_panel::frame(&data,visible_version);
+                if next==discord_last {None} else {
+                    discord_last=next.clone();
+                    next.map(|text|Message::Text(text.into()))
+                }
+            },
             _=media.changed(), if panel_protocol>=3 && (!reports_visibility || visible_version==Some(*app.version.borrow()))=>{
                 media.borrow_and_update().as_ref().map(|state|Message::Text(
                     json!({"type":"media","media":state}).to_string().into()
@@ -483,7 +512,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
                     }
                     match input {
                         Ok(Input::Screen{screen})=>{
-                            if panel_protocol >= 6 && screen.valid() {
+                            if panel_protocol >= PANEL_PROTOCOL && screen.valid() {
                                 let mut s=app.data.lock().await;
                                 if *generation.borrow()!=id {break}
                                 s.screen=Some(screen);
@@ -500,6 +529,8 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
                                 let last=s.viewport.take().unwrap_or_default();
                                 s.viewport=Some(crate::schedule::Viewport{visible,cards:if visible{ids}else{last.cards}});
                                 visible_version=visible.then_some(shown);
+                                discord_visible=panel_protocol>=DISCORD_PROTOCOL && crate::discord_panel::visible(&s);
+                                discord_last=None;
                                 if !visible {frames=None;} else {media.mark_changed();}
                                 let _=app.wake.try_send(());
                             }
@@ -514,6 +545,23 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
                             }
                             None
                         }
+                        Ok(Input::Discord{id:serial,version,card,revision,action,target,value}) if panel_protocol>=DISCORD_PROTOCOL=>{
+                            let fresh=serial>previous && serial<=9_007_199_254_740_991;
+                            if fresh {previous=serial;}
+                            let cmd=crate::discord_panel::PanelCommand{session:id,version,card,revision,action,target,value};
+                            let permit=fresh && discord_visible && visible_version==Some(version)
+                                && command_time.is_none_or(|t:Instant|t.elapsed()>=Duration::from_millis(30));
+                            if permit {
+                                command_time=Some(Instant::now());
+                                let app=app.clone();
+                                let reply=reply.clone();
+                                tokio::spawn(async move {
+                                    let ok=crate::discord::panel_command(app,cmd).await;
+                                    let _=reply.try_send((serial,ok));
+                                });
+                                None
+                            } else {Some(ack(serial,false))}
+                        }
                         Ok(input @ Input::Command{id:serial,..})=>{
                             let now=Instant::now();
                             let fresh=serial>previous && serial<=9_007_199_254_740_991;
@@ -525,7 +573,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
                                 None
                             } else {Some(ack(serial,false))}
                         },
-                        Err(_)=>None
+                        Ok(Input::Discord{..})|Err(_)=>None
                     }
                 },
                 _=>break

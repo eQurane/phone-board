@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
+import type { DiscordPanelState } from './discord';
 import type { Dashboard, MediaState, MetricDescriptor, Metrics, Monitoring, ViewOrientation } from './model';
 import { observePageInteraction } from './page-interaction';
 import { createPageRotation } from './page-rotation';
@@ -8,7 +9,7 @@ function previewVisible() {
   return document.visibilityState === 'visible';
 }
 
-export function EditorInteractivePreview({ dashboard, initialPageId, view, catalog, monitoring, metrics, media }: {
+export function EditorInteractivePreview({ dashboard, initialPageId, view, catalog, monitoring, metrics, media, discord, discordDemo }: {
   dashboard: Dashboard;
   initialPageId: string;
   view: ViewOrientation;
@@ -16,6 +17,8 @@ export function EditorInteractivePreview({ dashboard, initialPageId, view, catal
   monitoring?: Monitoring;
   metrics: Metrics | null;
   media: MediaState | null;
+  discord?: DiscordPanelState;
+  discordDemo: boolean;
 }) {
   const surface = useRef<HTMLDivElement>(null);
   const [selection, setSelection] = useState<{ id: string; direction?: PageTransition['direction'] }>({ id: initialPageId });
@@ -64,6 +67,7 @@ export function EditorInteractivePreview({ dashboard, initialPageId, view, catal
       workspace={dashboard.workspace} navigation={dashboard.navigation} transition={dashboard.transition} transitionDirection={selection.direction}
       onTransitionChange={transition => rotation.setTransitioning(transition !== null)}
       remainingRotationMs={dashboard.rotation?.enabled ? rotation.remainingMs : undefined}
-      landscape={view === 'landscape'} catalog={catalog} monitoring={monitoring} metrics={metrics} media={media} />
+      landscape={view === 'landscape'} catalog={catalog} monitoring={monitoring} metrics={metrics} media={media}
+      discord={discord} discordDemo={discordDemo} />
   </div>;
 }

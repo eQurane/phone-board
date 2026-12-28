@@ -11,6 +11,16 @@ use tokio::sync::{mpsc, watch};
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Input {
+    #[serde(rename = "discordCommand")]
+    Discord {
+        id: u64,
+        version: u64,
+        card: String,
+        revision: u64,
+        action: String,
+        target: String,
+        value: u16,
+    },
     Command {
         id: u64,
         version: u64,

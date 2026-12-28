@@ -72,6 +72,9 @@ async function mobile(path,body,expected=200,protocol='6'){
       let data='';res.setEncoding('utf8');res.on('data',s=>data+=s);
       res.on('end',()=>{try{
         assert.equal(res.statusCode,expected,path+' '+data);
+        if(path==='/layout' && expected===200){
+          assert.equal(res.headers['x-phonebox-protocol'],String(Math.max(5,Number(protocol))));
+        }
         resolve(expected===200?JSON.parse(data):null);
       }catch(e){reject(e)}});
     });
@@ -97,14 +100,28 @@ try{
   const html=await (await fetch(editor)).text();
   assert.match(html,/app\.js/);
   assert.equal((await fetch(editor+'/api/state')).status,403);
+  assert.equal((await fetch(editor+'/api/discord')).status,403);
+  assert.equal((await fetch(editor+'/api/discord',{method:'DELETE',headers:auth(credential)})).status,403);
+  const disabled={status:'disabled',revision:0,clientId:null,channel:null,mute:null,deaf:null};
+  assert.deepEqual(await admin('discord'), disabled);
+  await admin('discord',{},400);
+  await admin('discord',{clientId:'invalid',clientSecret:'dummy'},400);
+  await admin('discord/voice',{action:'mute',value:true,revision:0},503);
+  await admin('discord/voice',{action:'mute',value:false,revision:123},409);
+  await admin('discord/voice',{action:'other',value:true,revision:0},422);
+  const removed=await fetch(editor+'/api/discord',{method:'DELETE',headers:auth(token)});
+  assert.equal(removed.status,200);
+  assert.deepEqual(await removed.json(),{...disabled,revision:1});
   assert.equal((await fetch(editor+'/api/state',{headers:{...auth(token),Origin:'https://example.org'}})).status,403);
   const initial=await admin('state');
   assert.equal(initial.paired,false);
-  assert.equal(initial.catalog.length,38);
-  assert.equal(new Set(initial.catalog.map(d=>d.id)).size,38);
-  const sensors=initial.catalog.filter(item=>item.group!=='Media');
+  assert.equal(initial.catalog.length,48);
+  assert.equal(new Set(initial.catalog.map(d=>d.id)).size,48);
+  const sensors=initial.catalog.filter(item=>item.intervals);
+  assert.equal(initial.catalog.filter(item=>item.group==='Discord').length,10);
   assert.equal(sensors.length,35);
   await mobile('/layout',null,403);
+  await mobile('/api/discord',null,404);
   await mobile('/pair',{name:'Test phone',token:credential},202);
   const expected=createHash('sha256').update(leaf.raw).update(credential).digest('hex').slice(0,8).toUpperCase();
   assert.equal((await admin('state')).pending.code,expected);
@@ -438,6 +455,57 @@ try{
   subscribe(true,[last.dashboards.landscape.pages.at(-1).cards.at(-1).id]);
   await until(()=>points.at(-1)?.['ram.used']?.value>0);
   console.log('PASS: v6 pages, page subscriptions, protocol gate, maximum layout and disconnected publication survive restart');
+
+  const discordCard={id:'voice',metric:'discord.voice',label:'Голос',bar:false,color:'#a9a3fa',parts:['controls','channel']};
+  const voiceLayout=card=>{
+    const layout=wire(version,[charts[0]],[wide],{monitoring});
+    layout.dashboards.portrait.pages.push(page('call',[card],'Discord'));
+    return layout;
+  };
+  const withDiscord=voiceLayout(discordCard);
+  await admin('publish',withDiscord,426);
+  assert.deepEqual(await mobile('/layout'),last);
+  const closed6=once(socket,'close');socket.close();await closed6;
+  await until(async()=>!(await admin('state')).connected);
+  await openPanel(7);
+  const discordFrames=[];
+  socket.on('message',data=>discordFrames.push(JSON.parse(data)));
+  await admin('publish',voiceLayout({...discordCard,parts:['unknown']}),422);
+  for(const parts of [[],['controls','controls']]){
+    await admin('publish',voiceLayout({...discordCard,parts}),400);
+  }
+  await admin('publish',voiceLayout({...discordCard,metric:'discord.mute'}),400);
+  await admin('publish',withDiscord);
+  version++;
+  await mobile('/layout',null,426,'6');
+  const publishedVoice={...withDiscord,version};
+  assert.deepEqual(await mobile('/layout',null,200,'7'),publishedVoice);
+  subscribe(true,[charts[0].id]);
+  const screen7=await reportScreen('portrait');
+  await openPage('call','portrait',screen7.panelSession);
+  await until(()=>openPageEvents.length);
+  assert.deepEqual(openPageEvents.splice(0),[{type:'openPage',version,orientation:'portrait',pageId:'call'}]);
+  subscribe(true,['voice'],version-1);
+  await delay(350);
+  assert.ok(!discordFrames.some(f=>f.type==='discord'));
+  subscribe(true,[charts[0].id,'voice']);
+  await until(()=>discordFrames.some(f=>f.type==='discord'));
+  const packet=discordFrames.find(f=>f.type==='discord');
+  assert.equal(packet.version,version);
+  assert.equal(packet.discord.status,'disabled');
+  assert.equal(packet.discord.clientId,undefined);
+  const action={type:'discordCommand',version,card:'voice',revision:packet.discord.revision,action:'mute',target:'',value:1};
+  socket.send(JSON.stringify({...action,id:1}));
+  await until(()=>discordFrames.some(f=>f.type==='ack' && f.id===1 && !f.ok));
+  subscribe(true,[charts[0].id]);
+  socket.send(JSON.stringify({...action,id:2}));
+  await until(()=>discordFrames.some(f=>f.type==='ack' && f.id===2 && !f.ok));
+  subscribe(true,['voice']);
+  await until(()=>discordFrames.filter(f=>f.type==='discord').length===2);
+  subscribe(false);
+  socket.send(JSON.stringify({...action,id:3}));
+  await until(()=>discordFrames.some(f=>f.type==='ack' && f.id===3 && !f.ok));
+  console.log('PASS: v7 Discord on a second page, visibility, page changes, command rejection and protocol gate');
   await admin('revoke',{});
   await until(()=>socket.readyState===WebSocket.CLOSED);
   await mobile('/layout',null,403);
@@ -445,7 +513,7 @@ try{
   await start();
   await mobile('/layout',null,403);
   const persisted=await admin('state');
-  assert.deepEqual(persisted.layout,last);
+  assert.deepEqual(persisted.layout,publishedVoice);
   assert.deepEqual(persisted.layout.monitoring,monitoring);
   await until(async()=> (await admin('state')).metrics?.values?.['ram.used']?.series?.length>0);
   assert.ok((await admin('state')).metrics.values['ram.used'].series.length<=2,'history stays in memory');
