@@ -1,0 +1,78 @@
+.page-navigation {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 44px;
+  padding-inline: clamp(4px, 2vw, 16px);
+  background: #111417;
+  font-size: 13px;
+}
+
+.page-navigation[data-placement="overlay"] {
+  position: absolute;
+  z-index: 1;
+  inset-inline: 0;
+  background: #111417e8;
+  transition: opacity 140ms ease;
+}
+
+.page-navigation[data-placement="overlay"][data-position="top"] { inset-block-start: 0; }
+.page-navigation[data-placement="overlay"][data-position="bottom"] { inset-block-end: 0; }
+.page-navigation[data-revealed="false"]:not(:has(:focus-visible)) { opacity: 0; pointer-events: none; }
+
+.page-navigation-indicators {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.page-navigation button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-height: 36px;
+  min-width: 28px;
+  padding-inline: 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: #b0b7bf;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.page-navigation button:focus-visible { outline-offset: -2px; }
+.page-navigation .page-indicator[aria-current="page"], .page-navigation .page-pin[aria-pressed="true"] {
+  background: #27322f;
+  color: #a2f3d9;
+}
+
+.page-navigation[data-indicator="names"] .page-indicator {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.page-navigation[data-indicator="dots"] .page-indicator { padding: 0; }
+.page-navigation[data-indicator="dots"] .page-indicator[aria-current="page"] { background: transparent; }
+.page-navigation[data-indicator="dots"] .page-indicator span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.page-navigation[data-indicator="dots"] .page-indicator[aria-current="page"] span { width: 9px; height: 9px; }
+.page-navigation-arrow.is-previous svg { transform: rotate(180deg); }
+.page-countdown { min-width: 4ch; font-variant-numeric: tabular-nums; text-align: center; }
+
+@media (prefers-reduced-motion: reduce) {
+  .page-navigation[data-placement="overlay"] { transition: none; }
+}

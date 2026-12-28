@@ -26,7 +26,9 @@ impl Orientation {
 }
 
 pub const PANEL_PROTOCOL: u8 = 6;
+mod navigation;
 mod page_canvas;
+use navigation::DashboardNavigation;
 use page_canvas::PageCanvas;
 
 pub const MAX_LAYOUT_BYTES: usize = 1024 * 1024;
@@ -59,6 +61,8 @@ pub struct Dashboard {
     pub pages: Vec<Page>,
     #[serde(default, skip_serializing_if = "DashboardRotation::is_default")]
     pub rotation: DashboardRotation,
+    #[serde(default, skip_serializing_if = "DashboardNavigation::is_default")]
+    navigation: DashboardNavigation,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -281,6 +285,7 @@ impl Dashboard {
                 rotation: PageRotation::default(),
             }],
             rotation: DashboardRotation::default(),
+            navigation: DashboardNavigation::default(),
         }
     }
 }
@@ -624,6 +629,49 @@ mod tests {
             json!({"x":-1,"y":0,"w":250,"h":250}),
         ] {
             wire["dashboards"]["portrait"]["pages"][0]["cards"][0]["rect"] = rect;
+            assert!(serde_json::from_value::<Layout>(wire.clone()).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn navigation_survives_publishing_and_rejects_invalid_settings() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("phonebox-navigation-{}", crate::random()?));
+        let mut profile = Profile::open(&dir)?;
+        let mut wire = profile.layout.for_client(PANEL_PROTOCOL);
+        assert!(wire["dashboards"]["portrait"].get("navigation").is_none());
+        wire["version"] = json!(2);
+        let navigation = json!({
+            "indicator": "names", "position": "top", "visibility": "autoHide",
+            "placement": "separate", "showArrows": true, "showCountdown": true
+        });
+        wire["dashboards"]["portrait"]["navigation"] = navigation.clone();
+        let publication = serde_json::from_value(wire.clone())?;
+        publish(&mut profile.db, &publication)?;
+        drop(profile);
+
+        let profile = Profile::open(&dir)?;
+        let restored = profile.layout.for_client(PANEL_PROTOCOL);
+        drop(profile);
+        std::fs::remove_file(dir.join("profile.db"))?;
+        std::fs::remove_dir(dir)?;
+        assert_eq!(restored, wire);
+
+        for (key, value) in [
+            ("indicator", json!("labels")),
+            ("position", json!("left")),
+            ("visibility", json!("sometimes")),
+            ("placement", json!("float")),
+            ("showArrows", json!(1)),
+            ("showCountdown", json!("true")),
+            ("unknown", json!(false)),
+        ] {
+            wire["dashboards"]["landscape"]["navigation"] = navigation.clone();
+            wire["dashboards"]["landscape"]["navigation"][key] = value;
+            assert!(serde_json::from_value::<Layout>(wire.clone()).is_err());
+        }
+        for invalid in [json!(null), json!({})] {
+            wire["dashboards"]["landscape"]["navigation"] = invalid;
             assert!(serde_json::from_value::<Layout>(wire.clone()).is_err());
         }
         Ok(())

@@ -256,7 +256,8 @@ function Panel() {
   const pinned = rotation.isPinned();
   return <main className="panel-screen">
     {layout && dashboard && <PagedDashboard key={view} pages={dashboard.pages} pageId={pageForView(layout, view, pageIds[view]).id}
-      onPageSelect={id => selectPage(id)} pinned={pinned}
+      onPageSelect={id => selectPage(id)} pinned={pinned} navigation={dashboard.navigation}
+      remainingRotationMs={dashboard.rotation?.enabled ? rotation.remainingMs : undefined}
       onTogglePin={dashboard.rotation?.enabled || pinned ? togglePin : undefined} landscape={view === 'landscape'}
       monitoring={layout.monitoring} metrics={metrics} media={media}
       mediaControls={controls} observeMetric={observeMetric} onWorkAreaChange={reportWorkArea} />}

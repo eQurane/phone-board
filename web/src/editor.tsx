@@ -4,6 +4,7 @@ import { AgentError, agentClient, getEditorToken } from './agent';
 import { Dashboard } from './dashboard';
 import { PageCanvasSettings } from './editor-page-canvas';
 import { PageList } from './editor-page-list';
+import { NavigationSettings } from './editor-navigation-settings';
 import { defaultPageCanvas, phoneCanvasSize } from './page-canvas';
 import type { CanvasWarnings } from './page-canvas-view';
 import { EditorPreviewScreen } from './editor-preview-screen';
@@ -15,7 +16,7 @@ import { addPage, clonePage, insertPage, movePage, moveResponsiveCard, removePag
 import { RotationSettings } from './rotation-settings';
 import {
   cardLimit, colors, confirmPublication, defaultMonitoring, descriptorLabel, editCards,
-  editDashboardRotation, editPageCanvas, editPageRotation, initialView,
+  editDashboardNavigation, editDashboardRotation, editPageCanvas, editPageRotation, initialView,
   isDirty, isLayout, isProcessName, layoutForPublication, legacyCatalog, mergeMonitoring, metricGroupLabel,
   moveCard, orientations, pageForView, pageLimit, panelProtocol, receiveLayout, recordEdit, travelHistory, watchedProcessMetric,
   type AgentState, type Card, type Draft, type DraftHistory, type Layout, type MetricDescriptor,
@@ -347,6 +348,8 @@ function Editor() {
               onRename={(id, name) => commit(current => renamePage(current, view, id, name), view)}
               onMove={(id, index) => commit(current => movePage(current, view, id, index), view)}
               onRemove={id => commit(current => removePage(current, view, id), view)} />
+            {draft && <NavigationSettings settings={draft.dashboards[view].navigation}
+              onChange={settings => commit(current => editDashboardNavigation(current, view, settings), view)} />}
             {draft && page && <RotationSettings key={view} rotation={draft.dashboards[view].rotation} page={page}
               onDashboardChange={settings => commit(current => editDashboardRotation(current, view, settings), view)}
               onPageChange={(id, changes) => commit(current => editPageRotation(current, view, id, changes), view)} />}

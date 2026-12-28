@@ -6,7 +6,10 @@
   min-height: 0;
 }
 
-.paged-dashboard.has-pages { grid-template-rows: minmax(0, 1fr) auto; height: 100%; }
+.paged-dashboard { position: relative; isolation: isolate; grid-template-rows: minmax(0, 1fr); height: 100%; }
+.paged-dashboard[data-reserved-navigation="top"] { grid-template-rows: auto minmax(0, 1fr); }
+.paged-dashboard[data-reserved-navigation="top"] > .page-navigation { grid-row: 1; }
+.paged-dashboard[data-reserved-navigation="bottom"] { grid-template-rows: minmax(0, 1fr) auto; }
 
 .paged-dashboard.has-pages .paged-dashboard-viewport {
   grid-template-rows: minmax(0, 1fr);
@@ -22,6 +25,3 @@
 }
 
 .paged-dashboard-layer { grid-area: 1 / 1; min-width: 0; min-height: 0; }
-
-.paged-dashboard.has-pages .dashboard { padding-bottom: 0; }
-.paged-dashboard > .page-navigation { padding: 0 20px 20px; background: #111417; }
