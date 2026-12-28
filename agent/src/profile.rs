@@ -26,7 +26,9 @@ impl Orientation {
 }
 
 pub const PANEL_PROTOCOL: u8 = 6;
+mod navigation_cards;
 mod page_canvas;
+use navigation_cards::{NavigationButton, NAVIGATION_METRIC};
 use page_canvas::PageCanvas;
 
 pub const MAX_LAYOUT_BYTES: usize = 1024 * 1024;
@@ -186,6 +188,12 @@ pub struct Card {
         deserialize_with = "present"
     )]
     pub rect: Option<Rect>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    navigation: Option<NavigationButton>,
 }
 
 fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -212,6 +220,7 @@ impl Default for LegacyLayout {
             color: color.into(),
             bar: true,
             rect: None,
+            navigation: None,
         })
         .collect();
         Self {
@@ -224,6 +233,21 @@ impl Default for LegacyLayout {
     }
 }
 impl Card {
+    pub fn is_monitored(&self) -> bool {
+        !self.metric.starts_with("media.") && !self.is_navigation()
+    }
+
+    pub fn is_navigation(&self) -> bool {
+        self.metric == NAVIGATION_METRIC
+    }
+
+    fn valid_navigation(&self, pages: &[Page], legacy: bool) -> bool {
+        match &self.navigation {
+            Some(button) => self.is_navigation() && !legacy && !self.bar && button.valid(pages),
+            None => !self.is_navigation(),
+        }
+    }
+
     pub fn key(&self) -> String {
         match &self.process {
             Some(name) => format!("process.watch:{name}"),
@@ -359,7 +383,7 @@ impl Layout {
     }
     pub fn selected(&self) -> std::collections::BTreeSet<String> {
         self.all_cards()
-            .filter(|c| !c.metric.starts_with("media."))
+            .filter(|c| c.is_monitored())
             .map(Card::key)
             .collect()
     }
@@ -383,6 +407,8 @@ impl Layout {
                             && page.cards.iter().all(|card| {
                                 card.rect.is_some() == page.cards[0].rect.is_some()
                                     && card.rect.is_none_or(Rect::valid)
+                                    && card
+                                        .valid_navigation(&dashboard.pages, self.legacy.is_some())
                             })
                     })
             })
@@ -392,7 +418,7 @@ impl Layout {
                     && !c.label.trim().is_empty()
                     && c.label.chars().count() <= 32
                     && !c.label.chars().any(char::is_control)
-                    && crate::catalog::all().any(|item| item.id == c.metric)
+                    && (c.is_navigation() || crate::catalog::all().any(|item| item.id == c.metric))
                     && (!c.chart
                         || crate::catalog::sensor(&c.metric).is_some_and(|d| d.intervals()[1] > 0))
                     && match (&c.process, c.metric.as_str()) {
@@ -543,6 +569,51 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn navigation_publication_round_trips_and_rejects_invalid_target_atomically() -> Result<()> {
+        let mut database = Connection::open_in_memory()?;
+        database.execute(
+            "CREATE TABLE publications(version INTEGER PRIMARY KEY, layout TEXT NOT NULL)",
+            [],
+        )?;
+        let previous = Layout::default();
+        publish(&mut database, &previous)?;
+        let mut wire = previous.for_client(PANEL_PROTOCOL);
+        wire["version"] = json!(2);
+        wire["dashboards"]["portrait"]["pages"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"network","name":"Сеть","cards":[]}));
+        wire["dashboards"]["portrait"]["pages"][0]["cards"][0] = json!({
+            "id": "network-button", "label": "Сеть", "metric": "navigation.button",
+            "color": "#78cffe", "bar": false,
+            "navigation": {"action":"page","icon":"arrowRight","size":"medium","targetPageId":"network"}
+        });
+        for target in ["landscape", "missing"] {
+            let mut bad_wire = wire.clone();
+            bad_wire["dashboards"]["portrait"]["pages"][0]["cards"][0]["navigation"]
+                ["targetPageId"] = json!(target);
+            let candidate: Layout = serde_json::from_value(bad_wire)?;
+            assert!(publish(&mut database, &candidate).is_err());
+        }
+        let version: u64 =
+            database.query_row("SELECT MAX(version) FROM publications", [], |row| {
+                row.get(0)
+            })?;
+        assert_eq!(version, previous.version);
+        let layout: Layout = serde_json::from_value(wire.clone())?;
+        publish(&mut database, &layout)?;
+        let stored: String = database.query_row(
+            "SELECT layout FROM publications WHERE version = 2",
+            [],
+            |row| row.get(0),
+        )?;
+        let restored = Layout::from_storage(&stored)?;
+        assert_eq!(restored.for_client(PANEL_PROTOCOL), wire);
+        assert!(!restored.selected().contains("navigation.button"));
+        Ok(())
+    }
+
+    #[test]
     fn reject_bad_layouts() {
         let mut layout = Layout::default();
         assert!(layout.valid());
@@ -675,11 +746,19 @@ mod tests {
         wire["dashboards"]["portrait"]["rotation"] = json!({"enabled": true});
         let layout: Layout = serde_json::from_value(wire.clone()).unwrap();
         assert_eq!(
-            layout.dashboards.portrait.rotation.interaction_pause_seconds,
+            layout
+                .dashboards
+                .portrait
+                .rotation
+                .interaction_pause_seconds,
             60
         );
         assert_eq!(
-            layout.dashboards.landscape.rotation.interaction_pause_seconds,
+            layout
+                .dashboards
+                .landscape
+                .rotation
+                .interaction_pause_seconds,
             60
         );
         assert_eq!(layout.for_client(PANEL_PROTOCOL), wire);

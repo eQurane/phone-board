@@ -1,3 +1,4 @@
+import { countUnavailableNavigationTargets } from './navigation-cards.ts';
 import { editDashboard, isId, isPageName, pageLimit, type Card, type Draft, type Page, type ViewOrientation } from './model.ts';
 
 export function renamePage(draft: Draft, view: ViewOrientation, id: string, name: string): Draft {
@@ -21,14 +22,18 @@ export function movePage(draft: Draft, view: ViewOrientation, id: string, to: nu
 export function clonePage(source: Page, id: string, cardId: (card: Card) => string): Page {
   const copy = structuredClone(source);
   copy.id = id;
-  copy.cards.forEach(card => { card.id = cardId(card); });
+  copy.cards.forEach(card => {
+    card.id = cardId(card);
+    if (card.navigation?.action === 'page' && card.navigation.targetPageId === source.id) card.navigation.targetPageId = id;
+  });
   return copy;
 }
 
 export function insertPage(draft: Draft, view: ViewOrientation, page: Page, afterId?: string): Draft {
   const { pages } = draft.dashboards[view];
   const after = afterId === undefined ? pages.length - 1 : pages.findIndex(candidate => candidate.id === afterId);
-  if (pages.length >= pageLimit || after < 0 || !isId(page.id)) return draft;
+  if (pages.length >= pageLimit || after < 0 || !isId(page.id)
+    || countUnavailableNavigationTargets(page, pages)) return draft;
 
   const allPages = Object.values(draft.dashboards).flatMap(dashboard => dashboard.pages);
   if (allPages.some(candidate => candidate.id === page.id)) return draft;
@@ -46,8 +51,33 @@ export function addPage(draft: Draft, view: ViewOrientation, id: string): Draft 
   return insertPage(draft, view, { id, name: `Страница ${draft.dashboards[view].pages.length + 1}`, cards: [] });
 }
 
-export function removePage(draft: Draft, view: ViewOrientation, id: string): Draft {
+export type PageLinkResolution = { type: 'delete' } | { type: 'redirect'; targetPageId: string };
+
+function linksToPage(card: Card, id: string): boolean {
+  return card.navigation?.action === 'page' && card.navigation.targetPageId === id;
+}
+
+export function countPageLinks(pages: readonly Page[], targetPageId: string): number {
+  return pages.reduce((total, page) => page.id === targetPageId ? total
+    : total + page.cards.filter(card => linksToPage(card, targetPageId)).length, 0);
+}
+
+export function removePage(draft: Draft, view: ViewOrientation, id: string, resolution?: PageLinkResolution): Draft {
   const { pages } = draft.dashboards[view];
   if (pages.length <= 1 || !pages.some(page => page.id === id)) return draft;
-  return editDashboard(draft, view, pages.filter(page => page.id !== id));
+  const remaining = pages.filter(page => page.id !== id);
+  if (!countPageLinks(pages, id)) return editDashboard(draft, view, remaining);
+  if (!resolution || (resolution.type === 'redirect' && !remaining.some(page => page.id === resolution.targetPageId))) return draft;
+
+  return editDashboard(draft, view, remaining.map((page: Page & { responsiveOrder?: string[] }) => {
+    if (!page.cards.some(card => linksToPage(card, id))) return page;
+    if (resolution.type === 'redirect') {
+      const cards = page.cards.map(card => card.navigation && linksToPage(card, id)
+        ? { ...card, navigation: { ...card.navigation, targetPageId: resolution.targetPageId } } : card);
+      return { ...page, cards };
+    }
+    const cards = page.cards.filter(card => !linksToPage(card, id));
+    const responsiveOrder = page.responsiveOrder?.filter(cardId => cards.some(card => card.id === cardId));
+    return { ...page, cards, ...(responsiveOrder && { responsiveOrder }) };
+  }));
 }

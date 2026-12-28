@@ -1,4 +1,5 @@
 import { defaultPageCanvas, isPageCanvas, type PageCanvas } from './page-canvas.ts';
+import { isNavigationButton, navigationMetric, sameNavigationButton, type NavigationButton } from './navigation-cards.ts';
 import { isPanelScreen, type PanelScreen } from './panel-screen.ts';
 
 export type Metric = string;
@@ -16,6 +17,7 @@ export type Card = {
   process?: string;
   chart?: boolean;
   rect?: Rect;
+  navigation?: NavigationButton;
 };
 
 export const orientations = {
@@ -130,6 +132,10 @@ export function isMediaMetric(metric: Metric): metric is MediaMetric {
   return mediaMetrics.some(item => item === metric);
 }
 
+export function isMonitoredMetric(metric: Metric): boolean {
+  return !isMediaMetric(metric) && metric !== navigationMetric;
+}
+
 export function initialView(orientation?: Orientation): ViewOrientation {
   return orientation === 'landscape' || orientation === 'reverseLandscape' ? 'landscape' : 'portrait';
 }
@@ -205,7 +211,7 @@ function isMonitoring(value: unknown): value is Monitoring {
   return isObject(value) && isOneOf(value.profile, monitoringProfiles) && isOneOf(value.hidden, hiddenPolicies)
     && typeof value.minutes === 'number' && Number.isInteger(value.minutes) && value.minutes >= 1 && value.minutes <= 60
     && typeof value.disconnected === 'boolean' && isObject(value.rules)
-    && Object.entries(value.rules).every(([id, rule]) => isMetric(id) && !isMediaMetric(id) && isObject(rule)
+    && Object.entries(value.rules).every(([id, rule]) => isMetric(id) && isMonitoredMetric(id) && isObject(rule)
       && isOneOf(rule.mode, monitoringModes) && (rule.intervalMs === undefined || isMonitoringInterval(id, rule.intervalMs)));
 }
 
@@ -242,17 +248,19 @@ export function isLayout(value: unknown): value is Layout {
   const pageIds = new Set<string>();
   return views.every(view => {
     const dashboard = (value.dashboards as Record<string, unknown>)[view];
-    return isObject(dashboard) && Array.isArray(dashboard.pages)
-      && (dashboard.rotation === undefined || isDashboardRotation(dashboard.rotation))
-      && dashboard.pages.length > 0 && dashboard.pages.length <= pageLimit
-      && dashboard.pages.every(page => {
-        if (!isObject(page) || !isId(page.id) || pageIds.has(page.id) || !isPageName(page.name)
-          || (page.rotation !== undefined && !isPageRotation(page.rotation))
-          || (page.canvas !== undefined && !isPageCanvas(page.canvas))
-          || !isCardList(page.cards, cardIds)) return false;
-        pageIds.add(page.id);
-        return true;
-      });
+    if (!isObject(dashboard) || !Array.isArray(dashboard.pages)
+      || (dashboard.rotation !== undefined && !isDashboardRotation(dashboard.rotation))
+      || dashboard.pages.length === 0 || dashboard.pages.length > pageLimit) return false;
+    const dashboardPageIds = new Set<string>();
+    for (const page of dashboard.pages) {
+      if (!isObject(page) || !isId(page.id) || pageIds.has(page.id)) return false;
+      pageIds.add(page.id);
+      dashboardPageIds.add(page.id);
+    }
+    return dashboard.pages.every(page => isPageName(page.name)
+      && (page.rotation === undefined || isPageRotation(page.rotation))
+      && (page.canvas === undefined || isPageCanvas(page.canvas))
+      && isCardList(page.cards, cardIds, dashboardPageIds));
   });
 }
 
@@ -301,14 +309,17 @@ function isRect(value: unknown): value is Rect {
     && [x, y, w, h].every(Number.isInteger) && w >= 150 && h >= 150 && x + w <= 1000 && y + h <= 1000;
 }
 
-function isCardList(cards: unknown, ids: Set<string>): cards is Card[] {
+function isCardList(cards: unknown, ids: Set<string>, pageIds?: ReadonlySet<string>): cards is Card[] {
   if (!Array.isArray(cards) || cards.length > cardLimit) return false;
   const positioned = isObject(cards[0]) && cards[0].rect !== undefined;
   for (const card of cards) {
     if (!isObject(card) || !isId(card.id) || ids.has(card.id)) return false;
     if (!isLabel(card.label, 32)) return false;
     if (!isMetric(card.metric) || !isColor(card.color) || typeof card.bar !== 'boolean') return false;
-    if (card.chart !== undefined && (typeof card.chart !== 'boolean' || (card.chart && isMediaMetric(card.metric)))) return false;
+    if (card.chart !== undefined && (typeof card.chart !== 'boolean' || (card.chart && !isMonitoredMetric(card.metric)))) return false;
+    if (card.metric === navigationMetric) {
+      if (!pageIds || card.bar || !isNavigationButton(card.navigation, pageIds)) return false;
+    } else if (card.navigation !== undefined) return false;
     if (card.metric === watchedProcessMetric ? !isProcessName(card.process) : card.process !== undefined) return false;
     if (positioned ? !isRect(card.rect) : card.rect !== undefined) return false;
     ids.add(card.id);
@@ -361,7 +372,7 @@ function isCatalog(value: unknown): value is MetricDescriptor[] {
   if (!Array.isArray(value)) return false;
   const ids = new Set<string>();
   for (const item of value) {
-    if (!isObject(item) || !isMetric(item.id) || ids.has(item.id) || typeof item.label !== 'string'
+    if (!isObject(item) || !isMetric(item.id) || item.id === navigationMetric || ids.has(item.id) || typeof item.label !== 'string'
       || !item.label.trim() || typeof item.group !== 'string' || !item.group.trim()
       || !isColor(item.color) || typeof item.bar !== 'boolean'
       || (item.chartable !== undefined && typeof item.chartable !== 'boolean')
@@ -385,7 +396,7 @@ export function isAgentState(value: unknown): value is AgentState {
 }
 
 export function readingFor(card: Card, metrics: Metrics | null): MetricReading | undefined {
-  if (!metrics) return;
+  if (!metrics || !isMonitoredMetric(card.metric)) return;
   const key = metricKey(card);
   if (metrics.values) return Object.hasOwn(metrics.values, key) ? metrics.values[key] : undefined;
   if (card.metric === 'cpu') return { value: metrics.cpu, unit: '%', percent: metrics.cpu };
@@ -401,7 +412,7 @@ export function metricKey(card: Card): string {
 
 export function panelVisibility(layout: Layout, visible: boolean, intersecting: ReadonlySet<string>,
   view: ViewOrientation = 'portrait', pageId?: string): Extract<PanelRequest, { type: 'visibility' }> {
-  const cards = visible ? cardsForView(layout, view, pageId).filter(card => !isMediaMetric(card.metric) && intersecting.has(card.id)) : [];
+  const cards = visible ? cardsForView(layout, view, pageId).filter(card => isMonitoredMetric(card.metric) && intersecting.has(card.id)) : [];
   return { type: 'visibility', version: layout.version, visible, cards: cards.slice(0, cardLimit).map(card => card.id) };
 }
 
@@ -464,7 +475,8 @@ function cardsChanged(current?: Card[], previous?: Card[]): boolean {
     const before = previous[index];
     return card.id !== before.id || card.label !== before.label || card.metric !== before.metric
       || card.color !== before.color || card.bar !== before.bar || card.process !== before.process
-      || !!card.chart !== !!before.chart || !sameRect(card.rect, before.rect);
+      || !!card.chart !== !!before.chart || !sameRect(card.rect, before.rect)
+      || !sameNavigationButton(card.navigation, before.navigation);
   });
 }
 

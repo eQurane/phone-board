@@ -413,7 +413,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
                             let count=cards.len();
                             let ids=cards.into_iter().collect::<std::collections::BTreeSet<_>>();
                             if s.layout.version==shown && count==ids.len() && count<=12 &&
-                                ids.iter().all(|key|s.layout.all_cards().any(|c|c.id==*key)){
+                                ids.iter().all(|key|s.layout.all_cards().any(|c|c.id==*key && !c.is_navigation())){
                                 let last=s.viewport.take().unwrap_or_default();
                                 s.viewport=Some(crate::schedule::Viewport{visible,cards:if visible{ids}else{last.cards}});
                                 visible_version=visible.then_some(shown);

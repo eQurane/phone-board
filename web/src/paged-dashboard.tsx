@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type PointerEvent } from 'react';
 import { Dashboard } from './dashboard';
+import { runNavigationButton } from './navigation-cards';
 import type { Page } from './model';
 import { createPageSwipe, type PageTransition, type SwipePreview } from './swipe-navigation';
 import './paged-dashboard.css';
@@ -36,8 +37,10 @@ type ActiveSwipe = {
   reportTransition?: ReportTransition;
 };
 
-export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePin, onTransitionChange, ...dashboard }:
-  PageSelection & Omit<ComponentProps<typeof Dashboard>, 'cards' | 'navigation' | 'canvas'> & { onTransitionChange?: ReportTransition }) {
+export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePin, showPinControl = true, onTransitionChange, ...dashboard }:
+  PageSelection & Omit<ComponentProps<typeof Dashboard>, 'cards' | 'navigation' | 'canvas' | 'onNavigationButton' | 'navigationPinned'> & {
+    onTransitionChange?: ReportTransition; showPinControl?: boolean;
+  }) {
   const page = pages.find(candidate => candidate.id === pageId) ?? pages[0];
   const viewport = useRef<HTMLDivElement>(null);
   const active = useRef<ActiveSwipe | null>(null);
@@ -117,9 +120,12 @@ export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePi
       {layers.map(layer => <div className="paged-dashboard-layer" key={layer.page.id} data-page-id={layer.page.id}
         inert={layer.incoming} style={layer.offset ? { transform: `translateX(${layer.offset * 100}%)` } : undefined}>
         <Dashboard {...dashboard} cards={layer.page.cards} canvas={layer.page.canvas}
+          navigationPinned={!!pinned} onNavigationButton={button => runNavigationButton(
+            button, pages, layer.page.id, { select, togglePin: onTogglePin },
+          )}
           onWorkAreaChange={layer.incoming ? undefined : dashboard.onWorkAreaChange} />
       </div>)}
     </div>
-    <PageNavigation pages={pages} pageId={page.id} onPageSelect={select} pinned={pinned} onTogglePin={onTogglePin} />
+    <PageNavigation pages={pages} pageId={page.id} onPageSelect={select} pinned={pinned} onTogglePin={showPinControl ? onTogglePin : undefined} />
   </div>;
 }

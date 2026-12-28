@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { createRoot } from 'react-dom/client';
 import { AgentError, agentClient, getEditorToken } from './agent';
 import { Dashboard } from './dashboard';
+import { NavigationCardFields, RemoveLinkedPageDialog, navigationOption } from './editor-navigation-cards';
+import { defaultNavigationButton, navigationMetric } from './navigation-cards';
 import { PageCanvasSettings } from './editor-page-canvas';
 import { PageList } from './editor-page-list';
 import { defaultPageCanvas, phoneCanvasSize } from './page-canvas';
@@ -10,7 +12,7 @@ import { EditorPreviewScreen } from './editor-preview-screen';
 import { arrangeCards, clampRect } from './geometry';
 import { Icon, metricIcon } from './icons';
 import { MonitoringDialog } from './monitoring-dialog';
-import { addPage, clonePage, insertPage, movePage, removePage, renamePage } from './page-operations';
+import { addPage, clonePage, countPageLinks, insertPage, movePage, removePage, renamePage, type PageLinkResolution } from './page-operations';
 import { RotationSettings } from './rotation-settings';
 import {
   cardLimit, colors, confirmPublication, defaultMonitoring, descriptorLabel, editCards,
@@ -18,7 +20,7 @@ import {
   isDirty, isLayout, isProcessName, layoutForPublication, legacyCatalog, mergeMonitoring, metricGroupLabel,
   moveCard, orientations, pageForView, pageLimit, panelProtocol, receiveLayout, recordEdit, travelHistory, watchedProcessMetric,
   type AgentState, type Card, type Draft, type DraftHistory, type Layout, type MetricDescriptor,
-  type Orientation, type Rect, type ViewOrientation,
+  type Orientation, type Page, type Rect, type ViewOrientation,
 } from './model';
 import './editor.css';
 
@@ -37,6 +39,7 @@ function Editor() {
   const [selection, setSelection] = useState<Partial<Record<string, string>>>({});
   const [showGrid, setShowGrid] = useState(true);
   const [snap, setSnap] = useState(true);
+  const [removePageId, setRemovePageId] = useState<string>();
   const [showPairing, setShowPairing] = useState(false);
   const [showMonitoring, setShowMonitoring] = useState(false);
   const [publishing, setPublishing] = useState(false);
@@ -88,6 +91,7 @@ function Editor() {
   const pages = draft?.dashboards[view].pages ?? [];
   const page = draft ? pageForView(draft, view, pageSelection[view]) : undefined;
   const pageId = page?.id;
+  const deletingPage = pages.find(candidate => candidate.id === removePageId);
   const cards = page?.cards ?? [];
   const publishedCards = draft?.saved.dashboards[view].pages.find(item => item.id === pageId)?.cards ?? [];
   const positioned = !!cards[0]?.rect;
@@ -116,7 +120,7 @@ function Editor() {
   }, [picker]);
 
   useEffect(() => {
-    if (picker || showMonitoring || showPairing) return;
+    if (picker || showMonitoring || showPairing || deletingPage) return;
     function onKey(event: KeyboardEvent) {
       if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.defaultPrevented) return;
       if (event.target instanceof HTMLElement
@@ -128,7 +132,7 @@ function Editor() {
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [picker, showMonitoring, showPairing]);
+  }, [picker, showMonitoring, showPairing, deletingPage]);
 
   function travel(direction: 'undo' | 'redo') {
     editGroup.current.active = undefined;
@@ -159,6 +163,16 @@ function Editor() {
     selectPage(copy.id);
   }
 
+  function requestRemovePage(id: string) {
+    if (countPageLinks(pages, id)) setRemovePageId(id);
+    else commit(current => removePage(current, view, id), view);
+  }
+
+  function confirmRemovePage(resolution: PageLinkResolution) {
+    if (deletingPage) commit(current => removePage(current, view, deletingPage.id, resolution), view);
+    setRemovePageId(undefined);
+  }
+
   function commit(update: (draft: Draft) => Draft, editView?: ViewOrientation, group?: number) {
     setHistory(current => recordEdit(current, update, editView, group));
     setNotice(undefined);
@@ -174,7 +188,9 @@ function Editor() {
     const nextProcess = option.id === watchedProcessMetric ? '' : undefined;
     if (picker?.mode === 'add') {
       if (cards.length >= cardLimit) return;
-      const card = { id: crypto.randomUUID(), ...defaults, process: nextProcess };
+      const card = { id: crypto.randomUUID(), ...defaults, process: nextProcess,
+        ...(option.id === navigationMetric && { navigation: defaultNavigationButton }),
+      };
       changeCards(current => {
         if (current.length >= cardLimit) return current;
         const next = [...current, card];
@@ -342,7 +358,7 @@ function Editor() {
               disabled={!draft} onDuplicate={duplicatePage}
               onRename={(id, name) => commit(current => renamePage(current, view, id, name), view)}
               onMove={(id, index) => commit(current => movePage(current, view, id, index), view)}
-              onRemove={id => commit(current => removePage(current, view, id), view)} />
+              onRemove={requestRemovePage} />
             {draft && page && <RotationSettings key={view} rotation={draft.dashboards[view].rotation} page={page}
               onDashboardChange={settings => commit(current => editDashboardRotation(current, view, settings), view)}
               onPageChange={(id, changes) => commit(current => editPageRotation(current, view, id, changes), view)} />}
@@ -401,14 +417,16 @@ function Editor() {
             {dirty ? 'Есть неопубликованные изменения' : draft ? 'Макет опубликован' : 'Ожидание макета'}
           </div>
         </section>
-        <Inspector key={pageId} card={active} descriptor={activeDescriptor} processInput={processInput}
+        <Inspector key={pageId} pages={pages} pageId={pageId} card={active} descriptor={activeDescriptor} processInput={processInput}
           canRemove={cards.length > 0} index={activeIndex} count={cards.length}
           onRectChange={updateRect} onEditStart={() => { editGroup.current.active = ++editGroup.current.count; }}
           onEditEnd={() => { editGroup.current.active = undefined; }}
           onChooseMetric={cardId => setPicker({ mode: 'change', cardId })} onChange={updateCard} onMove={reorderCard} onRemove={removeCard} />
       </div>
     </main>
-    {picker && <MetricPicker catalog={catalog} selected={pickerCard?.metric} add={picker.mode === 'add'}
+    {deletingPage && <RemoveLinkedPageDialog page={deletingPage} destinations={pages.filter(item => item !== deletingPage)}
+      links={countPageLinks(pages, deletingPage.id)} onRemove={confirmRemovePage} onClose={() => setRemovePageId(undefined)} />}
+    {picker && <MetricPicker catalog={picker.mode === 'add' ? [navigationOption, ...catalog] : catalog} selected={pickerCard?.metric} add={picker.mode === 'add'}
       onChoose={chooseMetric} onClose={() => setPicker(undefined)} />}
     {showPairing && <PairingDialog agent={connected ? agent : null} pending={pending} paired={!!paired} online={!!phoneOnline}
       onClose={() => setShowPairing(false)} onApprove={client.approve} onRevoke={client.revoke} />}
@@ -485,9 +503,9 @@ function CardList({ cards, catalog, selected, onSelect, onAdd, onReorder, disabl
   </section>;
 }
 
-function Inspector({ card, descriptor, processInput, canRemove, index, count, onChooseMetric, onChange,
+function Inspector({ card, descriptor, pages, pageId, processInput, canRemove, index, count, onChooseMetric, onChange,
   onRectChange, onEditStart, onEditEnd, onMove, onRemove }: {
-  card?: Card; descriptor?: MetricDescriptor; processInput: Ref<HTMLInputElement>;
+  card?: Card; descriptor?: MetricDescriptor; pages: Page[]; pageId?: string; processInput: Ref<HTMLInputElement>;
   canRemove: boolean; index: number; count: number; onChooseMetric: (id: string) => void;
   onChange: (id: string, update: Partial<Omit<Card, 'id'>>, grouped?: boolean) => void;
   onRectChange: (id: string, key: keyof Rect, value: number) => void;
@@ -506,14 +524,16 @@ function Inspector({ card, descriptor, processInput, canRemove, index, count, on
           aria-describedby={card.label.trim() ? undefined : 'label-error'} />
         {!card.label.trim() && <span id="label-error" className="field-error">Введите название карточки.</span>}
       </label>
-      <div className="field"><span id="metric-field-label">Показатель</span>
+      {card.navigation ? <NavigationCardFields button={card.navigation} pages={pages} pageId={pageId}
+        onChange={navigation => onChange(card.id, { navigation })} />
+        : <div className="field"><span id="metric-field-label">Показатель</span>
         <button className="source-button" type="button" aria-haspopup="dialog" aria-labelledby="metric-field-label metric-field-value"
           onClick={() => onChooseMetric(card.id)}>
           <Icon name={metricIcon(card.metric, descriptor?.group)} size={17} style={{ color: descriptor?.color ?? card.color }} />
           <span id="metric-field-value">{descriptor?.label ?? card.metric}</span>
           <Icon name="down" size={14} />
         </button>
-      </div>
+      </div>}
       {card.metric === watchedProcessMetric && <label className="field">Имя процесса
         <input type="text" ref={processInput} value={name} placeholder="chrome.exe" autoComplete="off" spellCheck={false}
           onFocus={onEditStart} onBlur={onEditEnd} aria-invalid={invalidName} aria-describedby="process-hint"

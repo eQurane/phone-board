@@ -2,6 +2,8 @@ import { useCallback, useRef, useState, type CSSProperties, type PointerEvent, t
 import { adjustRect } from './geometry';
 import { HistoryChart } from './history-chart';
 import { Icon, metricIcon } from './icons';
+import { NavigationCard } from './navigation-card';
+import type { NavigationButton } from './navigation-cards';
 import { MediaCard, type MediaControls } from './media-cards';
 import {
   defaultMonitoring, formatMetricNumber, isMediaMetric, legacyCatalog, metricKey, monitoringRule, readingFor, sameRect,
@@ -16,10 +18,11 @@ export type ObserveMetric = (element: HTMLElement, id: string) => () => void;
 type OnArrange = (cards: Card[], changedId: string) => void;
 
 export function Dashboard({ cards, metrics, media = null, mediaControls, selected, onSelect, catalog = legacyCatalog,
-  published, monitoring = defaultMonitoring, observeMetric, landscape = false, snap = false, showGrid = false, onArrange, navigation, canvas, onWorkAreaChange, onCanvasWarnings }: {
+  published, monitoring = defaultMonitoring, observeMetric, landscape = false, snap = false, showGrid = false, onArrange, navigation, onNavigationButton, navigationPinned, canvas, onWorkAreaChange, onCanvasWarnings }: {
   cards: Card[]; metrics: Metrics | null; media?: MediaState | null; mediaControls?: MediaControls;
   selected?: string; onSelect?: (id: string) => void; catalog?: MetricDescriptor[]; published?: Card[];
   monitoring?: Monitoring; observeMetric?: ObserveMetric; landscape?: boolean; snap?: boolean; showGrid?: boolean; onArrange?: OnArrange; navigation?: ReactNode;
+  onNavigationButton?: (button: NavigationButton) => void; navigationPinned?: boolean;
   canvas?: PageCanvas; onWorkAreaChange?: (area: ScreenSize) => void; onCanvasWarnings?: (warnings: CanvasWarnings) => void;
 }) {
   const publishedKeys = published && new Set(published.map(metricKey));
@@ -28,6 +31,12 @@ export function Dashboard({ cards, metrics, media = null, mediaControls, selecte
   const positioned = cards.length > 0 && cards.every((card): card is Card & { rect: Rect } => !!card.rect);
   const contents = cards.map(card => {
     const select = onSelect ? () => onSelect(card.id) : undefined;
+    const button = card.navigation;
+    if (button) {
+      const click = select ?? (onNavigationButton ? () => onNavigationButton(button) : undefined);
+      return <NavigationCard key={card.id} card={card} button={button} selected={selected === card.id}
+        onClick={click} pinned={select ? undefined : navigationPinned} />;
+    }
     if (isMediaMetric(card.metric)) return <MediaCard key={card.id} card={{ ...card, metric: card.metric }} media={media}
       controls={mediaControls} connected={live} selected={selected === card.id} onSelect={select} />;
 
