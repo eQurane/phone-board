@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
+import { useCallback, useContext, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
 import { adjustRect } from './geometry';
 import { HistoryChart } from './history-chart';
 import { Icon, metricIcon } from './icons';
@@ -9,6 +9,9 @@ import {
   defaultMonitoring, formatMetricNumber, isMediaMetric, legacyCatalog, metricKey, monitoringRule, readingFor, sameRect,
   type Card, type MediaState, type MetricDescriptor, type Metrics, type Monitoring, type Rect,
 } from './model';
+import { defaultWorkspace, pageBackgroundCss, type DashboardWorkspace, type PageAppearance } from './page-appearance';
+import type { SafeInsets } from './panel-screen';
+import { cutoutStyle, PreviewSafeInsets } from './workspace-insets';
 import { defaultPageCanvas, type PageCanvas } from './page-canvas';
 import { PageCanvasView, type CanvasWarnings } from './page-canvas-view';
 import type { ScreenSize } from './preview-screen';
@@ -21,7 +24,9 @@ type OnArrange = (cards: Card[], changedId: string) => void;
 
 export function Dashboard({ cards, metrics, media = null, mediaControls, selected, onSelect, catalog = legacyCatalog,
   published, monitoring = defaultMonitoring, observeMetric, landscape = false, snap = false, showGrid = false, onArrange, navigation, onNavigationButton, navigationPinned,
-  canvas = defaultPageCanvas(landscape ? 'landscape' : 'portrait'), onWorkAreaChange, onCanvasWarnings, responsiveOrder, onResponsiveReorder }: {
+  canvas = defaultPageCanvas(landscape ? 'landscape' : 'portrait'), onWorkAreaChange, onCanvasWarnings, responsiveOrder, onResponsiveReorder,
+  appearance, pageName, workspace, safeInsets }: {
+  appearance?: PageAppearance; pageName?: string; workspace?: DashboardWorkspace; safeInsets?: SafeInsets;
   cards: Card[]; metrics: Metrics | null; media?: MediaState | null; mediaControls?: MediaControls;
   selected?: string; onSelect?: (id: string) => void; catalog?: MetricDescriptor[]; published?: Card[];
   monitoring?: Monitoring; observeMetric?: ObserveMetric; landscape?: boolean; snap?: boolean; showGrid?: boolean; onArrange?: OnArrange; navigation?: ReactNode;
@@ -29,6 +34,23 @@ export function Dashboard({ cards, metrics, media = null, mediaControls, selecte
   canvas?: PageCanvas; responsiveOrder?: readonly string[]; onResponsiveReorder?: (id: string, index: number) => void;
   onWorkAreaChange?: (area: ScreenSize) => void; onCanvasWarnings?: (warnings: CanvasWarnings) => void;
 }) {
+  const previewInsets = useContext(PreviewSafeInsets);
+  const { showBrand, showStatus, showPageName, avoidCutout } = workspace ?? defaultWorkspace;
+  const title = showPageName ? pageName : undefined;
+  const showHeader = showBrand || showStatus || !!title;
+  const appearanceStyle = {
+    ...cutoutStyle(safeInsets ?? previewInsets, avoidCutout),
+    ...(workspace && {
+      '--dashboard-padding': `${workspace.padding}px`,
+      '--dashboard-card-gap': `${workspace.gap}px`,
+      '--dashboard-card-radius': `${workspace.cardRadius}px`,
+    }),
+    ...(appearance && {
+      '--page-background': pageBackgroundCss(appearance.background),
+      '--dashboard-background': appearance.background.color,
+      '--dashboard-card-opacity': `${appearance.cardOpacity}%`,
+    }),
+  } as CSSProperties;
   const publishedKeys = published && new Set(published.map(metricKey));
   const publishedCharts = published && new Set(published.filter(card => card.chart).map(metricKey));
   const live = !!(metrics || media);
@@ -61,15 +83,16 @@ export function Dashboard({ cards, metrics, media = null, mediaControls, selecte
   const columns = Math.max(1, Math.min(cards.length, landscape ? 3 : 2));
   const rows = Math.max(1, Math.ceil(cards.length / columns));
   const gridStyle = { '--canvas-columns': columns, '--canvas-rows': rows } as CSSProperties;
-  return <section className={`dashboard${landscape ? ' is-landscape' : ''}${positioned ? ' is-positioned' : ''}${navigation ? ' has-page-navigation' : ''}`} aria-label="Панель мониторинга">
-    <header className="dashboard-header">
-      <div className="dashboard-title"><Icon name="logo" size={23} />Phone Box</div>
-      <span className={`dashboard-status${live ? ' is-live' : ''}`}>
+  return <section className={`dashboard${landscape ? ' is-landscape' : ''}${positioned ? ' is-positioned' : ''}${showHeader ? ' has-header' : ''}${navigation ? ' has-page-navigation' : ''}`} style={appearanceStyle} aria-label="Панель мониторинга">
+    {showHeader && <header className="dashboard-header">
+      {showBrand && <div className="dashboard-title"><Icon name="logo" size={23} />Phone Box</div>}
+      {title && <div className="dashboard-page-title">{title}</div>}
+      {showStatus && <span className={`dashboard-status${live ? ' is-live' : ''}`}>
         <span aria-hidden="true" />{live ? 'Данные с ПК' : 'Ожидание данных'}
-      </span>
-    </header>
+      </span>}
+    </header>}
     <PageCanvasView canvas={canvas} onWorkAreaChange={onWorkAreaChange} onWarningsChange={onCanvasWarnings}>
-      {responsive ? (area: ScreenSize) => <ResponsiveCards cards={ordered} contents={contents} area={area}
+      {responsive ? (area: ScreenSize) => <ResponsiveCards cards={ordered} contents={contents} area={area} gap={workspace?.gap}
         onReorder={onResponsiveReorder} />
         : positioned ? <PositionedCards key={landscape ? 'landscape' : 'portrait'} cards={cards} contents={contents}
         selected={selected} onSelect={onSelect} snap={snap} showGrid={showGrid} onArrange={onArrange} />

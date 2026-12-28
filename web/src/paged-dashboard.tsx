@@ -1,10 +1,12 @@
-import { useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties, type PointerEvent } from 'react';
+import { useContext, useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties, type PointerEvent } from 'react';
 import { Dashboard } from './dashboard';
 import { runNavigationButton } from './navigation-cards';
 import type { Page } from './model';
 import { defaultDashboardNavigation, type DashboardNavigation } from './navigation-settings';
 import { PageNavigation } from './page-navigation';
 import { createPageSwipe, type PageTransition, type SwipePreview } from './swipe-navigation';
+import { defaultWorkspace } from './page-appearance';
+import { cutoutStyle, noCutoutInsets, PreviewSafeInsets } from './workspace-insets';
 import { defaultDashboardTransition, type DashboardTransition } from './transition-settings';
 import './paged-dashboard.css';
 
@@ -44,8 +46,8 @@ function pageDirection(pages: readonly Page[], source: Page, target: Page): Page
 }
 
 export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePin, showPinControl = true, onTransitionChange,
-  navigation = defaultDashboardNavigation, remainingRotationMs, transition = defaultDashboardTransition, transitionDirection, ...dashboard }:
-  PageSelection & Omit<ComponentProps<typeof Dashboard>, 'cards' | 'navigation' | 'canvas' | 'onNavigationButton' | 'navigationPinned' | 'responsiveOrder' | 'onResponsiveReorder'> & {
+  navigation = defaultDashboardNavigation, remainingRotationMs, transition = defaultDashboardTransition, transitionDirection, safeInsets, ...dashboard }:
+  PageSelection & Omit<ComponentProps<typeof Dashboard>, 'cards' | 'navigation' | 'canvas' | 'pageName' | 'appearance' | 'onNavigationButton' | 'navigationPinned' | 'responsiveOrder' | 'onResponsiveReorder'> & {
     onTransitionChange?: ReportTransition;
     showPinControl?: boolean;
     navigation?: DashboardNavigation;
@@ -53,6 +55,7 @@ export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePi
     transition?: DashboardTransition;
     transitionDirection?: PageTransition['direction'];
   }) {
+  const previewInsets = useContext(PreviewSafeInsets);
   const page = pages.find(candidate => candidate.id === pageId) ?? pages[0];
   const showNavigation = pages.length > 1 && navigation.visibility !== 'hidden';
   const reserveNavigation = showNavigation && navigation.visibility === 'always' && navigation.placement === 'separate';
@@ -173,6 +176,7 @@ export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePi
   }
 
   return <div ref={surface} className={pages.length > 1 ? 'paged-dashboard has-pages' : 'paged-dashboard'}
+    style={cutoutStyle(safeInsets ?? previewInsets, (dashboard.workspace ?? defaultWorkspace).avoidCutout)}
     data-reserved-navigation={reserveNavigation ? navigation.position : undefined}>
     <div className="paged-dashboard-viewport" ref={viewport}
       onPointerDown={start} onPointerMove={move} onPointerUp={event => finish(event, true)}
@@ -184,7 +188,8 @@ export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePi
             setSelection(current => current.animation === animation ? { ...current, animation: undefined } : current);
           }
         }}>
-        <Dashboard {...dashboard} cards={layer.page.cards} canvas={layer.page.canvas} responsiveOrder={layer.page.responsiveOrder}
+        <Dashboard {...dashboard} safeInsets={noCutoutInsets} pageName={layer.page.name} appearance={layer.page.appearance}
+          cards={layer.page.cards} canvas={layer.page.canvas} responsiveOrder={layer.page.responsiveOrder}
           navigationPinned={!!pinned} onNavigationButton={button => runNavigationButton(
             button, pages, layer.page.id, { select, togglePin: onTogglePin },
           )}

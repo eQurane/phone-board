@@ -61,7 +61,7 @@ export function EditorInteractivePreview({ dashboard, initialPageId, view, catal
   return <div ref={surface} className="interactive-preview-surface">
     <PagedDashboard pages={dashboard.pages} pageId={selection.id} onPageSelect={select}
       pinned={pinned} onTogglePin={togglePin} showPinControl={dashboard.rotation?.enabled || pinned}
-      navigation={dashboard.navigation} transition={dashboard.transition} transitionDirection={selection.direction}
+      workspace={dashboard.workspace} navigation={dashboard.navigation} transition={dashboard.transition} transitionDirection={selection.direction}
       onTransitionChange={transition => rotation.setTransitioning(transition !== null)}
       remainingRotationMs={dashboard.rotation?.enabled ? rotation.remainingMs : undefined}
       landscape={view === 'landscape'} catalog={catalog} monitoring={monitoring} metrics={metrics} media={media} />

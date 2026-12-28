@@ -6,7 +6,9 @@
   min-height: 0;
 }
 
-.paged-dashboard { position: relative; isolation: isolate; grid-template-rows: minmax(0, 1fr); height: 100%; }
+.paged-dashboard { position: relative; isolation: isolate; grid-template-rows: minmax(0, 1fr); height: 100%;
+  padding: var(--cutout-top, 0px) var(--cutout-right, 0px) var(--cutout-bottom, 0px) var(--cutout-left, 0px);
+}
 .paged-dashboard[data-reserved-navigation="top"] { grid-template-rows: auto minmax(0, 1fr); }
 .paged-dashboard[data-reserved-navigation="top"] > .page-navigation { grid-row: 1; }
 .paged-dashboard[data-reserved-navigation="bottom"] { grid-template-rows: minmax(0, 1fr) auto; }

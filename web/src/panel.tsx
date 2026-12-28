@@ -11,6 +11,7 @@ import {
   cardsForView, isMediaMetric, pageForView, panelVisibility, parsePanelUpdate,
   type Card, type Layout, type MediaCommand, type MediaState, type Metrics, type PanelRequest, type ViewOrientation,
 } from './model';
+import type { PanelScreen } from './panel-screen';
 import type { ScreenSize } from './preview-screen';
 import './panel.css';
 
@@ -20,6 +21,7 @@ declare global {
 
 const landscapeQuery = window.matchMedia('(orientation: landscape)');
 let snapshot: {
+  screen?: PanelScreen;
   transitionDirection?: PageTransition['direction'];
   layout: Layout | null; view: ViewOrientation; metrics: Metrics | null; media: MediaState | null; errors: ReadonlyMap<string, CommandError>;
 } = {
@@ -225,6 +227,7 @@ window.addEventListener('message', event => {
     queueVisibility();
     return;
   }
+  if (update.type === 'screen') snapshot = { ...snapshot, screen: update.screen };
   if (update.type === 'layout') {
     const sameVersion = snapshot.layout?.version === update.layout.version;
     const previous = snapshot.layout ? cardsForView(snapshot.layout, snapshot.view, pageIds[snapshot.view]) : [];
@@ -291,7 +294,7 @@ function reportWorkArea({ width, height }: ScreenSize) {
 }
 
 function Panel() {
-  const { layout, view, metrics, media, errors, transitionDirection } = useSyncExternalStore(subscribe, () => snapshot);
+  const { layout, view, metrics, media, errors, transitionDirection, screen } = useSyncExternalStore(subscribe, () => snapshot);
   const controls = window.PhoneBox ? { send, observeSpectrum, errors } : undefined;
   const dashboard = layout?.dashboards[view];
   const pinned = rotation.isPinned();
@@ -303,6 +306,7 @@ function Panel() {
       remainingRotationMs={dashboard.rotation?.enabled ? rotation.remainingMs : undefined}
       transitionDirection={transitionDirection} onTransitionChange={reportTransition}
       onTogglePin={togglePin} showPinControl={dashboard.rotation?.enabled || pinned} landscape={view === 'landscape'}
+      workspace={dashboard.workspace} safeInsets={screen?.orientation === view ? screen.safeInsets : undefined}
       monitoring={layout.monitoring} metrics={metrics} media={media}
       mediaControls={controls} observeMetric={observeMetric} onWorkAreaChange={reportWorkArea} />}
   </main>;

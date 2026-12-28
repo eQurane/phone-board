@@ -53,7 +53,7 @@ export function clonePage(source: Page, id: string, cardId: (card: Card) => stri
 export type PageCopyMode = 'adapt' | 'relative' | 'keepCanvas';
 
 export function copyPageToOrientation(source: Page, view: ViewOrientation, mode: PageCopyMode,
-  destinationPages: readonly Page[], id: string, cardId: (card: Card) => string): Page {
+  destinationPages: readonly Page[], id: string, cardId: (card: Card) => string, gap?: number): Page {
   const copy = adaptNavigationForPageCopy(clonePage(source, id, cardId), destinationPages);
   const originalCanvas = source.canvas ?? defaultPageCanvas(view);
   const target = view === 'portrait' ? 'landscape' : 'portrait';
@@ -69,7 +69,7 @@ export function copyPageToOrientation(source: Page, view: ViewOrientation, mode:
   }
 
   // Rects are normalized to the canvas, so reusing them preserves the proportions.
-  const cards = positionAutomaticCards(copy.cards, view === 'landscape', originalCanvas.width, originalCanvas.height);
+  const cards = positionAutomaticCards(copy.cards, view === 'landscape', originalCanvas.width, originalCanvas.height, gap);
   return { ...copy, cards, canvas };
 }
 

@@ -16,7 +16,6 @@
 
 .page-canvas-viewport.is-responsive {
   overflow: hidden auto;
-  scrollbar-gutter: stable;
   touch-action: pan-y pinch-zoom;
 }
 

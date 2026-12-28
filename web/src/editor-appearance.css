@@ -1,0 +1,6 @@
+.appearance-settings { margin-block: 8px; font-size: 12px; }
+.appearance-settings summary { cursor: pointer; font-weight: 600; }
+.appearance-settings-fields, .appearance-settings-toggles { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-top: 9px; }
+.appearance-settings-fields label { display: flex; flex-direction: column; align-items: start; gap: 4px; }
+.appearance-settings-toggles label { display: flex; align-items: center; gap: 4px; }
+.appearance-settings-fields input[type="number"] { width: 84px; }
