@@ -300,6 +300,48 @@ try{
   const appended=series(points.at(-1),'ram.used').slice(continuous);
   assert.ok(appended.length && appended.every(([,v])=>v!==null),'always survives re-publication');
   console.log('PASS: visibility, hybrid pause, independent history, USB gap, legacy rejection');
+
+  const transitionPage=(id,exclusive)=>page(id,Array.from({length:12},(_,i)=>({
+    ...charts[0], id:(id+'-'+i+'-').padEnd(47,'x'),
+    ...(i===11?{metric:exclusive,chart:false}:{}),
+  })));
+  const source=transitionPage('source','ram.free');
+  const target={...transitionPage('target','ram.total'),rotation:{included:false,durationSeconds:15}};
+  const transitioning=wire(version,source.cards,[],{
+    monitoring:{...monitoring,rules:{...monitoring.rules,'ram.used':{mode:'visible',intervalMs:500}}},
+  });
+  transitioning.dashboards.portrait.pages=[source,target];
+  await admin('publish',transitioning);
+  version++;
+  const idsFor=page=>page.cards.map(card=>card.id);
+  const sourceIds=idsFor(source),targetIds=idsFor(target);
+  const bothIds=[...sourceIds,...targetIds];
+  assert.equal(new Set(bothIds).size,24);
+  assert.ok(JSON.stringify({type:'visibility',visible:true,version,cards:bothIds}).length>1024);
+  function visiblePages(sourceVisible,targetVisible){
+    const values=points.at(-1);
+    return values?.['ram.used']?.value>0
+      && (sourceVisible?values['ram.free']?.value>0:values['ram.free']?.value===null)
+      && (targetVisible?values['ram.total']?.value>0:values['ram.total']?.value===null);
+  }
+  subscribe(true,sourceIds);
+  await until(()=>visiblePages(true,false));
+  const transitionHistory=series(points.at(-1),'ram.used').length;
+  subscribe(true,bothIds);
+  await until(()=>visiblePages(true,true));
+  subscribe(true,sourceIds);
+  await until(()=>visiblePages(true,false));
+  subscribe(true,bothIds);
+  await until(()=>visiblePages(true,true));
+  subscribe(true,targetIds);
+  await until(()=>visiblePages(false,true));
+  const beforeStale=points.length;
+  subscribe(true,sourceIds,version-1);
+  await until(()=>points.length>beforeStale && series(points.at(-1),'ram.used').length>transitionHistory);
+  assert.ok(visiblePages(false,true),'stale publication leaves transition result in effect');
+  assert.ok(series(points.at(-1),'ram.used').slice(transitionHistory).every(([,v])=>v!==null),'shared visible metric continues throughout the transitions');
+  console.log('PASS: 24 visible cards, cancellation, completion, shared history and stale report rejection');
+
   const rect={x:25,y:50,w:975,h:950};
   const wide={...charts[1],id:'wide',label:'Горизонтально',rect};
   const dual=wire(version,[charts[0]],[wide],{monitoring});

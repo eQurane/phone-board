@@ -114,6 +114,15 @@ class PanelMediaProtocolTest {
     }
 
     @Test
+    fun forwardsBothPagesWithMaximumLengthCardIds() {
+        val cards = (0 until 24).map { "A".repeat(45) + "-" + it.toString(36) }
+        val report = visibility(JSONArray(cards)).put("version", 9_007_199_254_740_991L)
+        assertTrue(report.toString().length > 1024)
+        val forwarded = validated(report).getJSONArray("cards")
+        assertEquals(cards, (0 until forwarded.length()).map(forwarded::getString))
+    }
+
+    @Test
     fun rejectsInvalidVisibilityReports() {
         val validCards = JSONArray(listOf("cpu"))
         val invalid = listOf(
@@ -130,7 +139,7 @@ class PanelMediaProtocolTest {
             visibility(JSONArray(listOf("память"))),
             visibility(JSONArray(listOf("a".repeat(48)))),
             visibility(JSONArray(listOf(1))),
-            visibility(JSONArray((0 until 13).map { "card-$it" })),
+            visibility(JSONArray((0 until 25).map { "card-$it" })),
         )
         invalid.forEach { assertNull(it.toString(), PanelMediaProtocol.request(it.toString())) }
         assertNull(PanelMediaProtocol.request("""{"type":"visibility","visible":true,"cards":[]}"""))

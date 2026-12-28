@@ -63,3 +63,22 @@ test('visibility switches to the selected page even if stale observations includ
   assert.deepEqual(panelVisibility(layout, true, candidates, 'portrait', 'removed'),
     { type: 'visibility', version: 1, visible: true, cards: ['cpu'] });
 });
+
+test('reports up to 24 intersecting cards from the two transition pages', () => {
+  const layout = structuredClone(base);
+  const [source, target, unrelated] = ['source', 'target', 'unrelated'].map(id => ({
+    id, name: id, cards: Array.from({ length: 12 }, (_, index) => ({ ...cpu, id: id + '-' + index })),
+  }));
+  layout.dashboards.portrait.pages = [source, target, unrelated];
+  const sourceIds = source.cards.map(card => card.id);
+  const targetIds = target.cards.map(card => card.id);
+  const intersecting = new Set([...sourceIds, ...targetIds, unrelated.cards[0].id]);
+  const report = (current, other) => panelVisibility(layout, true, intersecting, 'portrait', current, other).cards;
+
+  assert.deepEqual(report(source.id, target.id), [...sourceIds, ...targetIds]);
+  assert.deepEqual(report(target.id), targetIds);
+  assert.deepEqual(report(source.id), sourceIds);
+  intersecting.delete(sourceIds[4]);
+  intersecting.delete(targetIds[6]);
+  assert.equal(report(source.id, target.id).length, 22);
+});

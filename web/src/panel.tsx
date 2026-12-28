@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useLayoutEffect, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { ObserveMetric } from './dashboard';
 import { PagedDashboard, type PageTransition } from './paged-dashboard';
@@ -68,9 +68,15 @@ function keepMediaFeedback(before: Card[], after: Card[]) {
   return errors;
 }
 
-const metricViews = new Map<Element, { id: string; orientation: ViewOrientation; visible: boolean }>();
+type ObservedCard = { orientation: ViewOrientation; pageId: string; visible?: boolean } & (
+  { kind: 'metric'; id: string } | { kind: 'spectrum'; draw: (bins: number[]) => void }
+);
+const cardViews = new Map<Element, ObservedCard>();
 let visibilityActive = false;
 let lastVisibility: ReturnType<typeof panelVisibility> | undefined;
+let pageTransition: PageTransition | null = null;
+let visibilityFrame = 0;
+let spectrumRequested = false;
 
 function rotationActive() {
   return visibilityActive && document.visibilityState === 'visible';
@@ -94,74 +100,93 @@ function togglePin() {
   notify();
 }
 
-function syncVisibility(force = false) {
-  if (!visibilityActive || !snapshot.layout) return;
-  const intersecting = new Set<string>();
-  for (const view of metricViews.values()) {
-    if (view.orientation === snapshot.view && view.visible) intersecting.add(view.id);
-  }
-  const message = panelVisibility(snapshot.layout, document.visibilityState === 'visible', intersecting, snapshot.view, pageIds[snapshot.view]);
-  if (!force && lastVisibility?.version === message.version && lastVisibility.visible === message.visible
-    && lastVisibility.cards.length === message.cards.length && lastVisibility.cards.every((id, index) => id === message.cards[index])) return;
-  if (post(message)) lastVisibility = message;
+function displayedPageIds() {
+  return pageTransition
+    ? [pageTransition.sourcePageId, pageTransition.targetPageId]
+    : [pageIds[snapshot.view]];
 }
 
-const metricIntersections = new IntersectionObserver(entries => {
+function displayedCardViews(pageIds = displayedPageIds()) {
+  return [...cardViews.values()].filter(card => card.orientation === snapshot.view && pageIds.includes(card.pageId));
+}
+
+function syncVisibility() {
+  const { layout, view, media } = snapshot;
+  const screenVisible = rotationActive();
+  const pages = displayedPageIds();
+  const cards = displayedCardViews(pages);
+  // React can keep one layer mounted while the viewport moves to the other.
+  // Wait for intersections of the committed layers before replacing subscriptions.
+  if (screenVisible && cards.some(card => card.visible === undefined)) return;
+
+  if (visibilityActive && layout) {
+    const intersecting = new Set<string>();
+    for (const card of cards) if (card.kind === 'metric' && card.visible) intersecting.add(card.id);
+    const message = panelVisibility(layout, screenVisible, intersecting, view, pages[0], pages[1]);
+    const previous = lastVisibility;
+    if (previous?.version !== message.version || previous.visible !== message.visible
+      || previous.cards.length !== message.cards.length || previous.cards.some((id, index) => id !== message.cards[index])) {
+      if (post(message)) lastVisibility = message;
+    }
+  }
+
+  const visible = screenVisible && !!media && !!lastVisibility?.visible
+    && lastVisibility.version === layout?.version
+    && cards.some(card => card.kind === 'spectrum' && card.visible);
+  if (visible === spectrumRequested) return;
+  const sent = post({ type: 'spectrum', visible });
+  spectrumRequested = visible && sent;
+  if (!spectrumRequested) for (const card of cardViews.values()) if (card.kind === 'spectrum') card.draw([]);
+}
+
+function queueVisibility() {
+  if (!visibilityFrame) visibilityFrame = requestAnimationFrame(() => {
+    visibilityFrame = 0;
+    syncVisibility();
+  });
+}
+
+const cardIntersections = new IntersectionObserver(entries => {
   for (const entry of entries) {
-    const view = metricViews.get(entry.target);
-    if (view) view.visible = entry.isIntersecting && entry.intersectionRatio > 0;
+    const card = cardViews.get(entry.target);
+    if (!card) continue;
+    card.visible = entry.isIntersecting && entry.intersectionRatio > 0;
+    if (card.kind === 'spectrum' && !card.visible) card.draw([]);
   }
   syncVisibility();
 }, { threshold: [0, Number.EPSILON] });
 
-const observeMetric: ObserveMetric = (element, id) => {
-  metricViews.set(element, { id, orientation: snapshot.view, visible: false });
-  metricIntersections.observe(element);
-  return () => {
-    metricIntersections.unobserve(element);
-    metricViews.delete(element);
-    syncVisibility();
-  };
-};
-
-const spectrumViews = new Map<Element, { orientation: ViewOrientation; pageId?: string; visible: boolean; draw: (bins: number[]) => void }>();
-let spectrumRequested = false;
-
-function syncSpectrum() {
-  const { layout, view, media } = snapshot;
-  const available = media && layout && cardsForView(layout, view, pageIds[view]).some(card => card.metric === 'media.spectrum');
-  const visible = !!available && document.visibilityState === 'visible'
-    && [...spectrumViews.values()].some(view => view.orientation === snapshot.view && view.pageId === pageIds[snapshot.view] && view.visible);
-  if (visible === spectrumRequested) return;
-  const sent = post({ type: 'spectrum', visible });
-  spectrumRequested = visible && sent;
-  if (!spectrumRequested) for (const view of spectrumViews.values()) view.draw([]);
+function refreshIntersections() {
+  cardIntersections.takeRecords();
+  for (const [element, card] of cardViews) {
+    card.visible = undefined;
+    cardIntersections.unobserve(element);
+    cardIntersections.observe(element);
+  }
+  queueVisibility();
 }
 
-const intersections = new IntersectionObserver(entries => {
-  for (const entry of entries) {
-    const view = spectrumViews.get(entry.target);
-    if (!view) continue;
-    view.visible = entry.isIntersecting && entry.intersectionRatio >= .01;
-    if (!view.visible) view.draw([]);
-  }
-  syncSpectrum();
-}, { threshold: .01 });
-
-const observeSpectrum: ObserveSpectrum = (element, draw) => {
-  spectrumViews.set(element, { orientation: snapshot.view, pageId: pageIds[snapshot.view], visible: false, draw });
-  intersections.observe(element);
+function observeCard(element: Element, card: { kind: 'metric'; id: string } | { kind: 'spectrum'; draw: (bins: number[]) => void }) {
+  const pageId = element.closest<HTMLElement>('[data-page-id]')?.dataset.pageId;
+  if (!pageId) return () => {};
+  cardViews.set(element, { ...card, orientation: snapshot.view, pageId });
+  cardIntersections.observe(element);
   return () => {
-    intersections.unobserve(element);
-    spectrumViews.delete(element);
-    syncSpectrum();
+    cardIntersections.unobserve(element);
+    cardViews.delete(element);
+    queueVisibility();
   };
-};
+}
+
+const observeMetric: ObserveMetric = (element, id) => observeCard(element, { kind: 'metric', id });
+const observeSpectrum: ObserveSpectrum = (element, draw) => observeCard(element, { kind: 'spectrum', draw });
 
 document.addEventListener('visibilitychange', () => {
   syncRotation();
-  syncVisibility(document.visibilityState === 'visible');
-  syncSpectrum();
+  if (document.visibilityState === 'visible') {
+    lastVisibility = undefined;
+    refreshIntersections();
+  } else syncVisibility();
 });
 
 landscapeQuery.addEventListener('change', event => {
@@ -170,8 +195,6 @@ landscapeQuery.addEventListener('change', event => {
   const errors = layout ? keepMediaFeedback(cardsForView(layout, snapshot.view, pageIds[snapshot.view]), cardsForView(layout, view, pageIds[view])) : snapshot.errors;
   snapshot = { ...snapshot, view, errors };
   syncRotation();
-  syncVisibility();
-  syncSpectrum();
   notify();
 });
 
@@ -179,8 +202,8 @@ window.addEventListener('message', event => {
   const update = parsePanelUpdate(event.data);
   if (!update) return;
   if (update.type === 'spectrum') {
-    if (spectrumRequested) for (const view of spectrumViews.values()) {
-      if (view.orientation === snapshot.view && view.pageId === pageIds[snapshot.view] && view.visible) view.draw(update.bins);
+    if (spectrumRequested) for (const card of displayedCardViews()) {
+      if (card.kind === 'spectrum' && card.visible) card.draw(update.bins);
     }
     return;
   }
@@ -191,9 +214,9 @@ window.addEventListener('message', event => {
   if (update.type === 'foreground') {
     visibilityActive = true;
     syncRotation();
-    syncVisibility(true);
+    lastVisibility = undefined;
     spectrumRequested = false;
-    syncSpectrum();
+    queueVisibility();
     return;
   }
   if (update.type === 'layout') {
@@ -208,18 +231,25 @@ window.addEventListener('message', event => {
     snapshot = { ...snapshot, layout: update.layout, metrics: sameVersion ? snapshot.metrics : null, media, errors };
     visibilityActive = true;
     syncRotation();
-    syncVisibility(!sameVersion);
+    if (!sameVersion) {
+      lastVisibility = undefined;
+      spectrumRequested = false;
+    }
+    queueVisibility();
   }
   if (update.type === 'metrics') snapshot = { ...snapshot, metrics: update.metrics };
-  if (update.type === 'media') snapshot = { ...snapshot, media: update.media };
+  if (update.type === 'media') {
+    snapshot = { ...snapshot, media: update.media };
+    queueVisibility();
+  }
   if (update.type === 'offline') {
     visibilityActive = false;
     syncRotation();
     lastVisibility = undefined;
     commands.reset();
     snapshot = { ...snapshot, metrics: null, media: null, errors: new Map() };
+    syncVisibility();
   }
-  syncSpectrum();
   notify();
 });
 
@@ -237,13 +267,13 @@ function selectPage(id: string, source: 'manual' | 'rotation' = 'manual') {
   snapshot = { ...snapshot, errors, transitionDirection: source === 'rotation' ? 'next' : undefined };
   syncRotation();
   if (source === 'manual') rotation.manualNavigation();
-  syncVisibility();
-  syncSpectrum();
   notify();
 }
 
 function reportTransition(transition: PageTransition | null) {
+  pageTransition = transition;
   rotation.setTransitioning(transition !== null);
+  refreshIntersections();
 }
 
 function reportWorkArea({ width, height }: ScreenSize) {
@@ -259,8 +289,10 @@ function Panel() {
   const controls = window.PhoneBox ? { send, observeSpectrum, errors } : undefined;
   const dashboard = layout?.dashboards[view];
   const pinned = rotation.isPinned();
+  const pageId = pageIds[view];
+  useLayoutEffect(refreshIntersections, [layout?.version, view, pageId]);
   return <main className="panel-screen">
-    {layout && dashboard && <PagedDashboard key={view} pages={dashboard.pages} pageId={pageForView(layout, view, pageIds[view]).id}
+    {layout && dashboard && <PagedDashboard key={view} pages={dashboard.pages} pageId={pageForView(layout, view, pageId).id}
       onPageSelect={id => selectPage(id)} pinned={pinned} transition={dashboard.transition}
       transitionDirection={transitionDirection} onTransitionChange={reportTransition}
       onTogglePin={dashboard.rotation?.enabled || pinned ? togglePin : undefined} landscape={view === 'landscape'}
