@@ -38,7 +38,7 @@ type ActiveSwipe = {
 };
 
 export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePin, showPinControl = true, onTransitionChange, ...dashboard }:
-  PageSelection & Omit<ComponentProps<typeof Dashboard>, 'cards' | 'navigation' | 'canvas' | 'onNavigationButton' | 'navigationPinned'> & {
+  PageSelection & Omit<ComponentProps<typeof Dashboard>, 'cards' | 'navigation' | 'canvas' | 'onNavigationButton' | 'navigationPinned' | 'responsiveOrder' | 'onResponsiveReorder'> & {
     onTransitionChange?: ReportTransition; showPinControl?: boolean;
   }) {
   const page = pages.find(candidate => candidate.id === pageId) ?? pages[0];
@@ -119,7 +119,7 @@ export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePi
       onLostPointerCapture={event => { if (event.target === event.currentTarget) finish(event, false); }}>
       {layers.map(layer => <div className="paged-dashboard-layer" key={layer.page.id} data-page-id={layer.page.id}
         inert={layer.incoming} style={layer.offset ? { transform: `translateX(${layer.offset * 100}%)` } : undefined}>
-        <Dashboard {...dashboard} cards={layer.page.cards} canvas={layer.page.canvas}
+        <Dashboard {...dashboard} cards={layer.page.cards} canvas={layer.page.canvas} responsiveOrder={layer.page.responsiveOrder}
           navigationPinned={!!pinned} onNavigationButton={button => runNavigationButton(
             button, pages, layer.page.id, { select, togglePin: onTogglePin },
           )}

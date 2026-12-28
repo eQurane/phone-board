@@ -1,5 +1,18 @@
 import { countUnavailableNavigationTargets } from './navigation-cards.ts';
-import { editDashboard, isId, isPageName, pageLimit, type Card, type Draft, type Page, type ViewOrientation } from './model.ts';
+import { editDashboard, isId, isPageName, moveCard, pageLimit, type Card, type Draft, type Page, type ViewOrientation } from './model.ts';
+import { cardsInResponsiveOrder } from './responsive-layout.ts';
+
+export function moveResponsiveCard(draft: Draft, view: ViewOrientation, pageId: string, cardId: string, to: number): Draft {
+  const { pages } = draft.dashboards[view];
+  const page = pages.find(item => item.id === pageId);
+  if (page?.canvas?.mode !== 'responsive' || !Number.isInteger(to)) return draft;
+  const ordered = cardsInResponsiveOrder(page.cards, page.responsiveOrder);
+  const moved = moveCard(ordered, ordered.findIndex(card => card.id === cardId), to);
+  if (ordered === moved) return draft;
+
+  const responsiveOrder = moved.map(card => card.id);
+  return editDashboard(draft, view, pages.map(item => item === page ? { ...page, responsiveOrder } : item));
+}
 
 export function renamePage(draft: Draft, view: ViewOrientation, id: string, name: string): Draft {
   const { pages } = draft.dashboards[view];
@@ -22,10 +35,16 @@ export function movePage(draft: Draft, view: ViewOrientation, id: string, to: nu
 export function clonePage(source: Page, id: string, cardId: (card: Card) => string): Page {
   const copy = structuredClone(source);
   copy.id = id;
-  copy.cards.forEach(card => {
-    card.id = cardId(card);
-    if (card.navigation?.action === 'page' && card.navigation.targetPageId === source.id) card.navigation.targetPageId = id;
-  });
+  const copiedIds = new Map<string, string>();
+  for (const card of copy.cards) {
+    const nextCardId = cardId(card);
+    copiedIds.set(card.id, nextCardId);
+    card.id = nextCardId;
+    if (card.navigation?.action === 'page' && card.navigation.targetPageId === source.id) {
+      card.navigation.targetPageId = id;
+    }
+  }
+  if (copy.responsiveOrder) copy.responsiveOrder = copy.responsiveOrder.map(oldId => copiedIds.get(oldId)!);
   return copy;
 }
 
@@ -69,7 +88,7 @@ export function removePage(draft: Draft, view: ViewOrientation, id: string, reso
   if (!countPageLinks(pages, id)) return editDashboard(draft, view, remaining);
   if (!resolution || (resolution.type === 'redirect' && !remaining.some(page => page.id === resolution.targetPageId))) return draft;
 
-  return editDashboard(draft, view, remaining.map((page: Page & { responsiveOrder?: string[] }) => {
+  return editDashboard(draft, view, remaining.map(page => {
     if (!page.cards.some(card => linksToPage(card, id))) return page;
     if (resolution.type === 'redirect') {
       const cards = page.cards.map(card => card.navigation && linksToPage(card, id)

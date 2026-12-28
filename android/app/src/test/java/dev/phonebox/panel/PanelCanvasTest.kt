@@ -1,5 +1,6 @@
 package dev.phonebox.panel
 
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -24,6 +25,32 @@ class PanelCanvasTest {
             .getJSONObject(0).getJSONObject("canvas")
         canvas.put("width", 800.5)
         assertThrows(JSONException::class.java) { PanelLayout.decode(layout, paged = true) }
+    }
+
+    @Test
+    fun acceptsResponsiveOrderWithTheSameCardsAsThePage() {
+        val layout = JSONObject("""
+            {
+              "version": 1,
+              "dashboards": {
+                "portrait": {"pages": [{"id":"p","name":"Overview","cards":[]}]},
+                "landscape": {"pages": [{"id":"l","name":"Overview",
+                  "canvas":{"width":800,"height":360,"mode":"responsive","alignX":"end","alignY":"start","letterboxColor":"#112233"},
+                  "cards":[{"id":"cpu","label":"CPU","metric":"cpu","color":"#000000","bar":true},
+                           {"id":"ram","label":"RAM","metric":"ram","color":"#000000","bar":true}],
+                  "responsiveOrder":["ram","cpu"]
+                }]}
+              }
+            }
+        """.trimIndent())
+        val decoded = PanelLayout.decode(layout, paged = true)
+        assertEquals("cpu", decoded.firstPageCards(landscape = true).getJSONObject(0).getString("id"))
+
+        val page = layout.getJSONObject("dashboards").getJSONObject("landscape").getJSONArray("pages").getJSONObject(0)
+        for (invalid in listOf(listOf("ram"), listOf("ram", "ram"), listOf("ram", "unknown"))) {
+            page.put("responsiveOrder", JSONArray(invalid))
+            assertThrows(JSONException::class.java) { PanelLayout.decode(layout, paged = true) }
+        }
     }
 
     @Test

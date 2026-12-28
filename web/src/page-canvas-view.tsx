@@ -7,7 +7,7 @@ export type CanvasWarnings = { text: boolean; controls: boolean };
 
 export function PageCanvasView({ canvas, children, onWorkAreaChange, onWarningsChange }: {
   canvas: PageCanvas;
-  children: ReactNode;
+  children: ReactNode | ((area: ScreenSize) => ReactNode);
   onWorkAreaChange?: (area: ScreenSize) => void;
   onWarningsChange?: (warnings: CanvasWarnings) => void;
 }) {
@@ -15,6 +15,7 @@ export function PageCanvasView({ canvas, children, onWorkAreaChange, onWarningsC
   const content = useRef<HTMLDivElement>(null);
   const [area, setArea] = useState<ScreenSize>();
   const placement = area && placePageCanvas(canvas, area);
+  const responsive = canvas.mode === 'responsive';
 
   useLayoutEffect(() => {
     const element = viewport.current!;
@@ -43,14 +44,17 @@ export function PageCanvasView({ canvas, children, onWorkAreaChange, onWarningsC
     }
   });
 
-  const style: CSSProperties = {
+  const style: CSSProperties = responsive ? {} : {
     width: canvas.width,
     height: canvas.height,
     visibility: placement ? undefined : 'hidden',
     transform: placement && `translate(${placement.x}px, ${placement.y}px) scale(${placement.scaleX}, ${placement.scaleY})`,
   };
 
-  return <div className="page-canvas-viewport" ref={viewport} style={{ backgroundColor: canvas.letterboxColor }}>
-    <div className="page-canvas-content" ref={content} style={style}>{children}</div>
+  return <div className={`page-canvas-viewport${responsive ? ' is-responsive' : ''}`} ref={viewport}
+    style={responsive ? undefined : { backgroundColor: canvas.letterboxColor }}>
+    <div className="page-canvas-content" ref={content} style={style}>
+      {typeof children === 'function' ? area && children(area) : children}
+    </div>
   </div>;
 }

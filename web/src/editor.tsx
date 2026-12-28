@@ -12,7 +12,8 @@ import { EditorPreviewScreen } from './editor-preview-screen';
 import { arrangeCards, clampRect } from './geometry';
 import { Icon, metricIcon } from './icons';
 import { MonitoringDialog } from './monitoring-dialog';
-import { addPage, clonePage, countPageLinks, insertPage, movePage, removePage, renamePage, type PageLinkResolution } from './page-operations';
+import { cardsInResponsiveOrder } from './responsive-layout';
+import { addPage, clonePage, countPageLinks, insertPage, movePage, moveResponsiveCard, removePage, renamePage, type PageLinkResolution } from './page-operations';
 import { RotationSettings } from './rotation-settings';
 import {
   cardLimit, colors, confirmPublication, defaultMonitoring, descriptorLabel, editCards,
@@ -93,18 +94,20 @@ function Editor() {
   const pageId = page?.id;
   const deletingPage = pages.find(candidate => candidate.id === removePageId);
   const cards = page?.cards ?? [];
+  const canvas = page?.canvas ?? defaultPageCanvas(view);
+  const responsive = canvas.mode === 'responsive';
+  const displayedCards = responsive ? cardsInResponsiveOrder(cards, page?.responsiveOrder) : cards;
   const publishedCards = draft?.saved.dashboards[view].pages.find(item => item.id === pageId)?.cards ?? [];
   const positioned = !!cards[0]?.rect;
   const catalog = agent?.catalog ?? legacyCatalog;
   const monitorCatalog = catalog.filter(metric => metric.intervals);
-  const active = cards.find(card => pageId && card.id === selection[pageId]) ?? cards[0];
-  const activeIndex = cards.indexOf(active);
+  const active = displayedCards.find(card => pageId && card.id === selection[pageId]) ?? displayedCards[0];
+  const activeIndex = displayedCards.indexOf(active);
   const activeDescriptor = catalog.find(item => item.id === active?.metric);
   const pickerCard = picker?.mode === 'change' ? cards.find(card => card.id === picker.cardId) : undefined;
   const connected = connection === 'ready';
   const phoneOnline = connected && agent?.connected;
   const phoneScreen = phoneOnline ? agent?.screen : null;
-  const canvas = page?.canvas ?? defaultPageCanvas(view);
   const upgradeRequired = phoneOnline && agent?.panelProtocol != null
     && !!draft && agent.panelProtocol < panelProtocol;
   const dirty = !!draft && isDirty(draft);
@@ -219,13 +222,14 @@ function Editor() {
   }
 
   function removeCard(id: string) {
-    const index = cards.findIndex(card => card.id === id);
-    setSelectedId(cards[index + 1]?.id ?? cards[index - 1]?.id);
+    const index = displayedCards.findIndex(card => card.id === id);
+    setSelectedId(displayedCards[index + 1]?.id ?? displayedCards[index - 1]?.id);
     changeCards(current => current.filter(card => card.id !== id));
   }
 
   function reorderCard(id: string, to: number) {
-    changeCards(current => moveCard(current, current.findIndex(card => card.id === id), to));
+    if (responsive && pageId) commit(current => moveResponsiveCard(current, view, pageId, id, to), view);
+    else changeCards(current => moveCard(current, current.findIndex(card => card.id === id), to));
   }
 
   function setPositioned(enabled: boolean) {
@@ -363,7 +367,7 @@ function Editor() {
               onDashboardChange={settings => commit(current => editDashboardRotation(current, view, settings), view)}
               onPageChange={(id, changes) => commit(current => editPageRotation(current, view, id, changes), view)} />}
           </div>
-          <CardList key={pageId} cards={cards} catalog={catalog} selected={active?.id} onSelect={setSelectedId}
+          <CardList key={pageId} cards={displayedCards} catalog={catalog} selected={active?.id} onSelect={setSelectedId}
             onAdd={() => setPicker({ mode: 'add' })} onReorder={reorderCard} disabled={!draft} />
         </aside>
         <section className="preview" aria-label="Предпросмотр">
@@ -385,12 +389,12 @@ function Editor() {
             </label>
             <div className="preview-setting placement-setting">
               <label>Размещение
-                <select disabled={!cards.length} value={positioned ? 'free' : 'auto'}
+                <select disabled={!cards.length || responsive} value={positioned ? 'free' : 'auto'}
                   onChange={event => setPositioned(event.currentTarget.value === 'free')}>
                   <option value="auto">Автоматическое</option><option value="free">Свободное</option>
                 </select>
               </label>
-              {positioned && <div className="placement-controls" role="group" aria-label="Сетка размещения">
+              {positioned && !responsive && <div className="placement-controls" role="group" aria-label="Сетка размещения">
                 <label><input type="checkbox" checked={showGrid} onChange={event => setShowGrid(event.currentTarget.checked)} />Сетка</label>
                 <label title="Шаг привязки при перемещении и изменении размера — 2,5 %">
                   <input type="checkbox" checked={snap} onChange={event => setSnap(event.currentTarget.checked)} />Привязка
@@ -407,6 +411,7 @@ function Editor() {
           <EditorPreviewScreen view={view} phone={phoneScreen}>
             {draft ? <Dashboard key={pageId} cards={cards} catalog={catalog} published={publishedCards}
               canvas={canvas} onCanvasWarnings={warnAboutCanvas}
+              responsiveOrder={page?.responsiveOrder} onResponsiveReorder={responsive ? reorderCard : undefined}
               monitoring={draft.saved.monitoring}
               metrics={connected ? agent?.metrics ?? null : null} media={connected ? agent?.media ?? null : null}
               selected={active?.id} onSelect={setSelectedId} landscape={landscape}
@@ -418,7 +423,7 @@ function Editor() {
           </div>
         </section>
         <Inspector key={pageId} pages={pages} pageId={pageId} card={active} descriptor={activeDescriptor} processInput={processInput}
-          canRemove={cards.length > 0} index={activeIndex} count={cards.length}
+          canRemove={cards.length > 0} index={activeIndex} count={cards.length} responsive={responsive}
           onRectChange={updateRect} onEditStart={() => { editGroup.current.active = ++editGroup.current.count; }}
           onEditEnd={() => { editGroup.current.active = undefined; }}
           onChooseMetric={cardId => setPicker({ mode: 'change', cardId })} onChange={updateCard} onMove={reorderCard} onRemove={removeCard} />
@@ -503,15 +508,16 @@ function CardList({ cards, catalog, selected, onSelect, onAdd, onReorder, disabl
   </section>;
 }
 
-function Inspector({ card, descriptor, pages, pageId, processInput, canRemove, index, count, onChooseMetric, onChange,
+function Inspector({ card, descriptor, pages, pageId, processInput, canRemove, index, count, responsive, onChooseMetric, onChange,
   onRectChange, onEditStart, onEditEnd, onMove, onRemove }: {
   card?: Card; descriptor?: MetricDescriptor; pages: Page[]; pageId?: string; processInput: Ref<HTMLInputElement>;
-  canRemove: boolean; index: number; count: number; onChooseMetric: (id: string) => void;
+  canRemove: boolean; index: number; count: number; responsive: boolean; onChooseMetric: (id: string) => void;
   onChange: (id: string, update: Partial<Omit<Card, 'id'>>, grouped?: boolean) => void;
   onRectChange: (id: string, key: keyof Rect, value: number) => void;
   onEditStart: () => void; onEditEnd: () => void;
   onMove: (id: string, index: number) => void; onRemove: (id: string) => void;
 }) {
+  const showRect = !responsive && !!card?.rect;
   const name = card?.process ?? '';
   const invalidName = !isProcessName(name);
   return <section className="workspace-side inspector" aria-labelledby="inspector-title">
@@ -560,13 +566,13 @@ function Inspector({ card, descriptor, pages, pageId, processInput, canRemove, i
         onChange={event => onChange(card.id, { bar: event.target.checked })} /><span className="toggle" aria-hidden="true" /></label>}
       {descriptor?.chartable && <label className="toggle-row">График истории<input type="checkbox" checked={!!card.chart}
         onChange={event => onChange(card.id, { chart: event.target.checked })} /><span className="toggle" aria-hidden="true" /></label>}
-      {card.rect && <RectInspector key={card.id} rect={card.rect} onChange={(key, value) => onRectChange(card.id, key, value)} />}
-      <div className="reorder-row"><span>{card.rect ? 'Слой' : 'Порядок'}</span><div>
-        <button type="button" className="icon-button" title={card.rect ? 'На слой назад' : 'Переместить выше'}
-          aria-label={card.rect ? 'На слой назад' : 'Переместить выше'} disabled={index <= 0}
+      {!responsive && card.rect && <RectInspector key={card.id} rect={card.rect} onChange={(key, value) => onRectChange(card.id, key, value)} />}
+      <div className="reorder-row"><span>{showRect ? 'Слой' : 'Порядок'}</span><div>
+        <button type="button" className="icon-button" title={showRect ? 'На слой назад' : 'Переместить выше'}
+          aria-label={showRect ? 'На слой назад' : 'Переместить выше'} disabled={index <= 0}
           onClick={() => onMove(card.id, index - 1)}><Icon name="arrowUp" size={16} /></button>
-        <button type="button" className="icon-button" title={card.rect ? 'На слой вперёд' : 'Переместить ниже'}
-          aria-label={card.rect ? 'На слой вперёд' : 'Переместить ниже'} disabled={index >= count - 1}
+        <button type="button" className="icon-button" title={showRect ? 'На слой вперёд' : 'Переместить ниже'}
+          aria-label={showRect ? 'На слой вперёд' : 'Переместить ниже'} disabled={index >= count - 1}
           onClick={() => onMove(card.id, index + 1)}><Icon name="arrowDown" size={16} /></button>
       </div></div>
       <button type="button" className="button delete-button" disabled={!canRemove}
