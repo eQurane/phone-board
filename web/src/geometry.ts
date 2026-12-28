@@ -79,3 +79,22 @@ export function arrangeCards(cards: Card[], landscape: boolean): Card[] {
     return { ...card, rect };
   });
 }
+
+// The automatic grid uses equal tracks, including on a partially filled last row.
+export function positionAutomaticCards(cards: Card[], landscape: boolean, width: number, height: number): Card[] {
+  if (!cards.length || cards[0].rect) return cards;
+  const columns = Math.min(cards.length, landscape ? 3 : 2);
+  const rows = Math.ceil(cards.length / columns);
+  const gutter = Math.min(10, width * .02, height * .02);
+  const cellWidth = (width - (columns - 1) * gutter) / columns;
+  const cellHeight = (height - (rows - 1) * gutter) / rows;
+  return cards.map((card, index) => {
+    const left = index % columns * (cellWidth + gutter);
+    const top = Math.floor(index / columns) * (cellHeight + gutter);
+    const x = Math.round(left / width * extent);
+    const y = Math.round(top / height * extent);
+    const w = Math.round((left + cellWidth) / width * extent) - x;
+    const h = Math.round((top + cellHeight) / height * extent) - y;
+    return { ...card, rect: clampRect({ x, y, w, h }) };
+  });
+}

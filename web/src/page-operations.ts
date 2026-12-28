@@ -1,5 +1,7 @@
-import { countUnavailableNavigationTargets } from './navigation-cards.ts';
+import { arrangeCards, positionAutomaticCards } from './geometry.ts';
+import { adaptNavigationForPageCopy, countUnavailableNavigationTargets } from './navigation-cards.ts';
 import { editDashboard, isId, isPageName, moveCard, pageLimit, type Card, type Draft, type Page, type ViewOrientation } from './model.ts';
+import { defaultPageCanvas } from './page-canvas.ts';
 import { cardsInResponsiveOrder } from './responsive-layout.ts';
 
 export function moveResponsiveCard(draft: Draft, view: ViewOrientation, pageId: string, cardId: string, to: number): Draft {
@@ -46,6 +48,29 @@ export function clonePage(source: Page, id: string, cardId: (card: Card) => stri
   }
   if (copy.responsiveOrder) copy.responsiveOrder = copy.responsiveOrder.map(oldId => copiedIds.get(oldId)!);
   return copy;
+}
+
+export type PageCopyMode = 'adapt' | 'relative' | 'keepCanvas';
+
+export function copyPageToOrientation(source: Page, view: ViewOrientation, mode: PageCopyMode,
+  destinationPages: readonly Page[], id: string, cardId: (card: Card) => string): Page {
+  const copy = adaptNavigationForPageCopy(clonePage(source, id, cardId), destinationPages);
+  const originalCanvas = source.canvas ?? defaultPageCanvas(view);
+  const target = view === 'portrait' ? 'landscape' : 'portrait';
+  const { width, height } = defaultPageCanvas(target);
+  const canvas = mode === 'keepCanvas' ? { ...originalCanvas, mode: 'fit' as const }
+    : { ...originalCanvas, width, height };
+
+  if (mode === 'adapt') {
+    // Automatic cards already use the target orientation's grid.
+    const cards = copy.cards[0]?.rect
+      ? arrangeCards(copy.cards.map(({ rect, ...card }) => card), target === 'landscape') : copy.cards;
+    return { ...copy, cards, canvas };
+  }
+
+  // Rects are normalized to the canvas, so reusing them preserves the proportions.
+  const cards = positionAutomaticCards(copy.cards, view === 'landscape', originalCanvas.width, originalCanvas.height);
+  return { ...copy, cards, canvas };
 }
 
 export function insertPage(draft: Draft, view: ViewOrientation, page: Page, afterId?: string): Draft {
