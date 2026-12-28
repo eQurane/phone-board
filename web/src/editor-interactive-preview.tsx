@@ -67,4 +67,3 @@ export function EditorInteractivePreview({ dashboard, initialPageId, view, catal
       landscape={view === 'landscape'} catalog={catalog} monitoring={monitoring} metrics={metrics} media={media} />
   </div>;
 }
-
