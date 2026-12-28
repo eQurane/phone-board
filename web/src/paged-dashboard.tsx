@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type PointerEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties, type PointerEvent } from 'react';
 import { Dashboard } from './dashboard';
 import type { Page } from './model';
 import { createPageSwipe, type PageTransition, type SwipePreview } from './swipe-navigation';
+import { defaultDashboardTransition, type DashboardTransition } from './transition-settings';
 import './paged-dashboard.css';
 
 export type { PageTransition } from './swipe-navigation';
@@ -32,16 +33,47 @@ type ActiveSwipe = {
   recognizer: NonNullable<ReturnType<typeof createPageSwipe>>;
   pages: readonly Page[];
   sourcePageId: string;
-  transition?: PageTransition;
-  reportTransition?: ReportTransition;
 };
 
-export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePin, onTransitionChange, ...dashboard }:
-  PageSelection & Omit<ComponentProps<typeof Dashboard>, 'cards' | 'navigation' | 'canvas'> & { onTransitionChange?: ReportTransition }) {
+type AnimatedTransition = PageTransition & DashboardTransition;
+type DisplayedSelection = {
+  pages: readonly Page[];
+  page: Page;
+  swipeTargetId?: string;
+  animation?: AnimatedTransition;
+};
+
+function pageDirection(pages: readonly Page[], source: Page, target: Page): PageTransition['direction'] {
+  const from = pages.indexOf(source);
+  const to = pages.indexOf(target);
+  if (pages.length > 2 && from === pages.length - 1 && to === 0) return 'next';
+  if (pages.length > 2 && from === 0 && to === pages.length - 1) return 'previous';
+  return to > from ? 'next' : 'previous';
+}
+
+export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePin, onTransitionChange,
+  transition = defaultDashboardTransition, transitionDirection, ...dashboard }:
+  PageSelection & Omit<ComponentProps<typeof Dashboard>, 'cards' | 'navigation' | 'canvas'> & {
+    onTransitionChange?: ReportTransition;
+    transition?: DashboardTransition;
+    transitionDirection?: PageTransition['direction'];
+  }) {
   const page = pages.find(candidate => candidate.id === pageId) ?? pages[0];
   const viewport = useRef<HTMLDivElement>(null);
   const active = useRef<ActiveSwipe | null>(null);
+  const reported = useRef<{ transition: PageTransition; report: ReportTransition } | null>(null);
   const [swipe, setSwipe] = useState<SwipePreview>();
+  const [selection, setSelection] = useState<DisplayedSelection>({ pages, page });
+
+  if (selection.pages !== pages || selection.page !== page) {
+    const animation = selection.pages === pages && selection.swipeTargetId !== page.id && transition.effect !== 'none'
+      ? { ...transition, sourcePageId: selection.page.id, targetPageId: page.id,
+        direction: transitionDirection ?? pageDirection(pages, selection.page, page) }
+      : undefined;
+    // Keep the old keyed layer mounted when the parent changes the selected page.
+    setSelection({ pages, page, animation });
+    setSwipe(undefined);
+  }
 
   function endSwipe(targetPageId?: string) {
     const gesture = active.current;
@@ -49,27 +81,25 @@ export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePi
     active.current = null;
     setSwipe(undefined);
     if (viewport.current?.hasPointerCapture(gesture.pointerId)) viewport.current.releasePointerCapture(gesture.pointerId);
-    if (targetPageId) onPageSelect(targetPageId);
-    if (gesture.transition) gesture.reportTransition?.(null);
+    if (targetPageId) {
+      setSelection(current => ({ ...current, swipeTargetId: targetPageId }));
+      onPageSelect(targetPageId);
+    }
   }
 
   useLayoutEffect(() => {
     if (active.current && (active.current.pages !== pages || active.current.sourcePageId !== page.id)) endSwipe();
   });
-  useEffect(() => () => {
-    const gesture = active.current;
-    if (gesture?.transition) gesture.reportTransition?.(null);
-  }, []);
 
   function start(event: PointerEvent<HTMLDivElement>) {
-    if (!event.isPrimary || event.button !== 0 || active.current) return;
+    if (!event.isPrimary || event.button !== 0 || active.current || selection.animation) return;
     if (event.target instanceof Element && event.target.closest(
       'button, input, select, textarea, a[href], label, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="slider"]',
     )) return;
 
     const recognizer = createPageSwipe(pages, page.id, event, event.currentTarget.getBoundingClientRect().width);
     if (!recognizer) return;
-    active.current = { pointerId: event.pointerId, recognizer, pages, sourcePageId: page.id, reportTransition: onTransitionChange };
+    active.current = { pointerId: event.pointerId, recognizer, pages, sourcePageId: page.id };
     if (event.pointerType === 'mouse') event.currentTarget.setPointerCapture(event.pointerId);
   }
 
@@ -83,13 +113,7 @@ export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePi
     const preview = gesture.recognizer.move(event);
     if (!preview) return;
     if (!event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.setPointerCapture(event.pointerId);
-
     setSwipe(preview);
-    const { sourcePageId, targetPageId, direction } = preview;
-    if (gesture.transition?.targetPageId !== targetPageId || gesture.transition.direction !== direction) {
-      gesture.transition = { sourcePageId, targetPageId, direction };
-      gesture.reportTransition?.(gesture.transition);
-    }
   }
 
   function finish(event: PointerEvent<HTMLDivElement>, complete: boolean) {
@@ -103,10 +127,49 @@ export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePi
     onPageSelect(id);
   }
 
-  const target = swipe?.sourcePageId === page.id ? pages.find(candidate => candidate.id === swipe.targetPageId) : undefined;
-  const layers = [{ page, offset: target && swipe ? swipe.offset : 0, incoming: false }];
-  if (target && swipe) {
-    layers.push({ page: target, offset: swipe.offset + (swipe.direction === 'next' ? 1 : -1), incoming: true });
+  const animation = selection.animation;
+  const visibleTransition = animation ?? swipe;
+  useLayoutEffect(() => {
+    if (!visibleTransition) {
+      const previous = reported.current;
+      reported.current = null;
+      previous?.report(null);
+      return;
+    }
+    const { sourcePageId, targetPageId, direction } = visibleTransition;
+    const previous = reported.current?.transition;
+    if (previous?.sourcePageId === sourcePageId && previous.targetPageId === targetPageId
+      && previous.direction === direction) return;
+    if (onTransitionChange) {
+      const next = { sourcePageId, targetPageId, direction };
+      reported.current = { transition: next, report: onTransitionChange };
+      onTransitionChange(next);
+    }
+  });
+  useLayoutEffect(() => () => {
+    const previous = reported.current;
+    reported.current = null;
+    previous?.report(null);
+  }, []);
+
+  const source = animation ? pages.find(candidate => candidate.id === animation.sourcePageId)! : page;
+  const target = swipe ? pages.find(candidate => candidate.id === swipe.targetPageId) : undefined;
+  const layers: { page: Page; style?: CSSProperties; inert?: boolean }[] = [{ page: source }];
+  if (animation) {
+    const timing = `${animation.durationMs}ms ease-in-out both`;
+    const forward = animation.direction === 'next';
+    const outgoing = animation.effect === 'slide' ? {
+      '--page-slide-end': forward ? '-100%' : '100%', animation: `page-slide-out ${timing}`,
+    } as CSSProperties : undefined;
+    const incoming = animation.effect === 'slide' ? {
+      '--page-slide-start': forward ? '100%' : '-100%', animation: `page-slide-in ${timing}`,
+    } as CSSProperties : { animation: `page-fade-in ${timing}` };
+    layers[0] = { page: source, style: outgoing, inert: true };
+    layers.push({ page, style: incoming, inert: true });
+  } else if (swipe && target) {
+    layers[0].style = { transform: `translateX(${swipe.offset * 100}%)` };
+    const targetOffset = swipe.offset + (swipe.direction === 'next' ? 1 : -1);
+    layers.push({ page: target, inert: true, style: { transform: `translateX(${targetOffset * 100}%)` } });
   }
 
   return <div className={pages.length > 1 ? 'paged-dashboard has-pages' : 'paged-dashboard'}>
@@ -115,9 +178,13 @@ export function PagedDashboard({ pages, pageId, onPageSelect, pinned, onTogglePi
       onPointerCancel={event => finish(event, false)}
       onLostPointerCapture={event => { if (event.target === event.currentTarget) finish(event, false); }}>
       {layers.map(layer => <div className="paged-dashboard-layer" key={layer.page.id} data-page-id={layer.page.id}
-        inert={layer.incoming} style={layer.offset ? { transform: `translateX(${layer.offset * 100}%)` } : undefined}>
+        inert={layer.inert} style={layer.style} onAnimationEnd={event => {
+          if (event.target === event.currentTarget && animation?.targetPageId === layer.page.id) {
+            setSelection(current => current.animation === animation ? { ...current, animation: undefined } : current);
+          }
+        }}>
         <Dashboard {...dashboard} cards={layer.page.cards} canvas={layer.page.canvas}
-          onWorkAreaChange={layer.incoming ? undefined : dashboard.onWorkAreaChange} />
+          onWorkAreaChange={layer.page.id === page.id ? dashboard.onWorkAreaChange : undefined} />
       </div>)}
     </div>
     <PageNavigation pages={pages} pageId={page.id} onPageSelect={select} pinned={pinned} onTogglePin={onTogglePin} />

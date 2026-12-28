@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { ObserveMetric } from './dashboard';
-import { PagedDashboard } from './paged-dashboard';
+import { PagedDashboard, type PageTransition } from './paged-dashboard';
 import { panelPageSelection } from './panel-page-selection';
 import type { ObserveSpectrum } from './media-cards';
 import { mediaCommands, type CommandError } from './media-commands';
@@ -20,6 +20,7 @@ declare global {
 
 const landscapeQuery = window.matchMedia('(orientation: landscape)');
 let snapshot: {
+  transitionDirection?: PageTransition['direction'];
   layout: Layout | null; view: ViewOrientation; metrics: Metrics | null; media: MediaState | null; errors: ReadonlyMap<string, CommandError>;
 } = {
   layout: null, view: landscapeQuery.matches ? 'landscape' : 'portrait', metrics: null, media: null, errors: new Map(),
@@ -233,12 +234,16 @@ function selectPage(id: string, source: 'manual' | 'rotation' = 'manual') {
   const previous = cardsForView(layout, view, pageIds[view]);
   const errors = keepMediaFeedback(previous, cardsForView(layout, view, id));
   remember(view, id);
-  snapshot = { ...snapshot, errors };
+  snapshot = { ...snapshot, errors, transitionDirection: source === 'rotation' ? 'next' : undefined };
   syncRotation();
   if (source === 'manual') rotation.manualNavigation();
   syncVisibility();
   syncSpectrum();
   notify();
+}
+
+function reportTransition(transition: PageTransition | null) {
+  rotation.setTransitioning(transition !== null);
 }
 
 function reportWorkArea({ width, height }: ScreenSize) {
@@ -250,13 +255,14 @@ function reportWorkArea({ width, height }: ScreenSize) {
 }
 
 function Panel() {
-  const { layout, view, metrics, media, errors } = useSyncExternalStore(subscribe, () => snapshot);
+  const { layout, view, metrics, media, errors, transitionDirection } = useSyncExternalStore(subscribe, () => snapshot);
   const controls = window.PhoneBox ? { send, observeSpectrum, errors } : undefined;
   const dashboard = layout?.dashboards[view];
   const pinned = rotation.isPinned();
   return <main className="panel-screen">
     {layout && dashboard && <PagedDashboard key={view} pages={dashboard.pages} pageId={pageForView(layout, view, pageIds[view]).id}
-      onPageSelect={id => selectPage(id)} pinned={pinned}
+      onPageSelect={id => selectPage(id)} pinned={pinned} transition={dashboard.transition}
+      transitionDirection={transitionDirection} onTransitionChange={reportTransition}
       onTogglePin={dashboard.rotation?.enabled || pinned ? togglePin : undefined} landscape={view === 'landscape'}
       monitoring={layout.monitoring} metrics={metrics} media={media}
       mediaControls={controls} observeMetric={observeMetric} onWorkAreaChange={reportWorkArea} />}

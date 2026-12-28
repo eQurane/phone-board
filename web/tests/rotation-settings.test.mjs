@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  editDashboardRotation, editPageRotation, isDirty, isLayout, layoutForPublication,
+  editDashboardRotation, editDashboardTransition, editPageRotation, isDirty, isLayout, layoutForPublication,
   receiveLayout, recordEdit, travelHistory,
 } from '../src/model.ts';
 import { addPage } from '../src/page-operations.ts';
@@ -69,4 +69,39 @@ test('rejects malformed rotation options and display times outside the supported
     invalid.dashboards.portrait.rotation = rotation;
     assert.equal(isLayout(invalid), false);
   }
+});
+
+test('publishes and restores independent page effects and supported durations', () => {
+  const initial = receiveLayout(null, layout);
+  const portrait = editDashboardTransition(initial, 'portrait', { effect: 'slide', durationMs: 100 });
+  const edited = editDashboardTransition(portrait, 'landscape', { effect: 'none', durationMs: 2000 });
+  const published = layoutForPublication(edited);
+  assert.ok(isDirty(edited));
+  assert.ok(isLayout(JSON.parse(JSON.stringify(published))));
+  assert.deepEqual(published.dashboards.portrait.transition, { effect: 'slide', durationMs: 100 });
+  assert.deepEqual(published.dashboards.landscape.transition, { effect: 'none', durationMs: 2000 });
+  const defaults = editDashboardTransition(initial, 'portrait', { effect: 'fade', durationMs: 300 });
+  assert.strictEqual(defaults, initial);
+});
+
+test('rejects invalid transition options from the publication', () => {
+  for (const transition of [
+    null, {}, { effect: 'wipe', durationMs: 300 }, { effect: 'fade', durationMs: 99 },
+    { effect: 'slide', durationMs: 2001 }, { effect: 'none', durationMs: '300' },
+    { effect: 'fade', durationMs: 300.5 }, { effect: 'fade', durationMs: 300, extra: true },
+  ]) {
+    const invalid = structuredClone(layout);
+    invalid.dashboards.portrait.transition = transition;
+    assert.equal(isLayout(invalid), false);
+  }
+});
+
+test('keeps a draft transition when another editor publishes rotation settings', () => {
+  const edited = editDashboardTransition(receiveLayout(null, layout), 'portrait', { effect: 'slide' });
+  const remote = structuredClone(layout);
+  remote.version = 2;
+  remote.dashboards.portrait.rotation = { enabled: true };
+  const rebased = layoutForPublication(receiveLayout(edited, remote));
+  assert.deepEqual(rebased.dashboards.portrait.transition, { effect: 'slide', durationMs: 300 });
+  assert.deepEqual(rebased.dashboards.portrait.rotation, { enabled: true });
 });
