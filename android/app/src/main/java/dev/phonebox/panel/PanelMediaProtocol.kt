@@ -9,18 +9,23 @@ internal object PanelMediaProtocol {
     const val MAX_EVENT_LENGTH = 384 * 1024
     const val STOP_SPECTRUM = """{"type":"spectrum","visible":false}"""
     private const val MAX_REQUEST_LENGTH = 1024
+    // 24 card IDs of 47 ASCII characters plus JSON framing and the version.
+    private const val MAX_VISIBILITY_LENGTH = 1280
     private const val MAX_SAFE_INTEGER = 9_007_199_254_740_991L
     private const val SPECTRUM_TAG: Byte = 1
     private const val SPECTRUM_BINS = 32
-    private const val MAX_VISIBLE_CARDS = 12
+    private const val MAX_VISIBLE_CARDS = 24
     private val cardId = Regex("[A-Za-z0-9-]{1,47}")
 
     fun request(text: String): String? {
         return parseRequest(text)?.let(::request)
     }
 
-    fun parseRequest(text: String): JSONObject? =
-        if (text.length > MAX_REQUEST_LENGTH) null else parse(text)
+    fun parseRequest(text: String): JSONObject? {
+        if (text.length > MAX_VISIBILITY_LENGTH) return null
+        val request = parse(text) ?: return null
+        return request.takeIf { text.length <= MAX_REQUEST_LENGTH || it.opt("type") == "visibility" }
+    }
 
     fun request(request: JSONObject): String? {
         return when (request.opt("type")) {
@@ -51,7 +56,8 @@ internal object PanelMediaProtocol {
         val cards = layout.firstPageCards(landscape)
         for (index in 0 until cards.length()) {
             val card = cards.getJSONObject(index)
-            if (!card.getString("metric").startsWith("media.")) ids.put(card.getString("id"))
+            val metric = card.getString("metric")
+            if (!metric.startsWith("media.") && metric != "navigation.button") ids.put(card.getString("id"))
         }
         return visibilityMessage(layout.version, true, ids)
     }

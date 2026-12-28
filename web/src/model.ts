@@ -431,9 +431,16 @@ export function metricKey(card: Card): string {
 }
 
 export function panelVisibility(layout: Layout, visible: boolean, intersecting: ReadonlySet<string>,
-  view: ViewOrientation = 'portrait', pageId?: string): Extract<PanelRequest, { type: 'visibility' }> {
-  const cards = visible ? cardsForView(layout, view, pageId).filter(card => isMonitoredMetric(card.metric) && intersecting.has(card.id)) : [];
-  return { type: 'visibility', version: layout.version, visible, cards: cards.slice(0, cardLimit).map(card => card.id) };
+  view: ViewOrientation = 'portrait', pageId?: string, otherPageId?: string): Extract<PanelRequest, { type: 'visibility' }> {
+  const cards = new Set<string>();
+  if (visible) {
+    const page = pageForView(layout, view, pageId);
+    const other = layout.dashboards[view].pages.find(candidate => candidate.id === otherPageId);
+    for (const card of other && other !== page ? [...page.cards, ...other.cards] : page.cards) {
+      if (isMonitoredMetric(card.metric) && intersecting.has(card.id)) cards.add(card.id);
+    }
+  }
+  return { type: 'visibility', version: layout.version, visible, cards: [...cards] };
 }
 
 export function descriptorLabel(descriptor: MetricDescriptor): string {

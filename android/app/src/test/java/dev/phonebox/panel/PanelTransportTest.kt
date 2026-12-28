@@ -112,12 +112,18 @@ class PanelTransportTest {
             val ack = next("ack")
             assertEquals(5, ack.getInt("id"))
             assertFalse(ack.getBoolean("ok"))
+            fun cardId(view: String, page: Int, card: Int) = "$view-$page-$card-".padEnd(47, 'x')
             fun makeDashboard(prefix: String): JSONObject {
                 val pages = JSONArray()
                 repeat(32) { page ->
                     val cards = JSONArray()
                     repeat(12) { card ->
-                        cards.put(JSONObject().put("id", "$prefix-$page-$card").put("metric", "cpu")
+                        val metric = when {
+                            prefix == "portrait" && page == 0 && card == 11 -> "ram.free"
+                            prefix == "portrait" && page == 1 && card == 11 -> "ram.total"
+                            else -> "cpu"
+                        }
+                        cards.put(JSONObject().put("id", cardId(prefix, page, card)).put("metric", metric)
                             .put("label", "Загрузка процессора").put("color", "#70e3ba").put("bar", true))
                     }
                     pages.put(JSONObject().put("id", "$prefix-$page").put("name", "Страница "+(page + 1)).put("cards", cards))
@@ -136,9 +142,24 @@ class PanelTransportTest {
                 repeat(pages.length()) { page ->
                     val cards = pages.getJSONObject(page).getJSONArray("cards")
                     assertEquals(12, cards.length())
-                    assertEquals("$view-$page-11", cards.getJSONObject(11).getString("id"))
+                    assertEquals(cardId(view, page, 11), cards.getJSONObject(11).getString("id"))
                 }
             }
+            val transitionIds = JSONArray()
+            val portraitPages = dashboards.getJSONObject("portrait").getJSONArray("pages")
+            for (index in 0..1) {
+                val cards = portraitPages.getJSONObject(index).getJSONArray("cards")
+                for (card in 0 until cards.length()) transitionIds.put(cards.getJSONObject(card).getString("id"))
+            }
+            assertEquals(24, transitionIds.length())
+            val transition = JSONObject().put("type", "visibility").put("version", full.version)
+                .put("visible", true).put("cards", transitionIds)
+            assertTrue(transition.toString().length > 1024)
+            assertTrue(ws.send(requireNotNull(PanelMediaProtocol.request(transition.toString()))))
+            val values = generateSequence { next("metrics").getJSONObject("metrics").getJSONObject("values") }
+                .take(5).first { it.getJSONObject("ram.free").optDouble("value") > 0 &&
+                    it.getJSONObject("ram.total").optDouble("value") > 0 }
+            assertTrue(values.getJSONObject("cpu").getDouble("value") in 0.0..100.0)
             verifyScreenReports(transport, ws) { admin("state") }
             val wrong = PanelTransport(Pairing(pair.token, byteArrayOf(0)), port)
             try {

@@ -34,6 +34,10 @@ const STORAGE: Error = (
     StatusCode::INTERNAL_SERVER_ERROR,
     "Ошибка сохранения в SQLite",
 );
+const MAX_REQUEST_BYTES: usize = 1024;
+// 24 card IDs of 47 ASCII characters plus JSON framing and the version.
+const MAX_VISIBILITY_BYTES: usize = 1280;
+const MAX_VISIBLE_CARDS: usize = 24;
 
 pub struct Pending {
     hash: String,
@@ -397,8 +401,12 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
             r=socket.recv()=>match r{
                 Some(Ok(Message::Pong(_)))=>{pong=Instant::now();None},
                 Some(Ok(Message::Ping(_)))=>None,
-                Some(Ok(Message::Text(text))) if panel_protocol>=3 && text.len()<=1024=>{
-                    match serde_json::from_str::<Input>(&text) {
+                Some(Ok(Message::Text(text))) if panel_protocol>=3 && text.len()<=MAX_VISIBILITY_BYTES=>{
+                    let input = serde_json::from_str::<Input>(&text);
+                    if text.len() > MAX_REQUEST_BYTES && !matches!(input, Ok(Input::Visibility{..})) {
+                        break;
+                    }
+                    match input {
                         Ok(Input::Screen{screen})=>{
                             if panel_protocol >= 6 && screen.valid() {
                                 let mut s=app.data.lock().await;
@@ -412,7 +420,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
                             if *generation.borrow()!=id {break}
                             let count=cards.len();
                             let ids=cards.into_iter().collect::<std::collections::BTreeSet<_>>();
-                            if s.layout.version==shown && count==ids.len() && count<=12 &&
+                            if s.layout.version==shown && count==ids.len() && count<=MAX_VISIBLE_CARDS &&
                                 ids.iter().all(|key|s.layout.all_cards().any(|c|c.id==*key && !c.is_navigation())){
                                 let last=s.viewport.take().unwrap_or_default();
                                 s.viewport=Some(crate::schedule::Viewport{visible,cards:if visible{ids}else{last.cards}});

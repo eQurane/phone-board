@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Icon, metricIcon, type IconName } from './icons';
 import type { CommandError } from './media-commands';
 import { formatMediaTime, type Card, type MediaCommand, type MediaMetric, type MediaPlayer, type MediaState, type MixerChannel } from './model';
 import './media-cards.css';
 
-export type ObserveSpectrum = (element: HTMLCanvasElement, draw: (bins: number[]) => void) => () => void;
+export type ObserveSpectrum = (element: HTMLElement, draw: (bins: number[]) => void) => () => void;
 export type MediaControls = {
   send: (cardId: string, command: MediaCommand) => void;
   observeSpectrum: ObserveSpectrum;
@@ -163,12 +163,13 @@ function Spectrum({ color, observe, connected, preview }: {
   const plot = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!observe || !plot.current || !canvas.current) return;
     const container = plot.current;
     const element = canvas.current;
+    const card = element.closest('article');
     const context = element.getContext('2d');
-    if (!context) return;
+    if (!card || !context) return;
     let bins: number[] = [];
     let frame = 0;
     let width = 0;
@@ -211,7 +212,7 @@ function Spectrum({ color, observe, connected, preview }: {
       schedule();
     });
     resize.observe(element);
-    const disconnect = observe(element, next => { bins = next; schedule(); });
+    const disconnect = observe(card, next => { bins = next; schedule(); });
 
     return () => {
       resize.disconnect();
