@@ -149,6 +149,35 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
             }
         }
 
+        private fun checkWidget(widget: JSONObject) {
+            checkId(widget, mutableSetOf())
+            if (widget.getInt("width") !in 1..8192 || widget.getInt("height") !in 1..8192 ||
+                widget.getString("name").isBlank() || widget.opt("mode") !in setOf(null, "fit", "stretch", "responsive")
+            ) throw JSONException("Invalid widget")
+            val layers = widget.getJSONArray("layers")
+            val ids = mutableSetOf<String>()
+            val containers = mutableSetOf<String>()
+            val parents = mutableMapOf<String, String>()
+            for (i in 0 until layers.length()) {
+                val layer = layers.getJSONObject(i)
+                val id = checkId(layer, ids)
+                if (layer.getInt("w") !in 1..8192 || layer.getInt("h") !in 1..8192 ||
+                    layer.optJSONArray("open") == null ||
+                    listOf("hidden", "locked", "clip", "wrap").any { layer.has(it) && layer.opt(it) !is Boolean }
+                ) throw JSONException("Invalid widget layer")
+                if (layer.getString("kind") in setOf("group", "row", "column")) containers.add(id)
+                if (layer.has("parent")) parents[id] = layer.getString("parent")
+            }
+            for (id in parents.keys) {
+                var depth = 0
+                var parent = parents[id]
+                while (parent != null) {
+                    if (parent !in containers || ++depth > 64) throw JSONException("Invalid widget tree")
+                    parent = parents[parent]
+                }
+            }
+        }
+
         private fun checkCards(
             cards: JSONArray, seen: MutableSet<String>, allowEmpty: Boolean,
             pageIds: Set<String>? = null, supportsDiscord: Boolean = false,
@@ -160,18 +189,8 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
                 if (card.opt("metric") !is String || card.opt("label") !is String ||
                     card.opt("color") !is String || card.opt("bar") !is Boolean) throw JSONException("Invalid card")
                 if (card.getString("metric") == "widget") {
-                    val widget = card.getJSONObject("widget")
-                    checkId(widget, mutableSetOf())
-                    if (pageIds == null || widget.getInt("width") !in 1..8192 || widget.getInt("height") !in 1..8192 ||
-                        widget.getString("name").isBlank()) throw JSONException("Invalid widget")
-                    val layers = widget.getJSONArray("layers")
-                    val ids = mutableSetOf<String>()
-                    for (i in 0 until layers.length()) {
-                        val layer = layers.getJSONObject(i)
-                        checkId(layer, ids)
-                        if (layer.getInt("w") !in 1..8192 || layer.getInt("h") !in 1..8192 ||
-                            layer.optJSONArray("open") == null) throw JSONException("Invalid widget layer")
-                    }
+                    if (pageIds == null) throw JSONException("Missing pages for widget")
+                    checkWidget(card.getJSONObject("widget"))
                 } else if (card.getString("metric") !in readyCards || card.has("widget") || card.has("overrides")) {
                     throw JSONException("Unsupported card")
                 }

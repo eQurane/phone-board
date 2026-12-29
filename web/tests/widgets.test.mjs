@@ -1,10 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isDirty, isLayout, layoutForPublication, receiveLayout, recordEdit, panelVisibility } from '../src/model.ts';
+import { isDirty, isLayout, layoutForPublication, receiveLayout, recordEdit, panelVisibility, travelHistory, editCards } from '../src/model.ts';
 import * as widgets from '../src/widgets.ts';
 
 const title = { id:'title', kind:'text', text:'GPU', x:10,y:0,w:180,h:32, color:'#eeeeee',open:['text','color'] };
 const widget = { id:'gpu-kit', name:'Датчик', width:320,height:180, layers:[title] };
+test('a responsive publication accepts nested layers but rejects invalid trees and dimensions', () => {
+  const row = {...title, id:'row', kind:'row', open:[], gap:8, widthMode:'fill', alignX:'between'};
+  const group = {...row, id:'box', kind:'group', parent:'row', locked:true, rotation:-30};
+  const value = {...title, parent:'box', opacity:0.6, hidden:true, heightMode:'hug'};
+  const sample = {...widget, mode:'responsive', layers:[value, group, row]};
+  assert.ok(widgets.validWidget(sample));
+  assert.equal(widgets.validWidget({...sample, mode:'page'}),false);
+  for (const patch of [{parent:'box'}, {parent:'unknown'}, {parent:'title'}, {gap:-1}, {hidden:1},
+    {widthMode:'auto'}, {alignY:'left'}, {opacity:2}, {rotation:Infinity}, {minH:24,maxH:12}]) {
+    assert.equal(widgets.validWidget({...sample, layers:[value,group,{...row,...patch}]}),false,JSON.stringify(patch));
+  }
+});
 const page = (id,cards) => ({id, name:id, cards, responsiveOrder:cards.map(c=>c.id)});
 function draft() {
   const small = {...widgets.widgetCard(widget), overrides:{'title:text':'Мой GPU','title:color':'#ff0000'}};
@@ -29,6 +41,21 @@ test('saving in both orientations removes only withdrawn overrides and leaves pu
   assert.equal(widgets.resolveLayer(card.widget.layers[0],card.overrides).text,'Мой GPU');
   assert.equal(layout.dashboards.landscape.pages[0].cards[0].widget.layers[0].color,'#123456');
   assert.equal(initial.saved.dashboards.portrait.pages[0].cards[0].widget.layers[0].color,'#eeeeee');
+});
+
+test('saving a linked widget leaves page undo and redo focused on page edits',()=>{
+  const updated = {...widget, mode:'stretch'};
+  const pageEdit = recordEdit({draft:draft(),past:[],future:[]}, current =>
+    editCards(current,'portrait',cards=>cards.map(card=>({...card,rect:{x:10,y:15,w:300,h:200}}))));
+  const saved = widgets.syncWidget(pageEdit,updated);
+  const undo = travelHistory(saved,'undo');
+  const card = state => state.draft.dashboards.portrait.pages[0].cards[0];
+  assert.equal(card(undo).rect,undefined);
+  assert.equal(card(undo).widget.mode,'stretch');
+  const redo = travelHistory(widgets.syncWidget(undo,{...widget,mode:'responsive'}),'redo');
+  assert.equal(card(redo).rect.x,10);
+  assert.equal(card(redo).widget.mode,'responsive');
+  assert.equal(redo.draft.saved.dashboards.portrait.pages[0].cards[0].widget.mode,undefined);
 });
 
 test('replace all instances or remove them, including Responsive order, without touching duplicates',()=>{

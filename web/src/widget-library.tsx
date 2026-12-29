@@ -61,9 +61,9 @@ export function Publications({ client, onClose, commit }: Actions) {
   </dialog>;
 }
 
-export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, onChoose, onAdd, onClose, commit }: Actions & {
+export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, onChoose, onAdd, onClose, commit, onSaved }: Actions & {
   draft: Draft; catalog: MetricDescriptor[]; ready: MetricDescriptor[]; metrics: Metrics | null; adding: boolean;
-  onChoose: (metric: MetricDescriptor) => void; onAdd: (widget: Widget) => void;
+  onChoose: (metric: MetricDescriptor) => void; onAdd: (widget: Widget) => void; onSaved: (widget: Widget) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [library, setLibrary] = useState<Library>();
@@ -96,7 +96,8 @@ export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, 
     try {
       setLibrary(await client.saveLibrary(next));
       if (change) {
-        commit(current => planChange(current, change.id, change.widget).draft);
+        if (change.widget?.id === change.id) onSaved(change.widget);
+        else commit(current => planChange(current, change.id, change.widget).draft);
         edit(undefined);
         remove(undefined);
         setFilter('mine');
@@ -137,7 +138,8 @@ export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, 
   if (sort === 'count') visible.sort((a,b) => (counts.get(b.id) ?? 0) - (counts.get(a.id) ?? 0));
 
   return <dialog ref={ref} className={'widget-dialog' + (editing ? ' fullscreen' : '')} aria-label="Библиотека виджетов"
-    onClose={onClose} onCancel={e => {
+    onClose={e => { if (e.target === e.currentTarget) onClose(); }} onCancel={e => {
+      if (e.target !== e.currentTarget) return;
       if (editing || deleting || busy) e.preventDefault();
       if (!busy && deleting) remove(undefined);
     }}>

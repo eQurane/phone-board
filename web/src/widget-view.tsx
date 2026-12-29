@@ -1,16 +1,19 @@
-import type { PointerEvent } from 'react';
-import { defaultMonitoring, monitoringRule, type MetricReading, type Metrics, type Monitoring } from './model';
-import { historyPath, presentation, resolveLayer, type Layer, type Overrides, type Widget } from './widgets';
+import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { defaultMonitoring, type MetricReading, type Metrics, type Monitoring } from './model';
+import { layoutWidget, widgetFontSize, widgetReading, widgetTextWidth, widgetViewport } from './widget-layout';
+import { historyPath, isContainer, presentation, resolveLayer, type Layer, type Overrides, type Widget } from './widgets';
 
-function Shape({ layer, reading, minutes }: { layer: Layer; reading?: MetricReading; minutes: number }) {
+function Shape({ layer, reading, minutes, fontSize }: { layer: Layer; reading?: MetricReading; minutes: number; fontSize: number }) {
   const { kind, w, h } = layer;
   const { color, text, fraction } = presentation(layer, reading);
   const size = Math.min(w, h);
+  const textWidth = layer.widthMode === 'hug' ? widgetTextWidth(text, fontSize) : 0;
   const label = <text x={0} y={h / 2} dominantBaseline="central" fill={color}
-    fontSize={layer.font ?? Math.min(h * .78, 24)} fontWeight={kind === 'value' ? 600 : 500}>{text}</text>;
+    fontSize={fontSize} fontWeight={kind === 'value' ? 600 : 500}
+    textLength={textWidth || undefined} lengthAdjust={textWidth ? 'spacingAndGlyphs' : undefined}>{text}</text>;
   switch (kind) {
     case 'text': case 'value': return label;
-    case 'background': case 'rect': return <rect width={w} height={h} fill={color} />;
+    case 'background': case 'rect': return <rect width={w} height={h} rx={layer.radius} fill={color} />;
     case 'circle': return <circle cx={w / 2} cy={h / 2} r={size / 2} fill={color} />;
     case 'line': return <line x1="0" y1="0" x2={w} y2={h} stroke={color} strokeWidth="2" />;
     case 'chart': {
@@ -38,25 +41,65 @@ function Shape({ layer, reading, minutes }: { layer: Layer; reading?: MetricRead
       : <rect width={w} height={h * fraction} y={h * (1 - fraction)} />}</g>;
 }
 
-export function WidgetView({ widget, overrides, metrics, monitoring = defaultMonitoring, selected, onDrag }: {
+export function WidgetView({ widget, overrides, metrics, monitoring = defaultMonitoring, editing = false }: {
   widget: Widget; overrides?: Overrides; metrics?: Metrics | null; monitoring?: Monitoring;
-  selected?: string; onDrag?: (event: PointerEvent<SVGGElement>, layer: Layer) => void;
+  editing?: boolean;
 }) {
-  return <svg viewBox={`0 0 ${widget.width} ${widget.height}`} width="100%" height="100%"
-    aria-label={widget.name} style={{ display: 'block', overflow: 'hidden' }}>
-    {widget.layers.map(original => {
-      const layer = resolveLayer(original, overrides);
-      const { x, y, w, h, source } = layer;
-      const reading = source && monitoringRule(monitoring, source.split(':')[0]).mode !== 'off'
-        ? metrics?.values?.[source] : undefined;
-      return <g key={layer.id} transform={`translate(${x} ${y})`}
-        onPointerDown={onDrag && (event => onDrag(event, layer))}>
-        <svg width={w} height={h} overflow="hidden">
-          <Shape layer={layer} reading={reading} minutes={monitoring.minutes} />
-        </svg>
-        {onDrag && <rect width={w} height={h} fill="transparent" cursor="move"
-          stroke={selected === layer.id ? '#87e9c7' : 'none'} vectorEffect="non-scaling-stroke" strokeWidth="2" />}
-      </g>;
-    })}
-  </svg>;
+  const host = useRef<HTMLSpanElement>(null);
+  const [dimensions, setDimensions] = useState<{ width: number; height: number }>();
+  const responsive = widget.mode === 'responsive' && !editing;
+  const prefix = useId();
+  useLayoutEffect(() => {
+    const element = host.current;
+    if (!responsive || !element) return;
+    function resize(width: number, height: number) {
+      setDimensions(previous => previous?.width === width && previous.height === height ? previous : { width, height });
+    }
+    resize(element.clientWidth, element.clientHeight);
+    const observer = new ResizeObserver(entries => {
+      const { width, height } = entries[0].contentRect;
+      resize(width, height);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [responsive]);
+
+  const design = useMemo(() => overrides
+    ? { ...widget, layers: widget.layers.map(layer => resolveLayer(layer, overrides)) } : widget, [widget, overrides]);
+  const viewport = widgetViewport(design, responsive ? dimensions?.width : undefined, responsive ? dimensions?.height : undefined);
+  const layers = useMemo(() => layoutWidget(design, viewport.width, viewport.height, metrics, monitoring),
+    [design, viewport.width, viewport.height, metrics, monitoring]);
+  const originals = new Map(design.layers.map(layer => [layer.id, layer]));
+  const children = new Map<string | undefined, { layer: Layer; index: number }[]>();
+  layers.forEach((layer, index) => {
+    const siblings = children.get(layer.parent) ?? [];
+    siblings.push({ layer, index });
+    children.set(layer.parent, siblings);
+  });
+
+  function render(layer: Layer, index: number): ReactNode {
+    const { x, y, w, h, rotation = 0, opacity, radius } = layer;
+    const container = isContainer(layer.kind);
+    const clip = layer.clip ?? !container;
+    const clipId = `${prefix}-layer-${index}`;
+    const transform = `translate(${x} ${y})${rotation ? ` rotate(${rotation} ${w / 2} ${h / 2})` : ''}`;
+    const fontSize = widgetFontSize(originals.get(layer.id)!);
+    return <g key={layer.id} transform={transform} opacity={opacity}
+      data-layer-id={editing ? layer.id : undefined} cursor={editing && !layer.locked ? 'move' : undefined}>
+      {editing && <rect width={w} height={h} fill="transparent" pointerEvents="all" />}
+      {clip && <clipPath id={clipId}><rect width={w} height={h} rx={radius} /></clipPath>}
+      <g clipPath={clip ? `url(#${clipId})` : undefined}>
+        {layer.background && <rect width={w} height={h} rx={radius} fill={layer.background} />}
+        {container ? children.get(layer.id)?.map(child => render(child.layer, child.index))
+          : <Shape layer={layer} reading={widgetReading(layer, metrics, monitoring)} minutes={monitoring.minutes} fontSize={fontSize} />}
+      </g>
+    </g>;
+  }
+
+  return <span ref={host} style={{ display: 'block', width: '100%', height: '100%', minWidth: 0, minHeight: 0 }}>
+    <svg viewBox={`0 0 ${viewport.width} ${viewport.height}`} width="100%" height="100%"
+      preserveAspectRatio={viewport.aspect} aria-label={widget.name} style={{ display: 'block', overflow: 'hidden' }}>
+      {children.get(undefined)?.map(child => render(child.layer, child.index))}
+    </svg>
+  </span>;
 }

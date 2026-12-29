@@ -101,7 +101,18 @@ try{
   const widget={id:'badge',name:'GPU',width:360,height:200,layers:[
     {id:'title',kind:'text',text:'Видеокарта',color:'#abcdef',x:10,y:10,w:140,h:24,open:['text']}
   ]};
-  const library={revision:0,widgets:[widget],favorites:['gpu','badge']};
+  const row={id:'row',kind:'row',x:0,y:0,w:360,h:100,color:'#123456',open:[],name:'Sensors',
+    widthMode:'fill',heightMode:'hug',minW:80,maxW:700,minH:30,maxH:180,alignX:'between',alignY:'center',
+    paddingTop:2,paddingRight:4,paddingBottom:6,paddingLeft:8,gap:12,wrap:true,opacity:.8,clip:true,
+    radius:8,background:'#345678',rotation:-12.5};
+  const nested={...widget,id:'nested',mode:'responsive',layers:[
+    {...widget.layers[0],parent:'row',locked:true},row,{...row,kind:'column',id:'extra',hidden:true,parent:'row'}
+  ]};
+  const library={revision:0,widgets:[widget,nested],favorites:['gpu','badge']};
+  for (const patch of [{parent:'extra'},{parent:'title'},{parent:'orphan'},{opacity:2},{maxW:70},{alignY:'other'}]) {
+    const invalid={...nested,layers:nested.layers.map(l=>l===row?{...row,...patch}:l)};
+    await admin('library',{...library,widgets:[invalid]},400);
+  }
   // A compact request can expand past the Android transport limit when serialized.
   const large={...widget.layers[0],text:'',thresholds:[{at:60,color:'#ffffff'}]};
   const full=wire(1,[{id:'test',metric:'widget',label:'Test',color:'#ffffff',bar:false,widget:{...widget,layers:[large]}}]);
@@ -241,8 +252,9 @@ try{
     id:'layer-'+i,kind:'value',x:0,y:i*30,w:300,h:30,color:'#abcdef',open:['source'],
     source:id==='process.watch'?'process.watch:phoneboard.exe':id,
   }));
-  const combined={...cards[0],metric:'widget',bar:false,widget:{...widget,height:1100,layers:[
-    ...layers,{...layers[0],id:'plot',kind:'chart',source:'gpu'},
+  const combined={...cards[0],metric:'widget',bar:false,widget:{...widget,height:1100,mode:'responsive',layers:[
+    {...row,kind:'column'},...layers.map(layer=>({...layer,parent:'row'})),
+    {...layers[0],id:'plot',kind:'chart',source:'gpu',locked:true},
   ]},overrides:{'plot:source':'ram'}};
   await admin('publish',wire(version,[{...combined,overrides:{'plot:source':'media.player'}}]),400);
   await admin('publish',wire(version,[{...combined,overrides:{'plot:source':'gpu.model'}}]),400);
