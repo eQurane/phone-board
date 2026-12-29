@@ -33,8 +33,9 @@ export function WidgetBuilder({ initial, catalog, metrics, monitoring, folders, 
   const [future, setFuture] = useState<Widget[]>([]);
   const layer = widget.layers.find(item => item.id === selection);
   const drag = useRef<{ initial: Widget; layer: Layer; x: number; y: number; scale: number } | null>(null);
-  const valid = validWidget(widget);
-  const save = () => onSave({ ...widget, name: widget.name.trim(), folder: widget.folder?.trim() || undefined });
+  const normalized = { ...widget, name: widget.name.trim(), folder: widget.folder?.trim() || undefined };
+  const valid = validWidget(normalized);
+  const save = () => onSave(normalized);
   function change(patch: Partial<Widget>) {
     setPast([...past.slice(-99), widget]);
     setFuture([]);

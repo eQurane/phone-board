@@ -37,10 +37,17 @@ export function PageCanvasView({ canvas, children, onWorkAreaChange, onWarningsC
         '.metric-label, .metric-value, .metric-unit, .metric-detail, .metric-rows, .media-track-text > *, .media-channel-label',
       )].some(element => element.getClientRects().length > 0
         && parseFloat(getComputedStyle(element).fontSize) * narrowScale < 10);
+      // Widget text also scales with the outer SVG viewBox, independently of page zoom.
+      const smallWidgetText = [...content.current.querySelectorAll<SVGTextElement>('.metric-card > svg text')]
+        .some(element => {
+          const svg = element.closest<SVGSVGElement>('svg[viewBox]');
+          return svg && element.textContent && parseFloat(getComputedStyle(element).fontSize)
+            * (svg.getCTM()?.a ?? 1) * narrowScale < 10;
+        });
       const controls = [...content.current.querySelectorAll<HTMLElement>('.media-button, .navigation-card, input[type="range"]')]
         .some(element => element.getClientRects().length > 0
           && Math.min(element.offsetWidth * scaleX, element.offsetHeight * scaleY) < 24);
-      onWarningsChange({ text, controls });
+      onWarningsChange({ text: text || smallWidgetText, controls });
     }
   });
 

@@ -19,7 +19,7 @@ test('saving in both orientations removes only withdrawn overrides and leaves pu
   const updated={...widget,layers:[{...title,color:'#123456',open:['text']}]};
   const change=widgets.planChange(initial,widget.id,updated);
   assert.equal(change.uses.length,2);
-  assert.equal(change.losses,1);
+  assert.deepEqual(change.removed,[{place:'Вертикально · one · 1. Датчик',layer:1,field:'color'}]);
   const next=recordEdit({draft:initial,past:[],future:[]},()=>change.draft).draft;
   assert.ok(isDirty(next));
   const layout=layoutForPublication(next);
@@ -80,4 +80,13 @@ test('ready GPU composition can be edited and duplicated independently',()=>{
   copy.layers[0].color='#ffffff';
   assert.equal(custom.layers[0].color,'#abcdef');
   assert.equal(gpu.color,'#abcdef');
+});
+
+test('widget snapshots reject malformed content before rendering or applying overrides',()=>{
+  const layout = layoutForPublication(draft());
+  const card = layout.dashboards.portrait.pages[0].cards[0];
+  for (const invalid of [{text:{}}, {open:['color','color','text']}, {font:0}, {w:8193}, {max:-1}]) {
+    card.widget = {...widget, layers:[{...title,...invalid}]};
+    assert.equal(isLayout(layout),false,JSON.stringify(invalid));
+  }
 });

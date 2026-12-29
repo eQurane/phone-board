@@ -214,6 +214,14 @@ async fn publish(State(app): State<App>, Json(mut layout): Json<Layout>) -> Repl
         return Err(UPGRADE);
     }
     layout.version += 1;
+    // JSON normalization (notably integer thresholds stored as f64) may grow
+    // a request that fit the body limit beyond the panel's download limit.
+    if serde_json::to_vec(&layout).map_err(|_| STORAGE)?.len() > MAX_LAYOUT_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Размер публикации превышает 1 МиБ",
+        ));
+    }
     profile::publish(&mut s.db, &layout).map_err(|_| STORAGE)?;
     s.background_readings.clear();
     app.metrics.send_replace(None);

@@ -20,35 +20,47 @@ export function widgetCard(widget: Widget): Card {
   return { id: crypto.randomUUID(), label: widget.name, metric: 'widget', color: '#87e9c7', bar: false, widget };
 }
 
+export function parameterKey(layer: Layer, field: Parameter) {
+  return layer.id + ':' + field;
+}
+
 export function resolveLayer(layer: Layer, overrides?: Overrides): Layer {
   if (!overrides) return layer;
   const result = { ...layer };
   for (const field of layer.open) {
-    const key = layer.id + ':' + field;
+    const key = parameterKey(layer, field);
     if (Object.hasOwn(overrides, key)) Object.assign(result, { [field]: overrides[key] });
   }
   return result;
 }
 
 export function planChange(initial: Draft, id: string, widget?: Widget) {
-  const parameters = new Set(widget?.layers.flatMap(layer => layer.open.map(key => layer.id + ':' + key)));
+  const exposed = new Set(widget?.layers.flatMap(layer => layer.open.map(key => parameterKey(layer, key))));
   const uses: string[] = [];
-  let losses = 0;
+  const removed: { place: string; layer: number; field: Parameter }[] = [];
   let draft = initial;
   for (const view of ['portrait', 'landscape'] as const) {
     for (const page of initial.dashboards[view].pages) {
-      draft = editCards(draft, view, cards => cards.flatMap(card => {
+      draft = editCards(draft, view, cards => cards.flatMap((card, index) => {
         if (card.widget?.id !== id) return card;
-        uses.push([view === 'portrait' ? 'Вертикально' : 'Горизонтально', page.name, card.label].join(' · '));
-        const entries = Object.entries(card.overrides ?? {});
+        const place = [view === 'portrait' ? 'Вертикально' : 'Горизонтально', page.name, (index + 1) + '. ' + card.label].join(' · ');
+        uses.push(place);
         if (!widget) return [];
-        const retained = entries.filter(([key]) => parameters.has(key));
-        losses += entries.length - retained.length;
-        return { ...card, label: widget.name, widget, overrides: retained.length ? Object.fromEntries(retained) : undefined };
+        const overrides = { ...card.overrides };
+        card.widget.layers.forEach((layer, i) => {
+          for (const field of layer.open) {
+            const key = parameterKey(layer, field);
+            if (Object.hasOwn(overrides, key) && !exposed.has(key)) {
+              removed.push({ place, layer: i + 1, field });
+              delete overrides[key];
+            }
+          }
+        });
+        return { ...card, label: widget.name, widget, overrides: Object.keys(overrides).length ? overrides : undefined };
       }), page.id);
     }
   }
-  return { draft, uses, losses };
+  return { draft, uses, removed };
 }
 
 export function parameters(kind: Kind): Parameter[] {
@@ -70,14 +82,18 @@ function validField(field: Parameter, value: unknown) {
 export function validWidget(value: unknown, overrides?: unknown): value is Widget {
   const widget = value as Widget;
   const size = (n: number) => Number.isInteger(n) && n > 0 && n <= 8192;
-  if (!widget || !isId(widget.id) || typeof widget.name !== 'string' || !widget.name.trim()
+  const name = (s: string) => typeof s === 'string' && !!s.trim() && [...s].length <= 32 && !/\p{Cc}/u.test(s);
+  if (!widget || !isId(widget.id) || !name(widget.name) || (widget.folder !== undefined && !name(widget.folder))
     || !size(widget.width) || !size(widget.height) || !Array.isArray(widget.layers)) return false;
   const ids = new Set<string>();
   const exposed = new Map<string, Parameter>();
   for (const layer of widget.layers) {
     if (!layer || !isId(layer.id) || ids.has(layer.id) || !Object.hasOwn(kinds,layer.kind)
       || !Number.isInteger(layer.x) || !Number.isInteger(layer.y) || !size(layer.w) || !size(layer.h)
-      || !Array.isArray(layer.open) || !isColor(layer.color)) return false;
+      || !Array.isArray(layer.open) || !isColor(layer.color) || new Set(layer.open).size !== layer.open.length
+      || (layer.font !== undefined && !size(layer.font))
+      || (layer.max !== undefined && (!Number.isFinite(layer.max) || layer.max <= 0))
+      || [layer.text, layer.prefix, layer.unit, layer.fallback].some(s => s !== undefined && typeof s !== 'string')) return false;
     ids.add(layer.id);
     const fields = parameters(layer.kind);
     if (fields.includes('source') ? !validField('source', layer.source) : layer.source !== undefined) return false;
@@ -86,7 +102,7 @@ export function validWidget(value: unknown, overrides?: unknown): value is Widge
       || !layer.thresholds.every(t => t && Number.isFinite(t.at) && isColor(t.color)))) return false;
     for (const field of layer.open) {
       if (!fields.includes(field)) return false;
-      exposed.set(layer.id + ':' + field, field);
+      exposed.set(parameterKey(layer, field), field);
     }
   }
   return overrides === undefined || (!!overrides && typeof overrides === 'object' && !Array.isArray(overrides)

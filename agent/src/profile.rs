@@ -536,22 +536,28 @@ impl Layout {
                     && (!c.chart
                         || crate::catalog::sensor(&c.metric).is_some_and(|d| d.intervals()[1] > 0))
                     && match (&c.process, c.metric.as_str()) {
-                        (Some(name), "process.watch") => {
-                            !name.trim().is_empty()
-                                && name.trim() == name
-                                && name.chars().count() <= 80
-                                && !name
-                                    .chars()
-                                    .any(|ch| ch.is_control() || r#"<>:"/\|?*"#.contains(ch))
-                        }
+                        (Some(name), "process.watch") => valid_process(name),
                         (None, "process.watch") | (Some(_), _) => false,
                         _ => true,
                     }
-                    && c.color.len() == 7
-                    && c.color.starts_with('#')
-                    && c.color[1..].bytes().all(|v| v.is_ascii_hexdigit())
+                    && valid_color(&c.color)
             })
     }
+}
+
+fn valid_process(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.trim() == name
+        && name.chars().count() <= 80
+        && !name
+            .chars()
+            .any(|ch| ch.is_control() || r#"<>:"/\|?*"#.contains(ch))
+}
+
+fn valid_color(color: &str) -> bool {
+    color
+        .strip_prefix('#')
+        .is_some_and(|digits| digits.len() == 6 && digits.bytes().all(|v| v.is_ascii_hexdigit()))
 }
 
 fn valid_id(id: &str) -> bool {

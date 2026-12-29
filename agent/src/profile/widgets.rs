@@ -1,4 +1,4 @@
-use super::valid_id;
+use super::{valid_color, valid_id, valid_process};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -65,24 +65,16 @@ struct Layer {
     max: Option<f64>,
 }
 
-fn color(value: &str) -> bool {
-    value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|v| v.is_ascii_hexdigit())
-}
-
 fn label(name: &str) -> bool {
     !name.trim().is_empty() && name.chars().count() <= 32 && !name.chars().any(char::is_control)
 }
 
-fn valid_source(key: &str) -> bool {
+fn valid_source(key: &str, chart: bool) -> bool {
     if let Some(name) = key.strip_prefix("process.watch:") {
-        return !name.trim().is_empty()
-            && name == name.trim()
-            && name.chars().count() <= 80
-            && !name
-                .chars()
-                .any(|ch| ch.is_control() || r#"<>:"/\|?*"#.contains(ch));
+        return valid_process(name);
     }
-    key != "process.watch" && crate::catalog::sensor(key).is_some()
+    key != "process.watch"
+        && crate::catalog::sensor(key).is_some_and(|d| !chart || d.intervals()[1] > 0)
 }
 
 impl Layer {
@@ -92,13 +84,20 @@ impl Layer {
             "value" | "bar" | "vertical" | "ring" | "arc" | "scale" | "chart" => true,
             _ => return false,
         };
-        color(&self.color)
+        valid_color(&self.color)
             && self.source.is_some() == dynamic
-            && self.source.as_deref().is_none_or(valid_source)
+            && self
+                .source
+                .as_deref()
+                .is_none_or(|key| valid_source(key, self.kind == "chart"))
             && self.precision.is_none_or(|n| n <= 6)
-            && self.font.is_none_or(|n| n > 0)
+            && self.font.is_none_or(|n| (1..=8192).contains(&n))
             && self.max.is_none_or(|n| n > 0.0)
-            && self.thresholds.iter().flatten().all(|t| color(&t.color))
+            && self
+                .thresholds
+                .iter()
+                .flatten()
+                .all(|t| valid_color(&t.color))
             && self.open.iter().all(|key| match key.as_str() {
                 "color" => true,
                 "text" => self.kind == "text",
@@ -126,7 +125,7 @@ impl Widget {
 
     pub fn valid(&self, overrides: Option<&Overrides>) -> bool {
         let mut ids = HashSet::new();
-        let mut keys = HashSet::new();
+        let mut keys = std::collections::HashMap::new();
         valid_id(&self.id)
             && label(&self.name)
             && self.folder.as_deref().is_none_or(label)
@@ -135,22 +134,24 @@ impl Widget {
             && self.layers.iter().all(|layer| {
                 valid_id(&layer.id)
                     && ids.insert(&layer.id)
-                    && layer.w > 0
-                    && layer.h > 0
+                    && (1..=8192).contains(&layer.w)
+                    && (1..=8192).contains(&layer.h)
                     && layer.valid()
-                    && layer
-                        .open
-                        .iter()
-                        .all(|key| keys.insert(format!("{}:{key}", layer.id)))
+                    && layer.open.iter().all(|key| {
+                        keys.insert(format!("{}:{key}", layer.id), (key, layer))
+                            .is_none()
+                    })
             })
             && overrides.into_iter().flatten().all(|(key, value)| {
-                keys.contains(key)
-                    && match key.split_once(':').map(|(_, field)| field) {
-                        Some("color") => value.as_str().is_some_and(color),
-                        Some("source") => value.as_str().is_some_and(valid_source),
-                        Some("precision") => value.as_u64().is_some_and(|n| n <= 6),
+                keys.get(key)
+                    .is_some_and(|(field, layer)| match field.as_str() {
+                        "color" => value.as_str().is_some_and(valid_color),
+                        "source" => value
+                            .as_str()
+                            .is_some_and(|key| valid_source(key, layer.kind == "chart")),
+                        "precision" => value.as_u64().is_some_and(|n| n <= 6),
                         _ => value.is_string(),
-                    }
+                    })
             })
     }
 }

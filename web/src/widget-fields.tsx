@@ -1,7 +1,7 @@
 import type { Card, MetricDescriptor } from './model';
-import { kinds, parameters, resolveLayer, type Layer, type Overrides, type Parameter } from './widgets';
+import { kinds, parameterKey, parameters, resolveLayer, type Layer, type Overrides, type Parameter } from './widgets';
 
-const names = { text: 'Заголовок', color: 'Цвет', source: 'Источник', precision: 'Точность', unit: 'Единицы' };
+export const names = { text: 'Заголовок', color: 'Цвет', source: 'Источник', precision: 'Точность', unit: 'Единицы' };
 
 function Field({ layer, field, catalog, onChange }: {
   layer: Layer; field: Parameter; catalog: MetricDescriptor[]; onChange: (value: string | number) => void;
@@ -12,7 +12,8 @@ function Field({ layer, field, catalog, onChange }: {
     return <>
       <label>{name}<select value={id} onChange={event => onChange(event.target.value === 'process.watch'
         ? 'process.watch:phoneboard.exe' : event.target.value)}>
-        {catalog.filter(d => d.intervals).map(d => <option key={d.id} value={d.id}>{d.label}</option>)}
+        {catalog.filter(d => d.intervals && (layer.kind !== 'chart' || d.chartable))
+          .map(d => <option key={d.id} value={d.id}>{d.label}</option>)}
       </select></label>
       {id === 'process.watch' && <label>Имя процесса<input value={process ?? ''} maxLength={80}
         onChange={event => onChange('process.watch:' + event.target.value)} /></label>}
@@ -36,7 +37,7 @@ export function CardParameters({ card, catalog, onChange }: {
     {card.widget!.layers.map((layer, i) => !!layer.open.length && <fieldset key={layer.id}>
       <legend>{i + 1} · {kinds[layer.kind]}</legend>
       {layer.open.map(field => {
-        const key = layer.id + ':' + field;
+        const key = parameterKey(layer, field);
         return <div className="widget-row" key={key}>
           <div><Field layer={resolveLayer(layer, overrides)} field={field} catalog={catalog}
             onChange={value => onChange({ ...overrides, [key]: value })} /></div>

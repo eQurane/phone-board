@@ -102,6 +102,12 @@ try{
     {id:'title',kind:'text',text:'Видеокарта',color:'#abcdef',x:10,y:10,w:140,h:24,open:['text']}
   ]};
   const library={revision:0,widgets:[widget],favorites:['gpu','badge']};
+  // A compact request can expand past the Android transport limit when serialized.
+  const large={...widget.layers[0],text:'',thresholds:[{at:60,color:'#ffffff'}]};
+  const full=wire(1,[{id:'test',metric:'widget',label:'Test',color:'#ffffff',bar:false,widget:{...widget,layers:[large]}}]);
+  large.text='x'.repeat(1024*1024-Buffer.byteLength(JSON.stringify(full)));
+  await admin('publish',full,413);
+  await admin('library',{...library,widgets:[{...widget,layers:[{...widget.layers[0],w:8193}]}]},400);
   await admin('library',library);
   await stop();
   await start();
@@ -239,6 +245,10 @@ try{
     ...layers,{...layers[0],id:'plot',kind:'chart',source:'gpu'},
   ]},overrides:{'plot:source':'ram'}};
   await admin('publish',wire(version,[{...combined,overrides:{'plot:source':'media.player'}}]),400);
+  await admin('publish',wire(version,[{...combined,overrides:{'plot:source':'gpu.model'}}]),400);
+  await admin('library',{...library,revision:1,widgets:[{...widget,layers:[
+    {...layers[0],kind:'chart',source:'gpu.model'},
+  ]}]},400);
   await admin('publish',wire(version,[{...combined,overrides:{'plot:color':'#ffffff'}}]),400);
   await admin('publish',wire(version,[combined]));
   version++;

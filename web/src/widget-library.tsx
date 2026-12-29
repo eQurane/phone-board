@@ -4,37 +4,59 @@ import { isLayout, receiveLayout, type Draft, type MetricDescriptor, type Metric
 import { duplicateWidget, fromReady, newWidget, planChange, type Library, type Widget } from './widgets';
 import { WidgetView } from './widget-view';
 import { WidgetBuilder } from './widget-builder';
+import { names } from './widget-fields';
 import { Icon, metricIcon } from './icons';
 import './widget-library.css';
 
 type Client = ReturnType<typeof agentClient>;
+function describeLosses(change: ReturnType<typeof planChange>) {
+  return change.removed.map(item => item.place + ' · слой ' + item.layer + ' · ' + names[item.field]);
+}
 type Actions = { client: Client; onClose: () => void; commit: (update: (draft: Draft) => Draft) => void };
 
 export function Publications({ client, onClose, commit }: Actions) {
   const ref = useRef<HTMLDialogElement>(null);
   const [entries, setEntries] = useState<Awaited<ReturnType<Client['history']>>>([]);
+  const pending = useRef<AbortController | null>(null);
+  const [restoring, setRestoring] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
     ref.current?.showModal();
     client.history().then(setEntries).catch(e => setError(e.message));
+    return () => pending.current?.abort();
   }, [client]);
+  function close() {
+    pending.current?.abort();
+    onClose();
+  }
   async function restore(version: number) {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setRestoring(true);
     try {
-      const snapshot = await client.snapshot(version);
+      const snapshot = await client.snapshot(version, controller.signal);
+      if (controller.signal.aborted) return;
       if (!isLayout(snapshot)) throw new Error('Не удалось прочитать публикацию');
       commit(current => ({ ...receiveLayout(null, snapshot), saved: current.saved }));
-      onClose();
-    } catch (e) { setError(String(e)); }
+      close();
+    } catch (e) {
+      if (!controller.signal.aborted) {
+        pending.current = null;
+        setRestoring(false);
+        setError(String(e));
+      }
+    }
   }
-  return <dialog className="widget-dialog publications" ref={ref} onClose={onClose} aria-label="История публикаций">
+  return <dialog className="widget-dialog publications" ref={ref} onCancel={close} aria-label="История публикаций">
     <header className="widget-toolbar"><h2>История публикаций</h2>
-      <button className="icon-button" onClick={onClose} aria-label="Закрыть">×</button></header>
+      <button className="icon-button" onClick={close} aria-label="Закрыть">×</button></header>
     <p>Выбранный макет заменит черновик. Панель получит его после нажатия «Применить».</p>
     {error && <p role="alert">{error}</p>}
     {entries.map(({ version, publishedAt }, i) => <div className="publication" key={version}>
       <span>№ {version} {i === 0 && '· Текущая'}</span>
       <time>{publishedAt ? new Date(publishedAt * 1000).toLocaleString('ru-RU') : 'Дата неизвестна'}</time>
-      <button className="button" onClick={() => void restore(version)}>В черновик</button>
+      <button className="button" disabled={restoring} onClick={() => void restore(version)}>В черновик</button>
     </div>)}
   </dialog>;
 }
@@ -85,8 +107,8 @@ export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, 
   }
   function save(widget: Widget) {
     if (!library) return;
-    const { losses } = planChange(draft, widget.id, widget);
-    if (losses && !confirm('Будут удалены переопределения недоступных параметров (' + losses + '). Сохранить?')) return;
+    const losses = describeLosses(planChange(draft, widget.id, widget));
+    if (losses.length && !confirm('Будут удалены переопределения (' + losses.length + ')\n' + losses.join('\n') + '\n\nСохранить?')) return;
     void write({ ...library, widgets: [widget, ...widgets.filter(w => w.id !== widget.id)] }, { id: widget.id, widget });
   }
   function toggle(id: string) {
@@ -130,7 +152,8 @@ export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, 
         <option value="">Удалить вместе с карточками</option>
         {widgets.filter(w => w !== deleting).map(w => <option key={w.id} value={w.id}>Заменить на «{w.name}»</option>)}
       </select>}
-      {!!removal.losses && <p>Будут потеряны переопределения · {removal.losses}</p>}
+      {!!removal.removed.length && <><p>Будут потеряны переопределения · {removal.removed.length}</p>
+        <ul>{describeLosses(removal).map((name,i) => <li key={i}>{name}</li>)}</ul></>}
       <footer className="widget-toolbar">
         <button className="button" onClick={() => remove(undefined)}>Отмена</button>
         <button className="button" onClick={() => deleteWidget(target)}>{target ? 'Заменить во всех карточках' :

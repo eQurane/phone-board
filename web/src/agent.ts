@@ -64,7 +64,7 @@ export function agentClient(token: string) {
     library: (): Promise<Library> => request('library'),
     saveLibrary: (value: Library): Promise<Library> => post('library', value),
     history: (): Promise<{ version: number; publishedAt: number | null }[]> => request('history'),
-    snapshot: (version: number): Promise<Layout> => request('history/' + version),
+    snapshot: (version: number, signal: AbortSignal): Promise<Layout> => request('history/' + version, { signal }),
     openPage: (version: number, orientation: ViewOrientation, pageId: string, session: number) =>
       post('open-page', { version, orientation, pageId, session }),
     discord: (signal: AbortSignal) => discord('discord', { signal }),
