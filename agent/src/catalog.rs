@@ -80,6 +80,20 @@ const GROUPS: &[&[Descriptor]] = &[
         ("media.mixer", "Микшер громкости", false),
         ("media.spectrum", "Аудиоспектр", false)
     ),
+    group!(
+        "Discord",
+        "#a9a3fa",
+        ("discord.voice", "Discord · Голосовая панель", false),
+        ("discord.controls", "Управление звонком", false),
+        ("discord.channel", "Голосовой канал", false),
+        ("discord.members", "Участники", false),
+        ("discord.profile", "Мой профиль", false),
+        ("discord.connection", "Пинг Discord", false),
+        ("discord.volume", "Громкость Discord", false),
+        ("discord.mute", "Микрофон", false),
+        ("discord.deaf", "Звук", false),
+        ("discord.disconnect", "Выйти из канала", false)
+    ),
 ];
 
 pub fn all() -> impl Iterator<Item = &'static Descriptor> {
@@ -96,29 +110,32 @@ impl Descriptor {
                 "RAM" => [5000, 2000, 1000],
                 "Storage" => [3000, 1000, 500],
                 "Processes" => [5000, 3000, 1000],
-                "Media" => [0; 3],
+                "Media" | "Discord" => [0; 3],
                 _ => [2000, 1000, 500],
             },
         }
     }
     pub fn wire(&self) -> serde_json::Value {
         let mut item = serde_json::to_value(self).expect("static descriptor");
-        if self.group != "Media" {
+        if self.is_sensor() {
             item["intervals"] = serde_json::json!(self.intervals());
             item["chartable"] = (self.intervals()[1] != 0).into();
         }
         item
     }
+    fn is_sensor(&self) -> bool {
+        !matches!(self.group, "Media" | "Discord")
+    }
 }
 pub fn sensor(id: &str) -> Option<&'static Descriptor> {
-    all().find(|d| d.id == id && d.group != "Media")
+    all().find(|d| d.id == id && d.is_sensor())
 }
 #[test]
 fn catalog_is_unique() {
     let keys = all()
         .map(|d| d.id)
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(keys.len(), 38);
-    assert_eq!(all().count(), 38);
+    assert_eq!(keys.len(), 48);
+    assert_eq!(all().count(), 48);
     assert!(all().all(|d| d.label.chars().count() <= 32 && d.color.len() == 7));
 }

@@ -9,6 +9,7 @@ import {
   defaultDashboardNavigation, isDashboardNavigation, sameDashboardNavigation, type DashboardNavigation,
 } from './navigation-settings.ts';
 import { defaultDashboardTransition, isDashboardTransition, type DashboardTransition } from './transition-settings.ts';
+import { isDiscordMetric, isDiscordPanelState, validDiscordParts, type DiscordPanelCommand, type DiscordPanelState, type DiscordPart } from './discord.ts';
 
 export type Metric = string;
 export const watchedProcessMetric = 'process.watch';
@@ -23,6 +24,7 @@ export type Card = {
   color: string;
   bar: boolean;
   process?: string;
+  parts?: DiscordPart[];
   chart?: boolean;
   rect?: Rect;
   navigation?: NavigationButton;
@@ -111,6 +113,7 @@ export type MediaState = { player: MediaPlayer | null; mixer: { master: MixerCha
 export type MediaAction = 'play' | 'pause' | 'previous' | 'next' | 'seek' | 'volume' | 'mute';
 export type MediaCommand = { action: MediaAction; target: string; value?: number };
 export type PanelRequest =
+  | ({ type: 'discordCommand'; id: number; version: number; card: string } & DiscordPanelCommand)
   | ({ type: 'command'; id: number; version: number } & MediaCommand)
   | { type: 'spectrum'; visible: boolean }
   | { type: 'workArea'; orientation: ViewOrientation; viewportWidth: number; viewportHeight: number; width: number; height: number }
@@ -121,6 +124,7 @@ export type AgentState = {
   layout: Layout;
   metrics: Metrics | null;
   media?: MediaState | null;
+  discord?: DiscordPanelState;
   adb: string;
   paired: boolean;
   connected: boolean;
@@ -133,6 +137,7 @@ export type AgentState = {
 };
 
 export type PanelUpdate =
+  | { type: 'discord'; version: number; discord: DiscordPanelState }
   | { type: 'layout'; layout: Layout }
   | { type: 'screen'; screen: PanelScreen }
   | { type: 'metrics'; metrics: Metrics }
@@ -146,6 +151,13 @@ export type PanelUpdate =
 export const cardLimit = 12;
 export const pageLimit = 32;
 export const panelProtocol = 6;
+export const discordPanelProtocol = 7;
+
+export function hasDiscordCards(layout: OrientedDashboards, view?: ViewOrientation): boolean {
+  const orientations = view ? [view] : views;
+  return orientations.some(orientation => layout.dashboards[orientation].pages.some(page =>
+    page.cards.some(card => isDiscordMetric(card.metric))));
+}
 const views = ['portrait', 'landscape'] as const;
 
 export const legacyCatalog: MetricDescriptor[] = [
@@ -158,7 +170,7 @@ export function isMediaMetric(metric: Metric): metric is MediaMetric {
 }
 
 export function isMonitoredMetric(metric: Metric): boolean {
-  return !isMediaMetric(metric) && metric !== navigationMetric;
+  return !isMediaMetric(metric) && !isDiscordMetric(metric) && metric !== navigationMetric;
 }
 
 export function initialView(orientation?: Orientation): ViewOrientation {
@@ -346,6 +358,8 @@ function isCardList(cards: unknown, ids: Set<string>, pageIds?: ReadonlySet<stri
     if (!isObject(card) || !isId(card.id) || ids.has(card.id)) return false;
     if (!isLabel(card.label, 32)) return false;
     if (!isMetric(card.metric) || !isColor(card.color) || typeof card.bar !== 'boolean') return false;
+    if (card.metric.startsWith('discord.') && !isDiscordMetric(card.metric)) return false;
+    if (card.parts !== undefined && (card.metric !== 'discord.voice' || !validDiscordParts(card.parts))) return false;
     if (card.chart !== undefined && (typeof card.chart !== 'boolean' || (card.chart && !isMonitoredMetric(card.metric)))) return false;
     if (card.metric === navigationMetric) {
       if (!pageIds || card.bar || !isNavigationButton(card.navigation, pageIds)) return false;
@@ -416,6 +430,7 @@ function isCatalog(value: unknown): value is MetricDescriptor[] {
 export function isAgentState(value: unknown): value is AgentState {
   return isObject(value) && isLayout(value.layout) && (value.metrics === null || isMetrics(value.metrics))
     && (value.media == null || isMediaState(value.media))
+    && (value.discord === undefined || isDiscordPanelState(value.discord))
     && typeof value.adb === 'string' && typeof value.paired === 'boolean' && typeof value.connected === 'boolean'
     && (value.catalog === undefined || isCatalog(value.catalog))
     && (value.panelVisible == null || typeof value.panelVisible === 'boolean')
@@ -448,7 +463,7 @@ export function panelVisibility(layout: Layout, visible: boolean, intersecting: 
     const page = pageForView(layout, view, pageId);
     const other = layout.dashboards[view].pages.find(candidate => candidate.id === otherPageId);
     for (const card of other && other !== page ? [...page.cards, ...other.cards] : page.cards) {
-      if (isMonitoredMetric(card.metric) && intersecting.has(card.id)) cards.add(card.id);
+      if ((isMonitoredMetric(card.metric) || isDiscordMetric(card.metric)) && intersecting.has(card.id)) cards.add(card.id);
     }
   }
   return { type: 'visibility', version: layout.version, visible, cards: [...cards] };
@@ -489,6 +504,10 @@ export function parsePanelUpdate(data: unknown): PanelUpdate | null {
   }
   if (value.type === 'metrics' && isMetrics(value.metrics)) return { type: 'metrics', metrics: value.metrics };
   if (value.type === 'media' && isMediaState(value.media)) return { type: 'media', media: value.media };
+  if (value.type === 'discord' && typeof value.version === 'number' && Number.isSafeInteger(value.version)
+    && value.version > 0 && isDiscordPanelState(value.discord)) {
+    return { type: 'discord', version: value.version, discord: value.discord };
+  }
   if (value.type === 'spectrum' && Array.isArray(value.bins) && (value.bins.length === 0
     || (value.bins.length === 32 && value.bins.every(bin => Number.isInteger(bin) && inRange(bin, 255))))) {
     return { type: 'spectrum', bins: value.bins };
@@ -518,6 +537,7 @@ function cardsChanged(current?: Card[], previous?: Card[]): boolean {
     const before = previous[index];
     return card.id !== before.id || card.label !== before.label || card.metric !== before.metric
       || card.color !== before.color || card.bar !== before.bar || card.process !== before.process
+      || card.parts?.join() !== before.parts?.join()
       || !!card.chart !== !!before.chart || !sameRect(card.rect, before.rect)
       || !sameNavigationButton(card.navigation, before.navigation);
   });

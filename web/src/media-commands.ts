@@ -1,4 +1,5 @@
 import type { MediaCommand, PanelRequest } from './model';
+import type { DiscordPanelCommand } from './discord';
 
 export type CommandError = 'failed' | 'timeout';
 
@@ -16,12 +17,15 @@ export function mediaCommands(
   }
 
   return {
-    send(cardId: string, version: number, command: MediaCommand) {
+    send(cardId: string, version: number, command: MediaCommand | DiscordPanelCommand) {
       cancel(cardId);
       const id = ++sequence;
-      const timeout = setTimeout(() => feedback(cardId, 'timeout'), timeoutMs);
+      const timeout = setTimeout(() => feedback(cardId, 'timeout'), 'revision' in command ? 9000 : timeoutMs);
       pending.set(cardId, { id, timeout });
-      if (!post({ type: 'command', id, version, ...command })) {
+      const posted = 'revision' in command
+        ? post({ type: 'discordCommand', id, version, card: cardId, ...command })
+        : post({ type: 'command', id, version, ...command });
+      if (!posted) {
         cancel(cardId);
         feedback(cardId, 'failed');
       }

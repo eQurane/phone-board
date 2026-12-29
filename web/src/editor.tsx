@@ -12,6 +12,8 @@ import { defaultPageCanvas, phoneCanvasSize } from './page-canvas';
 import type { CanvasWarnings } from './page-canvas-view';
 import { EditorInteractivePreview } from './editor-interactive-preview';
 import { EditorPreviewScreen } from './editor-preview-screen';
+import { DiscordDialog } from './discord-dialog';
+import { demoDiscord, DiscordPartsEditor } from './discord-editor';
 import { arrangeCards, clampRect } from './geometry';
 import { Icon, metricIcon } from './icons';
 import { MonitoringDialog } from './monitoring-dialog';
@@ -25,7 +27,7 @@ import {
   cardLimit, colors, confirmPublication, defaultMonitoring, descriptorLabel, editCards,
   editDashboardNavigation, editDashboardRotation, editDashboardTransition, editDashboardWorkspace,
   editPageAppearance, editPageCanvas, editPageRotation, initialView,
-  isDirty, isLayout, isProcessName, layoutForPublication, legacyCatalog, mergeMonitoring, metricGroupLabel,
+  discordPanelProtocol, hasDiscordCards, isDirty, isLayout, isProcessName, layoutForPublication, legacyCatalog, mergeMonitoring, metricGroupLabel,
   moveCard, orientations, pageForView, pageLimit, panelProtocol, receiveLayout, recordEdit, travelHistory, watchedProcessMetric,
   type AgentState, type Card, type Draft, type DraftHistory, type Layout, type MetricDescriptor,
   type Orientation, type Page, type Rect, type ViewOrientation,
@@ -51,6 +53,8 @@ function Editor() {
   const [copyPageId, setCopyPageId] = useState<string>();
   const [showPairing, setShowPairing] = useState(false);
   const [showMonitoring, setShowMonitoring] = useState(false);
+  const [showDiscord, setShowDiscord] = useState(false);
+  const [sample, setSample] = useState<boolean>();
   const [publishing, setPublishing] = useState(false);
   const [interactivePreview, setInteractivePreview] = useState<{ draft: Draft; view: ViewOrientation; pageId: string }>();
   const previewing = !!interactivePreview;
@@ -119,10 +123,13 @@ function Editor() {
   const activeDescriptor = catalog.find(item => item.id === active?.metric);
   const pickerCard = picker?.mode === 'change' ? cards.find(card => card.id === picker.cardId) : undefined;
   const connected = connection === 'ready';
+  const hasDiscord = !!draft && hasDiscordCards(draft, view);
+  const previewDiscord = connected ? agent?.discord : undefined;
+  const demo = hasDiscord && (sample ?? previewDiscord?.status !== 'connected');
   const phoneOnline = connected && agent?.connected;
   const phoneScreen = phoneOnline ? agent?.screen : null;
   const upgradeRequired = phoneOnline && agent?.panelProtocol != null
-    && !!draft && agent.panelProtocol < panelProtocol;
+    && !!draft && agent.panelProtocol < (hasDiscordCards(draft) ? discordPanelProtocol : panelProtocol);
   const dirty = !!draft && isDirty(draft);
   const conflict = dirty && !publishing && !!agent && !!draft && agent.layout.version > draft.saved.version;
   const canPublish = !!draft && dirty && !conflict && connected && !publishing && !upgradeRequired && !previewing
@@ -137,7 +144,7 @@ function Editor() {
   }, [picker]);
 
   useEffect(() => {
-    if (previewing || picker || showMonitoring || showPairing || deletingPage || copyingPage) return;
+    if (previewing || picker || showMonitoring || showPairing || showDiscord || deletingPage || copyingPage) return;
     function onKey(event: KeyboardEvent) {
       if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.defaultPrevented) return;
       if (event.target instanceof HTMLElement
@@ -149,7 +156,7 @@ function Editor() {
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [previewing, picker, showMonitoring, showPairing, deletingPage, copyingPage]);
+  }, [previewing, picker, showMonitoring, showPairing, showDiscord, deletingPage, copyingPage]);
 
   function travel(direction: 'undo' | 'redo') {
     editGroup.current.active = undefined;
@@ -235,7 +242,7 @@ function Editor() {
       const previous = catalog.find(item => item.id === pickerCard.metric);
       const original = legacyCatalog.find(item => item.id === pickerCard.metric);
       updateCard(pickerCard.id, {
-        metric: option.id, process: nextProcess,
+        metric: option.id, process: nextProcess, parts: undefined,
         label: !pickerCard.label.trim() || pickerCard.label === original?.label || (previous && pickerCard.label === descriptorLabel(previous))
           ? defaults.label : pickerCard.label,
         color: previous && pickerCard.color.toLowerCase() === previous.color.toLowerCase() ? defaults.color : pickerCard.color,
@@ -335,6 +342,9 @@ function Editor() {
       <div className="brand"><span className="brand-icon"><Icon name="logo" size={22} /></span><span>Phone Box</span></div>
       <div className="header-context"><Icon name="chevron" size={13} />Редактор панели</div>
       <div className="header-actions">
+        <button type="button" disabled={previewing} className="button" aria-haspopup="dialog" onClick={() => setShowDiscord(true)}>
+          <Icon name="headphones" size={17} /><span>Discord</span>
+        </button>
         <button type="button" disabled={previewing} className={`button device-button${pending ? ' attention' : ''}`} onClick={() => setShowPairing(true)}>
           <Icon name="phone" size={17} /><span>{pending ? 'Подтвердить код' : 'Телефон'}</span>
           <span className={`status-dot${phoneOnline ? ' online' : pending ? ' pending' : ''}`} />
@@ -445,6 +455,13 @@ function Editor() {
             </div>
           </div>
           <div className="preview-settings" inert={previewing}>
+            {hasDiscord && <div className="preview-setting discord-preview-setting">
+              <label><input type="checkbox" checked={demo} onChange={event => setSample(event.target.checked)} />
+                Пример звонка Discord</label>
+              <button type="button" className="text-button" onClick={() => setShowDiscord(true)}>
+                {previewDiscord?.status === 'connected' ? 'Подключено' : 'Настроить Discord'}
+              </button>
+            </div>}
             <label className="preview-setting">Поворот телефона
               <select disabled={!draft} value={orientation} onChange={event => {
                 const next = event.currentTarget.value as Orientation;
@@ -486,12 +503,14 @@ function Editor() {
             {interactivePreview ? <EditorInteractivePreview initialPageId={interactivePreview.pageId} view={interactivePreview.view}
               dashboard={interactivePreview.draft.dashboards[interactivePreview.view]}
               catalog={catalog} monitoring={interactivePreview.draft.monitoring}
+              discord={demo ? demoDiscord : previewDiscord} discordDemo={demo}
               metrics={connected ? agent?.metrics ?? null : null} media={connected ? agent?.media ?? null : null} />
               : draft && page ? <PagedDashboard key={page.id} pages={pages} pageId={page.id} onPageSelect={selectPage}
               catalog={catalog} published={publishedCards} onCanvasWarnings={warnAboutCanvas}
               workspace={draft.dashboards[view].workspace} navigation={draft.dashboards[view].navigation}
               onResponsiveReorder={responsive ? reorderCard : undefined}
               monitoring={draft.saved.monitoring}
+              discord={demo ? demoDiscord : previewDiscord} discordDemo={demo}
               metrics={connected ? agent?.metrics ?? null : null} media={connected ? agent?.media ?? null : null}
               selected={active?.id} onSelect={setSelectedId} landscape={landscape}
               onArrange={positioned ? arrange : undefined} snap={snap} showGrid={showGrid} />
@@ -516,6 +535,7 @@ function Editor() {
       onChoose={chooseMetric} onClose={() => setPicker(undefined)} />}
     {showPairing && <PairingDialog agent={connected ? agent : null} pending={pending} paired={!!paired} online={!!phoneOnline}
       onClose={() => setShowPairing(false)} onApprove={client.approve} onRevoke={client.revoke} />}
+    {showDiscord && <DiscordDialog client={client} onClose={() => setShowDiscord(false)} />}
     {showMonitoring && draft && <MonitoringDialog catalog={monitorCatalog}
       initial={draft.monitoring ?? defaultMonitoring} published={draft.saved.monitoring ?? defaultMonitoring}
       onApply={(before, monitoring) => {
@@ -621,6 +641,8 @@ function Inspector({ card, descriptor, pages, pageId, processInput, inert, canRe
           <Icon name="down" size={14} />
         </button>
       </div>}
+      {card.metric === 'discord.voice' && <DiscordPartsEditor parts={card.parts}
+        onChange={parts => onChange(card.id, { parts })} />}
       {card.metric === watchedProcessMetric && <label className="field">Имя процесса
         <input type="text" ref={processInput} value={name} placeholder="chrome.exe" autoComplete="off" spellCheck={false}
           onFocus={onEditStart} onBlur={onEditEnd} aria-invalid={invalidName} aria-describedby="process-hint"
@@ -707,7 +729,8 @@ function MetricPicker({ catalog, selected, add, onChoose, onClose }: {
   const groups = new Map<string, MetricDescriptor[]>();
   for (const option of catalog) {
     const group = metricGroupLabel(option.group);
-    const haystack = `${option.label} ${option.id} ${option.group} ${group}`.toLocaleLowerCase('ru-RU');
+    const alias = option.group === 'Discord' ? 'дискорд' : '';
+    const haystack = `${option.label} ${option.id} ${option.group} ${group} ${alias}`.toLocaleLowerCase('ru-RU');
     if (!terms.every(term => haystack.includes(term))) continue;
     const options = groups.get(group);
     if (options) options.push(option);

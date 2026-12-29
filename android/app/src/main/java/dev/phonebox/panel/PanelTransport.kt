@@ -25,10 +25,11 @@ import javax.net.ssl.X509TrustManager
 private const val HOST = "127.0.0.1"
 private const val PORT = 43821
 private const val PROTOCOL_HEADER = "X-PhoneBox-Protocol"
-private const val CURRENT_PROTOCOL = "6"
-private const val PREVIOUS_PROTOCOL = "5"
-private const val LEGACY_PROTOCOL = "4"
+internal const val DISCORD_PROTOCOL = 7
+private const val PAGED_PROTOCOL = 6
+private const val LEGACY_PROTOCOL = 4
 private const val MAX_LAYOUT_BYTES = 1_048_576L
+private const val UPGRADE_REQUIRED = 426
 
 internal class Pairing(val token: String, val leaf: ByteArray) {
     val verificationCode: String
@@ -67,7 +68,8 @@ internal fun probeLeaf(port: Int = PORT): ByteArray {
 }
 
 internal class PanelTransport(private val pairing: Pairing, private val port: Int = PORT) {
-    private var eventProtocol = CURRENT_PROTOCOL
+    var eventProtocol = DISCORD_PROTOCOL
+        private set
     private val trust = LeafTrust { certificate ->
         if (!MessageDigest.isEqual(certificate.encoded, pairing.leaf)) {
             throw ChangedCertificateException()
@@ -98,28 +100,33 @@ internal class PanelTransport(private val pairing: Pairing, private val port: In
     }
 
     fun fetchLayout(): LayoutResponse {
-        // Older agents treat unknown protocols as version 1.
-        for (protocol in listOf(CURRENT_PROTOCOL, PREVIOUS_PROTOCOL, LEGACY_PROTOCOL)) {
+        // Older agents treat unknown protocols as version 1 and can return a legacy layout.
+        // Still try protocol 6 to discover paging and screen reports when available.
+        for (protocol in DISCORD_PROTOCOL downTo LEGACY_PROTOCOL) {
             val response = fetchLayout(protocol)
-            if (response.code != 426 || protocol == LEGACY_PROTOCOL) return response
+            if (response.code == UPGRADE_REQUIRED) continue
+            if (protocol == DISCORD_PROTOCOL && response.code == 200 && eventProtocol < PAGED_PROTOCOL) continue
+            return response
         }
-        error("No layout protocol selected")
+        return LayoutResponse(UPGRADE_REQUIRED)
     }
 
-    private fun fetchLayout(protocol: String): LayoutResponse {
+    private fun fetchLayout(protocol: Int): LayoutResponse {
         val request = authorized("https://$HOST:$port/layout", protocol).build()
         return client.newCall(request).execute().use { response ->
             if (response.code != 200) return LayoutResponse(response.code)
 
             val source = response.body?.source() ?: throw IOException("Missing layout body")
             if (source.request(MAX_LAYOUT_BYTES + 1)) throw IOException("Layout exceeds size limit")
-            val negotiated = when (response.header(PROTOCOL_HEADER)) {
-                CURRENT_PROTOCOL -> CURRENT_PROTOCOL
-                PREVIOUS_PROTOCOL -> PREVIOUS_PROTOCOL
-                else -> LEGACY_PROTOCOL
-            }
-            val layout = PanelLayout.decode(JSONObject(source.readUtf8()), negotiated == CURRENT_PROTOCOL)
-            eventProtocol = negotiated
+            val json = JSONObject(source.readUtf8())
+            val supportedProtocol = response.header(PROTOCOL_HEADER)?.toIntOrNull()
+                ?.takeIf { it in LEGACY_PROTOCOL..protocol } ?: LEGACY_PROTOCOL
+            val layout = PanelLayout.decode(
+                json,
+                paged = supportedProtocol >= PAGED_PROTOCOL,
+                supportsDiscord = supportedProtocol >= DISCORD_PROTOCOL,
+            )
+            eventProtocol = supportedProtocol
             LayoutResponse(response.code, layout)
         }
     }
@@ -133,8 +140,9 @@ internal class PanelTransport(private val pairing: Pairing, private val port: In
         client.connectionPool.evictAll()
     }
 
-    private fun authorized(url: String, protocol: String): Request.Builder {
-        return Request.Builder().url(url).header(PROTOCOL_HEADER, protocol).header("Authorization", "Bearer ${pairing.token}")
+    private fun authorized(url: String, protocol: Int): Request.Builder {
+        return Request.Builder().url(url).header(PROTOCOL_HEADER, protocol.toString())
+            .header("Authorization", "Bearer ${pairing.token}")
     }
 }
 
