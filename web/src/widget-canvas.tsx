@@ -6,9 +6,9 @@ import {
   type CanvasView, type Frame, type Handle, type Point, type Segment,
 } from './widget-gestures';
 import { layoutWidget, worldLayers } from './widget-layout';
-import { duplicateLayers, editable, moveLayers, roots } from './widget-operations';
+import { duplicateLayers, moveLayers, roots } from './widget-operations';
 import { WidgetView } from './widget-view';
-import type { Layer, Widget } from './widgets';
+import { layerIndex, type Layer, type Widget } from './widgets';
 import './widget-canvas.css';
 
 type Props = {
@@ -141,8 +141,9 @@ export function WidgetCanvas({ widget, ids, select, commit, metrics, monitoring 
   const layout = useMemo(() => layoutWidget(display, display.width, display.height, metrics, monitoring),
     [display, metrics, monitoring]);
   const world = useMemo(() => worldLayers(layout), [layout]);
+  const { editable } = useMemo(() => layerIndex(display.layers), [display.layers]);
   const selected = roots(world, displayIds);
-  const movable = selected.filter(layer => editable(display.layers, layer.id));
+  const movable = selected.filter(layer => editable(layer.id));
   const frame = selectionFrame(movable);
   const selectedBounds = selectionFrame(selected.map(layer => ({ ...layer, ...layerBounds(layer), rotation: 0 })));
   const movableBounds = selectionFrame(movable.map(layer => ({ ...layer, ...layerBounds(layer), rotation: 0 })));
@@ -263,9 +264,9 @@ export function WidgetCanvas({ widget, ids, select, commit, metrics, monitoring 
       const alreadySelected = !!clicked && ids.includes(clicked);
       const selection = !clicked || alreadySelected ? ids : event.shiftKey ? [...ids, clicked] : [clicked];
       if (!sameIds(selection, ids)) select(selection);
-      const active = roots(world, selection).filter(layer => editable(widget.layers, layer.id));
+      const active = roots(world, selection).filter(layer => editable(layer.id));
       const activeFrame = selectionFrame(active);
-      if (!activeFrame || (clicked && !editable(widget.layers, clicked))) {
+      if (!activeFrame || (clicked && !editable(clicked))) {
         if (alreadySelected && event.shiftKey) select(ids.filter(id => id !== clicked));
         return;
       }

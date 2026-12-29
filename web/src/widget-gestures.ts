@@ -1,5 +1,5 @@
 import type { Rect } from './model.ts';
-import type { Layer, Widget } from './widgets.ts';
+import { layerIndex, type Layer, type Widget } from './widgets.ts';
 
 export type Point = { x: number; y: number };
 export type CanvasView = Point & { scale: number };
@@ -100,7 +100,8 @@ function scaleGroupContents(layers: Layer[], before: Layer[], calculated: Map<st
   return resized.size ? layers.map(layer => resized.get(layer.id) ?? layer) : layers;
 }
 
-function resizeFrame(frame: Frame, handle: Handle, delta: Point, ratio: boolean, layer?: Layer): Frame {
+function resizeFrame(frame: Frame, handle: Handle, delta: Point, ratio: boolean, layers: Layer[]): Frame {
+  const layer = layers.length === 1 ? layers[0] : undefined;
   const axis = handleAxes(handle);
   const local = rotate(delta, -frame.rotation);
   let w = frame.w + axis.x * local.x;
@@ -109,8 +110,15 @@ function resizeFrame(frame: Frame, handle: Handle, delta: Point, ratio: boolean,
     const horizontal = w / frame.w;
     const vertical = h / frame.h;
     const factor = Math.abs(horizontal - 1) >= Math.abs(vertical - 1) ? horizontal : vertical;
-    const bounded = constrain(factor, Math.max((layer?.minW ?? 1) / frame.w, (layer?.minH ?? 1) / frame.h),
-      Math.min((layer?.maxW ?? Infinity) / frame.w, (layer?.maxH ?? Infinity) / frame.h, layer ? 8192 / Math.max(frame.w, frame.h) : Infinity));
+    let min = 0;
+    let max = Infinity;
+    for (const item of layers) {
+      const width = Math.max(1,item.w);
+      const height = Math.max(1,item.h);
+      min = Math.max(min, (item.minW ?? 1) / width, (item.minH ?? 1) / height);
+      max = Math.min(max, (item.maxW ?? 8192) / width, (item.maxH ?? 8192) / height);
+    }
+    const bounded = constrain(factor,min,max);
     w = frame.w * bounded;
     h = frame.h * bounded;
   } else {
@@ -127,7 +135,7 @@ export function transformLayers(widget: Widget, layout: Layer[], world: Layer[],
   const calculated = new Map(layout.map(layer => [layer.id, layer]));
   const resized = transform.type === 'resize'
     ? resizeFrame(transform.frame, transform.handle, transform.delta, transform.ratio,
-      ids.length === 1 ? widget.layers.find(layer => layer.id === ids[0]) : undefined)
+      layout.filter(layer => selected.has(layer.id)))
     : undefined;
   let layers = widget.layers.map(layer => {
     if (!selected.has(layer.id)) return layer;
@@ -294,17 +302,7 @@ function contains(outer: Rect, inner: Rect) {
 }
 
 export function marqueeIds(layers: Layer[], box: Rect, canvas?: Rect): string[] {
-  const byId = new Map(layers.map(layer => [layer.id, layer]));
-  function ancestors(layer: Layer) {
-    const parents: Layer[] = [];
-    for (let parent = layer.parent; parent;) {
-      const current = byId.get(parent);
-      if (!current) break;
-      parents.push(current);
-      parent = current.parent;
-    }
-    return parents;
-  }
+  const { ancestors } = layerIndex(layers);
   const candidates = layers.filter(layer => {
     let bounds: Rect | undefined = layerBounds(layer);
     if (canvas) bounds = intersection(bounds, canvas);

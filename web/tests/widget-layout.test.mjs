@@ -12,6 +12,16 @@ const widget = (layers, properties = {}) => ({
 
 const geometry = layers => layers.map(({ id, x, y, w, h }) => [id, x, y, w, h]);
 
+test('a nested row wraps at the assigned width before a column shares the remaining height', () => {
+  const design = widget([
+    layer('col',{kind:'column',w:80,h:100}),
+    layer('row',{kind:'row',parent:'col',widthMode:'fill',heightMode:'hug',wrap:true}),
+    layer('a',{parent:'row',w:60}), layer('b',{parent:'row',w:60}),
+    layer('rest',{parent:'col',heightMode:'fill'}),
+  ]);
+  assert.deepEqual(geometry(layoutWidget(design)).at(-1),['rest',0,40,40,60]);
+});
+
 test('Fit and Stretch scale the same composition while Responsive lays out within the card', () => {
   const design = widget([layer('frame', { kind: 'group', x: 10, y: 5, widthMode: 'fill', heightMode: 'fill' })]);
   const wide = { ...design, mode: 'stretch' };

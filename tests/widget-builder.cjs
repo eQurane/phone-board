@@ -130,7 +130,15 @@ async function check() {
     await button('Горизонтальный контейнер').click();
     await page.getByLabel('Интервал, px').fill('12');
     await page.getByLabel('Перенос',{exact:true}).check();
+    await press('Control+z');
+    assert.equal(await page.getByLabel('Перенос',{exact:true}).isChecked(),false);
+    await press('Control+y');
+    assert.equal(await page.getByLabel('Перенос',{exact:true}).isChecked(),true);
     await page.getByLabel('Масштабирование виджета').selectOption('responsive');
+    await press('Control+z');
+    assert.equal(await page.getByLabel('Масштабирование виджета').inputValue(),'fit');
+    await press('Control+y');
+    assert.equal(await page.getByLabel('Масштабирование виджета').inputValue(),'responsive');
     await button('Значение').first().click();
     await page.getByRole('combobox',{name:'Источник'}).selectOption('gpu');
     await button('Значение').first().click();

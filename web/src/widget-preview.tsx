@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Metrics, MetricDescriptor, Monitoring } from './model';
 import type { Widget } from './widgets';
 import { WidgetView } from './widget-view';
-import { testMetrics } from './widget-session';
+import { testMetrics } from './widget-preview-data';
 
 export function WidgetPreview({ widget, metrics, catalog, monitoring, close }: {
   widget: Widget; metrics: Metrics | null; catalog: MetricDescriptor[]; monitoring?: Monitoring; close: () => void;

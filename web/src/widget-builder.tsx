@@ -98,11 +98,13 @@ export function WidgetBuilder({ initial, catalog, metrics, monitoring, folders, 
       const code = e.code;
       if (code === 'Escape') { e.preventDefault(); back(); return; }
       if (ctrl && code === 'KeyS') { e.preventDefault(); save(); return; }
-      if (e.target instanceof HTMLElement && (e.target.matches('input,textarea,select') || e.target.isContentEditable)) return;
+      const field = e.target instanceof HTMLElement ? e.target : null;
+      if (field?.matches('input:not([type=checkbox],[type=color]),textarea') || field?.isContentEditable) return;
       const actions: Record<string,LayerAction> = ctrl
         ? { KeyD:'duplicate', KeyG:e.shiftKey ? 'ungroup' : 'group', KeyC:'copy', KeyV:'paste' }
         : { Delete:'delete', F2:'rename' };
       if (ctrl && (code === 'KeyZ' || code === 'KeyY')) travel(code === 'KeyY' || e.shiftKey ? 'redo' : 'undo');
+      else if (field?.matches('input,select') && !ctrl) return;
       else if (actions[code]) command(actions[code]);
       else if (!ctrl && code.startsWith('Arrow')) {
         const step = e.shiftKey ? 10 : 1;

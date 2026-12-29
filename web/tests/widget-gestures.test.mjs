@@ -36,6 +36,14 @@ test('resizing a rotated layer with proportions locked preserves its opposite co
   assert.deepEqual(next.layers, [{ ...shape, x: 70, y: 110, w: 120, h: 60 }]);
 });
 
+test('proportional multi-resize uses a common scale limited by the tightest layer', () => {
+  const design = widget(layer('a',0,0,20,20,{maxW:30}),layer('b',40,0,20,20));
+  const next = gestures.transformLayers(design, design.layers, design.layers,['a','b'],{
+    type:'resize',frame:gestures.selectionFrame(design.layers),handle:'se',delta:{x:60,y:20},ratio:true,
+  });
+  assert.deepEqual(next.layers.map(l=>[l.x,l.w,l.h]),[[0,30,30],[60,30,30]]);
+});
+
 test('rotating two selected elements turns their centers around the common pivot', () => {
   const left = layer('left', 10, 10, 20, 10);
   const right = layer('right', 50, 10, 20, 10);

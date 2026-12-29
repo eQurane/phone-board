@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { Icon } from './icons.tsx';
 import type { Metrics, Monitoring } from './model.ts';
-import { isContainer, kinds, type Layer, type Widget } from './widgets.ts';
-import { editable, layerName, movableLayers, moveLayers, roots, type LayerAction, type LayerPlacement } from './widget-operations.ts';
+import { isContainer, kinds, layerIndex, type Layer, type Widget } from './widgets.ts';
+import { arrangementMinimum, editableRoots, layerName, movableLayers, moveLayers, type LayerAction, type LayerPlacement } from './widget-operations.ts';
 import './widget-tree.css';
 
 type Command = (action: LayerAction, ids?: string[]) => void;
@@ -27,7 +27,7 @@ const actionItems = [
 ] satisfies { action: keyof ReturnType<typeof layerCommands>; title: string; shortcut?: string }[];
 
 function layerCommands(layers: Layer[], ids: string[], canPaste: boolean) {
-  const selected = roots(layers, ids).filter(layer => editable(layers, layer.id));
+  const selected = editableRoots(layers, ids);
   const moving = new Set(selected.map(layer => layer.id));
   function canReorder(up: boolean) {
     return selected.some(layer => {
@@ -106,21 +106,15 @@ export function WidgetTree({ widget, ids, select, commit, command, canPaste = fa
   const [drop, setDrop] = useState<Drop>();
   const [menu, setMenu] = useState<Menu>();
   const menuSource = useRef<HTMLElement>(null);
-  const children = new Map<string | undefined, Layer[]>();
-  const byId = new Map(widget.layers.map(layer => [layer.id, layer]));
-  for (const layer of widget.layers) {
-    const list = children.get(layer.parent) ?? [];
-    list.push(layer);
-    children.set(layer.parent, list);
-  }
+  const { children, byId, editable: canEdit } = layerIndex(widget.layers);
 
   useEffect(() => {
     const parents = new Set<string>();
     for (const id of ids) {
-      let parent = widget.layers.find(layer => layer.id === id)?.parent;
+      let parent = byId.get(id)?.parent;
       while (parent && !parents.has(parent)) {
         parents.add(parent);
-        parent = widget.layers.find(layer => layer.id === parent)?.parent;
+        parent = byId.get(parent)?.parent;
       }
     }
     setCollapsed(previous => [...parents].some(id => previous.has(id)) ?
@@ -213,7 +207,7 @@ export function WidgetTree({ widget, ids, select, commit, command, canPaste = fa
       const expanded = !!needle || !collapsed.has(layer.id);
       const hidden = hiddenAbove || !!layer.hidden;
       const locked = lockedAbove || !!layer.locked;
-      const canMove = editable(widget.layers, layer.id);
+      const canMove = canEdit(layer.id);
       const hint = drop && drop.id === layer.id ? drop.placement : undefined;
       const selectLayer = (event: MouseEvent) => select(event.shiftKey ? (ids.includes(layer.id) ?
         ids.filter(id => id !== layer.id) : [...ids, layer.id]) : [layer.id]);
@@ -302,7 +296,7 @@ export function LayerActions({ widget, ids, command }: { widget: Widget; ids: st
   const count = movableLayers(widget, ids).length;
   return <fieldset className="widget-arrangement"><legend>Выравнивание</legend>
     {arrangements.map(([action, label, path]) => <button className="icon-button" type="button" key={action}
-      title={label} aria-label={label} disabled={count < (action.startsWith('distribute-') ? 3 : 2)} onClick={() => command(action)}>
+      title={label} aria-label={label} disabled={count < arrangementMinimum[action]} onClick={() => command(action)}>
       <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
         <path d={path} fill="none" />
       </svg>

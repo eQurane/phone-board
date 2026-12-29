@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { newWidget } from '../src/widgets.ts';
-import { startSession, editWidget, travelWidget, testMetrics } from '../src/widget-session.ts';
+import { startSession, editWidget, travelWidget } from '../src/widget-session.ts';
+import { testMetrics } from '../src/widget-preview-data.ts';
 
 test('manual GPU readings are local, distinguish missing data from zero and feed charts', () => {
   const live = {cpu:10, ram:20, usedMiB:1, totalMiB:2, values:{gpu:{value:0, unit:'%'}}};

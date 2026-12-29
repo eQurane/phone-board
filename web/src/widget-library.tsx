@@ -9,7 +9,8 @@ import { Icon, metricIcon } from './icons';
 import './widget-library.css';
 
 type Client = ReturnType<typeof agentClient>;
-function describeLosses(change: ReturnType<typeof planChange>) {
+type Losses = Pick<ReturnType<typeof planChange>, 'removed'>;
+function describeLosses(change: Losses) {
   return change.removed.map(item => item.place + ' · слой ' + item.layer + ' · ' + names[item.field]);
 }
 type Actions = { client: Client; onClose: () => void; commit: (update: (draft: Draft) => Draft) => void };
@@ -61,9 +62,10 @@ export function Publications({ client, onClose, commit }: Actions) {
   </dialog>;
 }
 
-export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, onChoose, onAdd, onClose, commit, onSaved }: Actions & {
+export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, onChoose, onAdd, onClose, commit, planSave }: Actions & {
   draft: Draft; catalog: MetricDescriptor[]; ready: MetricDescriptor[]; metrics: Metrics | null; adding: boolean;
-  onChoose: (metric: MetricDescriptor) => void; onAdd: (widget: Widget) => void; onSaved: (widget: Widget) => void;
+  onChoose: (metric: MetricDescriptor) => void; onAdd: (widget: Widget) => void;
+  planSave: (widget: Widget) => Losses & { apply: () => void };
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [library, setLibrary] = useState<Library>();
@@ -89,15 +91,14 @@ export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, 
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
   }
-  async function write(next: Library, change?: { id: string; widget?: Widget }) {
+  async function write(next: Library, apply?: () => void) {
     if (busy) return;
     setBusy(true);
     setError('');
     try {
       setLibrary(await client.saveLibrary(next));
-      if (change) {
-        if (change.widget?.id === change.id) onSaved(change.widget);
-        else commit(current => planChange(current, change.id, change.widget).draft);
+      if (apply) {
+        apply();
         edit(undefined);
         remove(undefined);
         setFilter('mine');
@@ -108,9 +109,10 @@ export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, 
   }
   function save(widget: Widget) {
     if (!library) return;
-    const losses = describeLosses(planChange(draft, widget.id, widget));
+    const plan = planSave(widget);
+    const losses = describeLosses(plan);
     if (losses.length && !confirm('Будут удалены переопределения (' + losses.length + ')\n' + losses.join('\n') + '\n\nСохранить?')) return;
-    void write({ ...library, widgets: [widget, ...widgets.filter(w => w.id !== widget.id)] }, { id: widget.id, widget });
+    void write({ ...library, widgets: [widget, ...widgets.filter(w => w.id !== widget.id)] }, plan.apply);
   }
   function toggle(id: string) {
     if (!library) return;
@@ -121,7 +123,7 @@ export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, 
     if (!library || !deleting) return;
     const { id } = deleting;
     void write({ ...library, widgets: widgets.filter(w => w.id !== id), favorites: library.favorites.filter(key => key !== id) },
-      { id, widget });
+      () => commit(current => planChange(current,id,widget).draft));
   }
   const target = widgets.find(w => w.id === replacement);
   const removal = deleting && planChange(draft, deleting.id, target);

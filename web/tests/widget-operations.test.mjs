@@ -1,12 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { copyLayers, moveLayers, runAction } from '../src/widget-operations.ts';
+import { layoutWidget, worldLayers } from '../src/widget-layout.ts';
 
 const layer = (id, fields = {}) => ({
   id, kind: 'rect', color: '#ffffff', open: [], x: 0, y: 0, w: 10, h: 10, ...fields,
 });
 
 const widget = (...layers) => ({ id: 'widget', name: 'GPU', width: 320, height: 180, layers });
+
+test('grouping fill siblings and ungrouping their row preserve the visible widths', () => {
+  const design = widget(layer('row',{kind:'row',w:80}),
+    layer('a',{parent:'row',widthMode:'fill'}),layer('b',{parent:'row',widthMode:'fill'}));
+  for (const result of [runAction(design,['a','b'],'group'),runAction(design,['row'],'ungroup')]) {
+    const rects = worldLayers(layoutWidget(result.widget)).filter(l=>l.kind==='rect');
+    assert.deepEqual(rects.map(l=>[l.x,l.w]),[[0,40],[40,40]]);
+  }
+});
 
 test('delete removes an entire selected branch and protects locks above and below it', () => {
   const initial = widget(
@@ -83,6 +93,12 @@ test('group and ungroup retain sibling coordinates within a nested container', (
   assert.deepEqual(restored.ids, ['a', 'b']);
   assert.deepEqual(restored.widget.layers.map(({ id, parent, x, y }) => [id, parent, x, y]),
     [['outer', undefined, 5, 7], ['a', 'outer', 4, 6], ['b', 'outer', 22, 9]]);
+});
+
+test('center alignment keeps the measured width when moving a free fill layer', () => {
+  const design = {...widget(layer('a',{w:20}),layer('b',{x:40,widthMode:'fill'})),width:80};
+  const aligned = runAction(design,['a','b'],'align-center').widget;
+  assert.deepEqual(layoutWidget(aligned).map(l=>l.x+l.w/2),[40,40]);
 });
 
 test('distribute gives different-width layers equal horizontal gaps, ignoring hidden layers', () => {

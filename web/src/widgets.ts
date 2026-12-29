@@ -28,6 +28,38 @@ export type Widget = { id: string; name: string; width: number; height: number; 
   mode?: 'fit' | 'stretch' | 'responsive' };
 export type Library = { revision: number; widgets: Widget[]; favorites: string[] };
 
+// A lock protects its descendants, and also the containers that could transform
+// or remove it. Siblings remain editable.
+export function layerIndex(layers: Layer[]) {
+  const byId = new Map(layers.map(layer => [layer.id,layer]));
+  const children = new Map<string | undefined,Layer[]>();
+  const protectedIds = new Set<string>();
+  function ancestors(layer: Layer) {
+    const parents: Layer[] = [];
+    for (let parent = layer.parent; parent;) {
+      const current = byId.get(parent);
+      if (!current || parents.includes(current)) break;
+      parents.push(current);
+      parent = current.parent;
+    }
+    return parents;
+  }
+  for (const layer of layers) {
+    const siblings = children.get(layer.parent) ?? [];
+    siblings.push(layer);
+    children.set(layer.parent,siblings);
+    if (layer.locked) {
+      protectedIds.add(layer.id);
+      for (const parent of ancestors(layer)) protectedIds.add(parent.id);
+    }
+  }
+  function editable(id: string) {
+    const layer = byId.get(id);
+    return !!layer && !protectedIds.has(id) && !ancestors(layer).some(parent=>parent.locked);
+  }
+  return { byId, children, ancestors, editable };
+}
+
 export function widgetCard(widget: Widget): Card {
   return { id: crypto.randomUUID(), label: widget.name, metric: 'widget', color: '#87e9c7', bar: false, widget };
 }
@@ -77,16 +109,27 @@ export function planChange(initial: Draft, id: string, widget?: Widget) {
 
 // A page undo can restore an entire page. Keep linked cards current on both sides
 // of the edit, without adding a page action or modifying its saved publication.
-export function syncWidget(history: DraftHistory, widget: Widget): DraftHistory {
+export function planWidgetSave(history: DraftHistory, widget: Widget) {
   const updated = new Map<Draft, Draft>();
+  const removed: ReturnType<typeof planChange>['removed'] = [];
+  const seen = new Set<string>();
   const sync = (draft: Draft) => {
-    if (!updated.has(draft)) updated.set(draft, planChange(draft,widget.id,widget).draft);
-    return updated.get(draft)!;
+    const known = updated.get(draft);
+    if (known) return known;
+    const plan = planChange(draft,widget.id,widget);
+    for (const loss of plan.removed) {
+      const key = JSON.stringify(loss);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      removed.push(draft === history.draft ? loss : {...loss, place:'История черновика · ' + loss.place});
+    }
+    updated.set(draft,plan.draft);
+    return plan.draft;
   };
   const edit = (entry: DraftHistory['past'][number]) =>
     ({ ...entry, before:sync(entry.before), after:sync(entry.after) });
-  return { ...history, draft:history.draft && sync(history.draft),
-    past:history.past.map(edit), future:history.future.map(edit) };
+  return { removed, history:{ ...history, draft:history.draft && sync(history.draft),
+    past:history.past.map(edit), future:history.future.map(edit) } };
 }
 
 export function parameters(kind: Kind): Parameter[] {

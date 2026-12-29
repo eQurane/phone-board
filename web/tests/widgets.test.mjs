@@ -43,16 +43,26 @@ test('saving in both orientations removes only withdrawn overrides and leaves pu
   assert.equal(initial.saved.dashboards.portrait.pages[0].cards[0].widget.layers[0].color,'#eeeeee');
 });
 
+test('withdrawing a parameter warns about overrides recoverable only through page undo',()=>{
+  const history = recordEdit({draft:draft(),past:[],future:[]}, current => editCards(current,'portrait',()=>[]));
+  const updated = {...widget,layers:[{...title,open:['text']}]};
+  const plan = widgets.planWidgetSave(history,updated);
+  assert.deepEqual(plan.removed.map(item=>item.field),['color']);
+  assert.match(plan.removed[0].place,/История/);
+  const restored = travelHistory(plan.history,'undo').draft.dashboards.portrait.pages[0].cards[0];
+  assert.deepEqual(restored.overrides,{'title:text':'Мой GPU'});
+});
+
 test('saving a linked widget leaves page undo and redo focused on page edits',()=>{
   const updated = {...widget, mode:'stretch'};
   const pageEdit = recordEdit({draft:draft(),past:[],future:[]}, current =>
     editCards(current,'portrait',cards=>cards.map(card=>({...card,rect:{x:10,y:15,w:300,h:200}}))));
-  const saved = widgets.syncWidget(pageEdit,updated);
+  const saved = widgets.planWidgetSave(pageEdit,updated).history;
   const undo = travelHistory(saved,'undo');
   const card = state => state.draft.dashboards.portrait.pages[0].cards[0];
   assert.equal(card(undo).rect,undefined);
   assert.equal(card(undo).widget.mode,'stretch');
-  const redo = travelHistory(widgets.syncWidget(undo,{...widget,mode:'responsive'}),'redo');
+  const redo = travelHistory(widgets.planWidgetSave(undo,{...widget,mode:'responsive'}).history,'redo');
   assert.equal(card(redo).rect.x,10);
   assert.equal(card(redo).widget.mode,'responsive');
   assert.equal(redo.draft.saved.dashboards.portrait.pages[0].cards[0].widget.mode,undefined);
