@@ -48,7 +48,12 @@ fn reverse_target(list: &str) -> Option<&str> {
 }
 // The device list is diagnostic only. A network serial must never be used
 // for forwarding, command dispatch, or deciding which phone to start.
-fn missing_usb(list: &str) -> &'static str {
+struct UsbDiagnostic {
+    message: &'static str,
+    disconnected: bool,
+}
+
+fn missing_usb(list: &str) -> UsbDiagnostic {
     let mut wireless = false;
     let mut physical = 0;
     let mut state = "";
@@ -67,13 +72,17 @@ fn missing_usb(list: &str) -> &'static str {
         physical += 1;
         state = status;
     }
-    match (physical, state, wireless) {
+    let message = match (physical, state, wireless) {
         (0, _, true) => "Виден только Wi-Fi. Проверьте USB-отладку и драйвер ADB.",
         (0, _, false) => "Нет USB-соединения. Проверьте кабель, отладку и драйвер ADB.",
         (1, "unauthorized", _) => "Разблокируйте телефон и разрешите отладку по USB.",
         (1, "offline", _) => "Телефон не отвечает. Переподключите USB.",
         (1, _, _) => "Ожидание проводного соединения",
         _ => "Подключите только один телефон по USB.",
+    };
+    UsbDiagnostic {
+        message,
+        disconnected: physical == 0,
     }
 }
 pub async fn launch_panel() {
@@ -104,6 +113,7 @@ pub async fn run(app: App, mut stop: watch::Receiver<bool>) {
     let mut owned = None;
     loop {
         let mut status;
+        let mut disconnected = false;
         if let Some(serial) = adb(&path, &["get-serialno"])
             .await
             .filter(|s| !s.is_empty() && s != "unknown")
@@ -128,13 +138,17 @@ pub async fn run(app: App, mut stop: watch::Receiver<bool>) {
             }
         } else {
             status = match adb(&path, &["devices", "-l"]).await {
-                Some(list) => missing_usb(&list),
+                Some(list) => {
+                    let diagnostic = missing_usb(&list);
+                    disconnected = diagnostic.disconnected;
+                    diagnostic.message
+                }
                 None => "Сервер ADB недоступен",
             };
         }
         {
             let mut data = app.data.lock().await;
-            if status.starts_with("Нет USB-соединения") {
+            if disconnected {
                 data.incompatible_panel = None;
             }
             data.adb = status.into();
@@ -156,10 +170,17 @@ pub async fn run(app: App, mut stop: watch::Receiver<bool>) {
 fn transport_diagnostics() {
     let wifi =
         "List of devices attached\nadb-ab-123._adb-tls-connect._tcp device product:RMX3301\n";
-    assert!(missing_usb(wifi).contains("Wi-Fi"));
-    assert!(missing_usb(&format!("{wifi}0123 unauthorized")).contains("Разблокируйте"));
-    assert!(missing_usb("123 offline").contains("не отвечает"));
-    assert!(missing_usb("123 device\n456 device").contains("только один"));
+    assert!(missing_usb(wifi).disconnected);
+    assert!(missing_usb("").disconnected);
+    assert!(!missing_usb("123 device").disconnected);
+    assert!(missing_usb(wifi).message.contains("Wi-Fi"));
+    assert!(missing_usb(&format!("{wifi}0123 unauthorized"))
+        .message
+        .contains("Разблокируйте"));
+    assert!(missing_usb("123 offline").message.contains("не отвечает"));
+    assert!(missing_usb("123 device\n456 device")
+        .message
+        .contains("только один"));
 }
 #[test]
 fn reverse_rules() {

@@ -159,6 +159,7 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
                 checkId(card, seen)
                 if (card.opt("metric") !is String || card.opt("label") !is String ||
                     card.opt("color") !is String || card.opt("bar") !is Boolean) throw JSONException("Invalid card")
+                if (card.getString("metric") !in readyCards) throw JSONException("Unsupported card")
                 if (!PanelMediaProtocol.validDiscordCard(card, supportsDiscord)) throw JSONException("Invalid Discord card")
                 checkNavigationCard(card, pageIds)
             }

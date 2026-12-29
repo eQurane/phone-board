@@ -191,13 +191,21 @@ try{
       id:'c'+j,metric,label,color,bar,...(metric==='process.watch'?{process:'phonebox.exe'}:{})
     }));
     const ids=cards.map(c=>c.process ? c.metric+':'+c.process : c.metric);
-    await admin('publish',wire(version,cards));
+    // A designer can use all PC sources, including those without a ready-made card.
+    const allSources=i===0 ? {} : {monitoring:{rules:Object.fromEntries(sensors.map(d=>[d.id,{mode:'always'}]))}};
+    await admin('publish',wire(version,cards,[],allSources));
     version++;
     await until(()=>samples.some(s=>s.type==='layout'&&s.version===version));
     assert.deepEqual(cardsFrom(await mobile('/layout')),cards);
     visibility(version,cards);
     const findSamples=()=>samples.filter(s=>s.type==='metrics'&&ids.every(key=>key in s.metrics.values));
     await until(()=>findSamples().length>=3);
+    if(i!==0){
+      const readings=(await admin('state')).metrics.values;
+      assert.deepEqual(Object.keys(readings).sort(),sensors.map(d=>d.id==='process.watch'?'process.watch:phonebox.exe':d.id).sort());
+      assert.ok(readings['ram.total'].value>0);
+      assert.equal(typeof readings['gpu.model'].unit,'string');
+    }
     const values=findSamples().at(-1).metrics.values;
     for (const id of ids){
       const point=values[id];

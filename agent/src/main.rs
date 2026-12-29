@@ -52,6 +52,7 @@ struct Data {
     connected: bool,
     incompatible_panel: Option<Instant>,
     migration_notice: bool,
+    background_readings: monitor::Values,
     page_commands: Option<tokio::sync::mpsc::Sender<api::OpenPage>>,
     last_editor: Option<Instant>,
 }
@@ -121,6 +122,7 @@ async fn run(headless: bool) -> Result<()> {
             connected: false,
             incompatible_panel: None,
             migration_notice: p.migration_notice,
+            background_readings: Default::default(),
             page_commands: None,
             last_editor: None,
             adb: if manual {

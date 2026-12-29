@@ -132,13 +132,17 @@ async fn state(State(app): State<App>) -> Json<Value> {
         let _ = app.wake.try_send(());
     }
     s.last_editor = Some(Instant::now());
+    let mut metrics = app.metrics.borrow().clone();
+    if let Some(snapshot) = &mut metrics {
+        snapshot.values.extend(s.background_readings.clone());
+    }
     let pending = s
         .pending
         .as_ref()
         .filter(|p| p.expires > Instant::now())
         .map(|p| json!({"code":p.code,"name":p.name}));
     Json(
-        json!({"layout":s.layout,"metrics":*app.metrics.borrow(),"adb":s.adb,"paired":s.paired.is_some(),"connected":s.connected,"pending":pending,
+        json!({"layout":s.layout,"metrics":metrics,"adb":s.adb,"paired":s.paired.is_some(),"connected":s.connected,"pending":pending,
             "migrationNotice":s.migration_notice,"upgradeRequired":s.upgrade_required(),
             "panelProtocol":s.connected.then_some(PANEL_PROTOCOL),"panelVisible":s.viewport.as_ref().map(|v|v.visible),"screen":s.screen,
             "panelSession":s.connected.then(|| *app.session.borrow()),
@@ -167,6 +171,7 @@ async fn publish(State(app): State<App>, Json(mut layout): Json<Layout>) -> Repl
     }
     layout.version += 1;
     profile::publish(&mut s.db, &layout).map_err(|_| STORAGE)?;
+    s.background_readings.clear();
     app.metrics.send_replace(None);
     app.controller.state.send_replace(None);
     app.version.send_replace(layout.version);

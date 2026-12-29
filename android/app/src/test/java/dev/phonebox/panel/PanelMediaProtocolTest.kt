@@ -118,7 +118,7 @@ class PanelMediaProtocolTest {
         val dashboards = pages.getJSONObject("dashboards")
         dashboards.getJSONObject("portrait").getJSONArray("pages").getJSONObject(0).put("cards", JSONArray().put(portrait))
         val wide = dashboards.getJSONObject("landscape").getJSONArray("pages").getJSONObject(0)
-        for (retired in cards.drop(1) + card("audio", "media.spectrum")) {
+        for (retired in cards.drop(1) + listOf(card("audio", "media.spectrum"), card("model", "gpu.model"))) {
             wide.put("cards", JSONArray().put(retired))
             assertThrows(JSONException::class.java) { PanelLayout.decode(pages, paged = true, supportsDiscord = true) }
         }

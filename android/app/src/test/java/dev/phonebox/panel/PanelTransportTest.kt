@@ -54,6 +54,16 @@ class PanelTransportTest {
             admin("approve", JSONObject().put("code", pair.verificationCode))
             val layout = requireNotNull(transport.fetchLayout().layout)
             assertEquals(1L, layout.version)
+            // Older agents lack quickAdd. Verify the APK's local filter against the current catalog.
+            val catalog = admin("state").getJSONArray("catalog")
+            for (index in 0 until catalog.length()) {
+                val item = catalog.getJSONObject(index)
+                val copy = PanelLayout(layout.version, JSONObject(layout.json.toString()))
+                val metric = item.getString("id")
+                copy.firstPageCards(false).getJSONObject(0).put("metric", metric)
+                val compatible = PanelLayout.fromPreviousAgent(copy.json, supportsDiscord = true)
+                assertEquals(metric, if (item.getBoolean("quickAdd")) 2 else 1, compatible.firstPageCards(false).length())
+            }
             val messages = LinkedBlockingQueue<JSONObject>()
             val ws = transport.openEvents(object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, text: String) {

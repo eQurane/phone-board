@@ -113,7 +113,7 @@ pub struct Viewport {
 
 #[derive(Clone, Copy)]
 enum Screen<'a> {
-    // Legacy panel or an editor with no phone paired.
+    // An editor with no phone paired.
     All,
     Panel(&'a Viewport),
     Waiting,
@@ -345,8 +345,17 @@ pub fn run(app: App, quit: watch::Receiver<bool>, wake: Receiver<()>) {
             let metrics = plan
                 .display
                 .then(|| Sampler::snapshot(store.readings(&plan, now)));
-            let s = app.data.blocking_lock();
+            // Keep enabled sources without cards local to the editor. Sending them
+            // over WSS could disclose e.g. process names absent from the layout.
+            let background_readings = store
+                .cache
+                .iter()
+                .filter(|(key, _)| !plan.selected.contains(*key))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            let mut s = app.data.blocking_lock();
             if s.layout.version == plan.version {
+                s.background_readings = background_readings;
                 app.metrics.send_replace(metrics);
             }
         }

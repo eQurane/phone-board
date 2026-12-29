@@ -62,7 +62,6 @@ internal object PanelMediaProtocol {
 
     fun validDiscordCard(card: JSONObject, supportsDiscord: Boolean): Boolean {
         val metric = card.getString("metric")
-        if (metric.startsWith("media.") && metric != "media.player" && metric != "media.mixer") return false
         if (metric.startsWith("discord.") && (!supportsDiscord || metric != "discord.voice")) return false
         if (card.has("parts")) {
             return metric == "discord.voice" && validDiscordParts(card.optJSONArray("parts"))
