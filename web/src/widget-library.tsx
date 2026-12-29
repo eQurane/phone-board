@@ -1,0 +1,190 @@
+import { useEffect, useRef, useState } from 'react';
+import type { agentClient } from './agent';
+import { isLayout, receiveLayout, type Draft, type MetricDescriptor, type Metrics } from './model';
+import { duplicateWidget, fromReady, newWidget, planChange, type Library, type Widget } from './widgets';
+import { WidgetView } from './widget-view';
+import { WidgetBuilder } from './widget-builder';
+import { Icon, metricIcon } from './icons';
+import './widget-library.css';
+
+type Client = ReturnType<typeof agentClient>;
+type Actions = { client: Client; onClose: () => void; commit: (update: (draft: Draft) => Draft) => void };
+
+export function Publications({ client, onClose, commit }: Actions) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [entries, setEntries] = useState<Awaited<ReturnType<Client['history']>>>([]);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    ref.current?.showModal();
+    client.history().then(setEntries).catch(e => setError(e.message));
+  }, [client]);
+  async function restore(version: number) {
+    try {
+      const snapshot = await client.snapshot(version);
+      if (!isLayout(snapshot)) throw new Error('Не удалось прочитать публикацию');
+      commit(current => ({ ...receiveLayout(null, snapshot), saved: current.saved }));
+      onClose();
+    } catch (e) { setError(String(e)); }
+  }
+  return <dialog className="widget-dialog publications" ref={ref} onClose={onClose} aria-label="История публикаций">
+    <header className="widget-toolbar"><h2>История публикаций</h2>
+      <button className="icon-button" onClick={onClose} aria-label="Закрыть">×</button></header>
+    <p>Выбранный макет заменит черновик. Панель получит его после нажатия «Применить».</p>
+    {error && <p role="alert">{error}</p>}
+    {entries.map(({ version, publishedAt }, i) => <div className="publication" key={version}>
+      <span>№ {version} {i === 0 && '· Текущая'}</span>
+      <time>{publishedAt ? new Date(publishedAt * 1000).toLocaleString('ru-RU') : 'Дата неизвестна'}</time>
+      <button className="button" onClick={() => void restore(version)}>В черновик</button>
+    </div>)}
+  </dialog>;
+}
+
+export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, onChoose, onAdd, onClose, commit }: Actions & {
+  draft: Draft; catalog: MetricDescriptor[]; ready: MetricDescriptor[]; metrics: Metrics | null; adding: boolean;
+  onChoose: (metric: MetricDescriptor) => void; onAdd: (widget: Widget) => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [library, setLibrary] = useState<Library>();
+  const [editing, edit] = useState<Widget>();
+  const [deleting, remove] = useState<Widget>();
+  const [replacement, replace] = useState('');
+  const [filter, setFilter] = useState(adding ? 'all' : 'mine');
+  const [query, search] = useState('');
+  const [sort, sortBy] = useState('default');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    ref.current?.showModal();
+    client.library().then(setLibrary).catch(e => setError(e.message));
+  }, [client]);
+
+  const widgets = library?.widgets ?? [];
+  const folders = [...new Set(widgets.flatMap(w => w.folder ? [w.folder] : []))];
+  const counts = new Map<string, number>();
+  for (const dashboard of Object.values(draft.dashboards)) {
+    for (const card of dashboard.pages.flatMap(p => p.cards)) {
+      const key = card.widget?.id ?? card.metric;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  async function write(next: Library, change?: { id: string; widget?: Widget }) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      setLibrary(await client.saveLibrary(next));
+      if (change) {
+        commit(current => planChange(current, change.id, change.widget).draft);
+        edit(undefined);
+        remove(undefined);
+        setFilter('mine');
+        search('');
+      }
+    } catch (e) { setError(String(e)); }
+    finally { setBusy(false); }
+  }
+  function save(widget: Widget) {
+    if (!library) return;
+    const { losses } = planChange(draft, widget.id, widget);
+    if (losses && !confirm('Будут удалены переопределения недоступных параметров (' + losses + '). Сохранить?')) return;
+    void write({ ...library, widgets: [widget, ...widgets.filter(w => w.id !== widget.id)] }, { id: widget.id, widget });
+  }
+  function toggle(id: string) {
+    if (!library) return;
+    const favorites = library.favorites.includes(id) ? library.favorites.filter(key => key !== id) : [...library.favorites, id];
+    void write({ ...library, favorites });
+  }
+  function deleteWidget(widget?: Widget) {
+    if (!library || !deleting) return;
+    const { id } = deleting;
+    void write({ ...library, widgets: widgets.filter(w => w.id !== id), favorites: library.favorites.filter(key => key !== id) },
+      { id, widget });
+  }
+  const target = widgets.find(w => w.id === replacement);
+  const removal = deleting && planChange(draft, deleting.id, target);
+  type Entry = { id: string; name: string; option?: MetricDescriptor; widget?: Widget };
+  const entries: Entry[] = [
+    ...widgets.map(widget => ({ id: widget.id, name: widget.name, widget })),
+    ...ready.map(option => ({ id: option.id, name: option.label, option })),
+  ];
+  const visible = entries.filter(({ id, name, widget, option }) =>
+    (filter === 'all' || filter === 'ready' && option || filter === 'mine' && widget
+      || filter === 'favorites' && library?.favorites.includes(id) || filter === 'folder:' + widget?.folder)
+    && [name, widget?.folder, option?.group].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+  if (sort === 'name') visible.sort((a,b) => a.name.localeCompare(b.name, 'ru'));
+  if (sort === 'count') visible.sort((a,b) => (counts.get(b.id) ?? 0) - (counts.get(a.id) ?? 0));
+
+  return <dialog ref={ref} className={'widget-dialog' + (editing ? ' fullscreen' : '')} aria-label="Библиотека виджетов"
+    onClose={onClose} onCancel={e => {
+      if (editing || deleting || busy) e.preventDefault();
+      if (!busy && deleting) remove(undefined);
+    }}>
+    {error && <div className="notice error-notice" role="alert">{error}</div>}
+    {editing ? <WidgetBuilder initial={editing} catalog={catalog} metrics={metrics} monitoring={draft.monitoring}
+      count={counts.get(editing.id) ?? 0} folders={folders} onSave={save} busy={busy} onBack={() => { edit(undefined); setError(''); }} />
+    : deleting && removal ? <section className="widget-delete" inert={busy}>
+      <h2>Удалить «{deleting.name}»?</h2>
+      <p>Связанные карточки · {removal.uses.length}</p>
+      <ul>{removal.uses.map((place,i) => <li key={i}>{place}</li>)}</ul>
+      {!!removal.uses.length && <select aria-label="Замена" value={replacement} onChange={e => replace(e.target.value)}>
+        <option value="">Удалить вместе с карточками</option>
+        {widgets.filter(w => w !== deleting).map(w => <option key={w.id} value={w.id}>Заменить на «{w.name}»</option>)}
+      </select>}
+      {!!removal.losses && <p>Будут потеряны переопределения · {removal.losses}</p>}
+      <footer className="widget-toolbar">
+        <button className="button" onClick={() => remove(undefined)}>Отмена</button>
+        <button className="button" onClick={() => deleteWidget(target)}>{target ? 'Заменить во всех карточках' :
+          removal.uses.length ? 'Удалить вместе с карточками' : 'Удалить виджет'}</button>
+      </footer>
+    </section> : <>
+      <header className="widget-toolbar">
+        <h2>{adding ? 'Добавить карточку' : 'Библиотека виджетов'}</h2>
+        <button className="button primary-button" disabled={!library || busy} onClick={() => edit(newWidget())}>+ Создать виджет</button>
+        <button className="icon-button" onClick={onClose} disabled={busy} aria-label="Закрыть">×</button>
+      </header>
+      <div className="widget-tools">
+        <input type="search" placeholder="Поиск виджетов" value={query} onChange={e => search(e.target.value)} />
+        <select aria-label="Раздел" value={filter} onChange={e => setFilter(e.target.value)}>
+          <option value="all">Все виджеты</option><option value="ready">Готовые виджеты</option>
+          <option value="mine">Мои виджеты</option><option value="favorites">Избранное</option>
+          {folders.map(name => <option value={'folder:' + name} key={name}>Папка · {name}</option>)}
+        </select>
+        <select aria-label="Сортировка" value={sort} onChange={e => sortBy(e.target.value)}>
+          <option value="default">По умолчанию</option><option value="name">По названию</option>
+          <option value="count">По использованию</option>
+        </select>
+      </div>
+      <div className="widget-gallery" inert={busy}>
+        {!visible.length && <p>{filter === 'mine' && !query ? 'Создайте виджет или выберите готовый за основу.' : 'Ничего не найдено'}</p>}
+        {visible.map(({ id, name, option, widget }) => {
+          const favorite = library?.favorites.includes(id);
+          const specialized = id === 'media.mixer' || id === 'discord.voice';
+          const template = widget ?? fromReady(option!);
+          return <article key={id}>
+            <button className="widget-preview" disabled={!adding && specialized} onClick={() => {
+              if (adding) widget ? onAdd(widget) : onChoose(option!);
+              else edit(template);
+            }}>
+              <div>{option && !option.intervals
+                ? <Icon name={metricIcon(id, option.group)} size={44} style={{ color: option.color }} />
+                : <WidgetView widget={template} metrics={metrics} monitoring={draft.monitoring} />}</div>
+              <strong>{name}</strong>
+            </button>
+            <div className="widget-meta">
+              <small>{option ? 'Готовый' : widget?.folder || 'Мой'} · Карточек {counts.get(id) ?? 0}</small>
+              <button className="icon-button" title="Избранное" aria-pressed={!!favorite} onClick={() => toggle(id)}>{favorite ? '★' : '☆'}</button>
+            </div>
+            <footer>
+              {widget ? <>
+                <button title="Изменить или переименовать" onClick={() => edit(widget)}>Изменить</button>
+                <button onClick={() => save(duplicateWidget(widget))}>Дублировать</button>
+                <button onClick={() => { remove(widget); replace(''); }} title="Удалить виджет"><Icon name="trash" size={15} /></button>
+              </> : specialized ? <small>Настройки в карточке</small>
+                : <button onClick={() => edit(template)}>Создать на основе</button>}
+            </footer>
+          </article>;
+        })}
+      </div>
+    </>}
+  </dialog>;
+}

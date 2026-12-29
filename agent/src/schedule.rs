@@ -161,25 +161,23 @@ impl Plan {
             }
         }
         for card in layout.all_cards() {
-            if !card.is_monitored() {
-                continue;
-            }
-            let key = card.key();
             let on_screen = visible
                 && match screen {
                     Screen::Panel(v) => v.cards.contains(&card.id),
                     _ => true,
                 };
-            let mode = cfg.rule(&key).mode;
-            if mode == Mode::Off {
-                plan.disabled.insert(key);
-                continue;
-            }
-            if card.chart {
-                plan.charts.insert(key.clone());
-            }
-            if (mode == Mode::Always && always) || (mode == Mode::Visible && on_screen) {
-                plan.active.insert(key.clone(), cfg.interval(&key));
+            for (key, chart) in card.sources() {
+                let mode = cfg.rule(&key).mode;
+                if mode == Mode::Off {
+                    plan.disabled.insert(key);
+                    continue;
+                }
+                if chart {
+                    plan.charts.insert(key.clone());
+                }
+                if (mode == Mode::Always && always) || (mode == Mode::Visible && on_screen) {
+                    plan.active.insert(key.clone(), cfg.interval(&key));
+                }
             }
         }
         plan
@@ -203,8 +201,9 @@ impl PublicationGrace {
                 self.deadline = None;
                 self.visible = layout
                     .all_cards()
-                    .filter(|card| card.is_monitored() && view.cards.contains(&card.id))
-                    .map(|card| card.key())
+                    .filter(|card| view.cards.contains(&card.id))
+                    .flat_map(|card| card.sources())
+                    .map(|(key, _)| key)
                     .filter(|key| plan.active.contains_key(key))
                     .collect();
             }
@@ -371,6 +370,39 @@ mod tests {
     fn ids(plan: &Plan) -> Vec<&str> {
         plan.active.keys().map(String::as_str).collect()
     }
+    #[test]
+    fn swipe_and_cancel_resolve_all_widget_sources_once() {
+        let mut layout = Layout::default();
+        let card = |id, source| {
+            json!({
+                "id":id, "label":"PC", "color":"#abcdef","metric":"widget","bar":false,
+                "widget":{"id":"display","name":"PC","width":300,"height":100,"layers":[
+                    {"id":"cpu","x":0,"y":0,"w":40,"h":40,"color":"#abcdef","kind":"ring","source":"cpu","open":[]},
+                    {"id":"graph","x":0,"y":40,"w":90,"h":40,"color":"#abcdef","kind":"chart","source":"gpu","open":["source"]},
+                    {"id":"load","x":50,"y":0,"w":40,"h":40,"color":"#abcdef","kind":"value","source":"gpu","open":[]}
+                ]}, "overrides":{"graph:source":source}
+            })
+        };
+        layout.dashboards.portrait.pages = serde_json::from_value(json!([
+            {"id":"one","name":"One","cards":[card("a","gpu")]},
+            {"id":"two","name":"Two","cards":[card("b","ram")]}
+        ]))
+        .unwrap();
+        assert!(layout.valid());
+        let mut view = Viewport {
+            visible: true,
+            cards: ["a".into(), "b".into()].into(),
+        };
+        let swipe = Plan::new(&layout, Screen::Panel(&view));
+        assert_eq!(ids(&swipe), ["cpu", "gpu", "ram"]);
+        assert_eq!(swipe.charts, ["gpu".into(), "ram".into()].into());
+        view.cards.remove("b");
+        assert_eq!(
+            ids(&Plan::new(&layout, Screen::Panel(&view))),
+            ["cpu", "gpu"]
+        );
+    }
+
     #[test]
     fn usb_hidden_and_off_have_distinct_meanings() {
         let mut l = Layout {

@@ -1,5 +1,6 @@
 import { discordStatuses, type DiscordCredentials, type DiscordState, type DiscordVoiceCommand } from './discord';
 import { isAgentState, type AgentState, type Layout, type ViewOrientation } from './model';
+import type { Library } from './widgets';
 
 const storageKey = 'phone-board-editor-token';
 
@@ -60,6 +61,10 @@ export function agentClient(token: string) {
     dismissMigration: () => post('dismiss-migration', {}),
     revoke: () => post('revoke', {}),
     publish: (layout: Layout) => post('publish', layout),
+    library: (): Promise<Library> => request('library'),
+    saveLibrary: (value: Library): Promise<Library> => post('library', value),
+    history: (): Promise<{ version: number; publishedAt: number | null }[]> => request('history'),
+    snapshot: (version: number): Promise<Layout> => request('history/' + version),
     openPage: (version: number, orientation: ViewOrientation, pageId: string, session: number) =>
       post('open-page', { version, orientation, pageId, session }),
     discord: (signal: AbortSignal) => discord('discord', { signal }),

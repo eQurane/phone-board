@@ -1,0 +1,187 @@
+use super::valid_id;
+use anyhow::Result;
+use rusqlite::{Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashSet;
+
+pub type Overrides = std::collections::BTreeMap<String, Value>;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Threshold {
+    at: f64,
+    color: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Library {
+    pub revision: u64,
+    widgets: Vec<Widget>,
+    favorites: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Widget {
+    id: String,
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
+    width: u16,
+    height: u16,
+    layers: Vec<Layer>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Layer {
+    id: String,
+    kind: String,
+    x: i32,
+    y: i32,
+    w: u16,
+    h: u16,
+    color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    open: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    precision: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fallback: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thresholds: Option<Vec<Threshold>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    font: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max: Option<f64>,
+}
+
+fn color(value: &str) -> bool {
+    value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|v| v.is_ascii_hexdigit())
+}
+
+fn label(name: &str) -> bool {
+    !name.trim().is_empty() && name.chars().count() <= 32 && !name.chars().any(char::is_control)
+}
+
+fn valid_source(key: &str) -> bool {
+    if let Some(name) = key.strip_prefix("process.watch:") {
+        return !name.trim().is_empty()
+            && name == name.trim()
+            && name.chars().count() <= 80
+            && !name
+                .chars()
+                .any(|ch| ch.is_control() || r#"<>:"/\|?*"#.contains(ch));
+    }
+    key != "process.watch" && crate::catalog::sensor(key).is_some()
+}
+
+impl Layer {
+    fn valid(&self) -> bool {
+        let dynamic = match self.kind.as_str() {
+            "text" | "background" | "line" | "circle" | "rect" => false,
+            "value" | "bar" | "vertical" | "ring" | "arc" | "scale" | "chart" => true,
+            _ => return false,
+        };
+        color(&self.color)
+            && self.source.is_some() == dynamic
+            && self.source.as_deref().is_none_or(valid_source)
+            && self.precision.is_none_or(|n| n <= 6)
+            && self.font.is_none_or(|n| n > 0)
+            && self.max.is_none_or(|n| n > 0.0)
+            && self.thresholds.iter().flatten().all(|t| color(&t.color))
+            && self.open.iter().all(|key| match key.as_str() {
+                "color" => true,
+                "text" => self.kind == "text",
+                "source" => dynamic,
+                "unit" | "precision" => self.kind == "value",
+                _ => false,
+            })
+    }
+}
+
+impl Widget {
+    pub fn sources(&self, overrides: Option<&Overrides>) -> Vec<(String, bool)> {
+        self.layers
+            .iter()
+            .filter_map(|layer| {
+                let source = layer.source.as_deref()?;
+                let key = overrides
+                    .and_then(|map| map.get(&format!("{}:source", layer.id)))
+                    .and_then(Value::as_str)
+                    .unwrap_or(source);
+                Some((key.to_owned(), layer.kind == "chart"))
+            })
+            .collect()
+    }
+
+    pub fn valid(&self, overrides: Option<&Overrides>) -> bool {
+        let mut ids = HashSet::new();
+        let mut keys = HashSet::new();
+        valid_id(&self.id)
+            && label(&self.name)
+            && self.folder.as_deref().is_none_or(label)
+            && (1..=8192).contains(&self.width)
+            && (1..=8192).contains(&self.height)
+            && self.layers.iter().all(|layer| {
+                valid_id(&layer.id)
+                    && ids.insert(&layer.id)
+                    && layer.w > 0
+                    && layer.h > 0
+                    && layer.valid()
+                    && layer
+                        .open
+                        .iter()
+                        .all(|key| keys.insert(format!("{}:{key}", layer.id)))
+            })
+            && overrides.into_iter().flatten().all(|(key, value)| {
+                keys.contains(key)
+                    && match key.split_once(':').map(|(_, field)| field) {
+                        Some("color") => value.as_str().is_some_and(color),
+                        Some("source") => value.as_str().is_some_and(valid_source),
+                        Some("precision") => value.as_u64().is_some_and(|n| n <= 6),
+                        _ => value.is_string(),
+                    }
+            })
+    }
+}
+
+impl Library {
+    pub fn read(db: &Connection) -> Result<Self> {
+        let bytes: Option<Vec<u8>> = db
+            .query_row("SELECT data FROM kv WHERE name='widgets'", [], |r| r.get(0))
+            .optional()?;
+        Ok(match bytes {
+            Some(data) => serde_json::from_slice(&data)?,
+            None => Self::default(),
+        })
+    }
+
+    pub fn valid(&self) -> bool {
+        let mut ids = HashSet::new();
+        self.widgets
+            .iter()
+            .all(|widget| widget.valid(None) && ids.insert(&widget.id))
+    }
+
+    pub fn save(&mut self, db: &Connection) -> Result<bool> {
+        if Self::read(db)?.revision != self.revision {
+            return Ok(false);
+        }
+        self.revision += 1;
+        db.execute(
+            "INSERT OR REPLACE INTO kv(name,data) VALUES ('widgets',?1)",
+            [serde_json::to_vec(self)?],
+        )?;
+        Ok(true)
+    }
+}

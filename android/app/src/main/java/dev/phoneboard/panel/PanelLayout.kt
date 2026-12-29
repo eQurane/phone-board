@@ -159,7 +159,22 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
                 checkId(card, seen)
                 if (card.opt("metric") !is String || card.opt("label") !is String ||
                     card.opt("color") !is String || card.opt("bar") !is Boolean) throw JSONException("Invalid card")
-                if (card.getString("metric") !in readyCards) throw JSONException("Unsupported card")
+                if (card.getString("metric") == "widget") {
+                    val widget = card.getJSONObject("widget")
+                    checkId(widget, mutableSetOf())
+                    if (pageIds == null || widget.getInt("width") !in 1..8192 || widget.getInt("height") !in 1..8192 ||
+                        widget.getString("name").isBlank()) throw JSONException("Invalid widget")
+                    val layers = widget.getJSONArray("layers")
+                    val ids = mutableSetOf<String>()
+                    for (i in 0 until layers.length()) {
+                        val layer = layers.getJSONObject(i)
+                        checkId(layer, ids)
+                        if (layer.getInt("w") !in 1..8192 || layer.getInt("h") !in 1..8192 ||
+                            layer.optJSONArray("open") == null) throw JSONException("Invalid widget layer")
+                    }
+                } else if (card.getString("metric") !in readyCards || card.has("widget") || card.has("overrides")) {
+                    throw JSONException("Unsupported card")
+                }
                 if (!PanelMediaProtocol.validDiscordCard(card, supportsDiscord)) throw JSONException("Invalid Discord card")
                 checkNavigationCard(card, pageIds)
             }

@@ -2,6 +2,7 @@ use crate::{
     controller::{Input, Request as MediaRequest},
     monitor::Metrics,
     panel_screen::Orientation,
+    profile::widgets::Library,
     profile::{self, Layout, MAX_LAYOUT_BYTES},
     App, Data,
 };
@@ -50,6 +51,14 @@ pub struct Pending {
 pub fn editor(app: App) -> Router {
     let private = Router::new()
         .route("/api/state", get(state))
+        .route("/api/history", get(history))
+        .route("/api/history/{version}", get(snapshot))
+        .route(
+            "/api/library",
+            get(library)
+                .post(save_library)
+                .layer(DefaultBodyLimit::max(8 * MAX_LAYOUT_BYTES)),
+        )
         .route(
             "/api/publish",
             post(publish).layer(DefaultBodyLimit::max(MAX_LAYOUT_BYTES)),
@@ -150,6 +159,41 @@ async fn state(State(app): State<App>) -> Json<Value> {
             "media":*app.controller.state.borrow(),"catalog":crate::catalog::all().map(|d|d.wire()).collect::<Vec<_>>()}),
     )
 }
+async fn history(State(app): State<App>) -> Reply {
+    Ok(Json(json!(
+        profile::history(&app.data.lock().await.db).map_err(|_| STORAGE)?
+    )))
+}
+
+async fn snapshot(
+    State(app): State<App>,
+    axum::extract::Path(version): axum::extract::Path<u64>,
+) -> Reply {
+    let layout = profile::snapshot(&app.data.lock().await.db, version)
+        .map_err(|_| STORAGE)?
+        .ok_or((StatusCode::NOT_FOUND, "Публикация больше не доступна"))?;
+    Ok(Json(json!(layout)))
+}
+
+async fn library(State(app): State<App>) -> Reply {
+    Ok(Json(json!(
+        Library::read(&app.data.lock().await.db).map_err(|_| STORAGE)?
+    )))
+}
+
+async fn save_library(State(app): State<App>, Json(mut value): Json<Library>) -> Reply {
+    if !value.valid() {
+        return Err((StatusCode::BAD_REQUEST, "Проверьте настройки виджета"));
+    }
+    if !value.save(&app.data.lock().await.db).map_err(|_| STORAGE)? {
+        return Err((
+            StatusCode::CONFLICT,
+            "Библиотека изменена в другой вкладке. Откройте её заново",
+        ));
+    }
+    Ok(Json(json!(value)))
+}
+
 async fn dismiss_migration(State(app): State<App>) -> Reply {
     let mut s = app.data.lock().await;
     s.db.execute("DELETE FROM kv WHERE name='migrationNotice'", [])

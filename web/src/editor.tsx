@@ -17,6 +17,9 @@ import { demoDiscord, DiscordPartsEditor } from './discord-editor';
 import { arrangeCards, clampRect } from './geometry';
 import { Icon, metricIcon } from './icons';
 import { MonitoringDialog } from './monitoring-dialog';
+import { WidgetLibrary, Publications } from './widget-library';
+import { CardParameters } from './widget-fields';
+import { widgetCard } from './widgets';
 import { cardsInResponsiveOrder } from './responsive-layout';
 import {
   addPage, clonePage, copyPageToOrientation, countPageLinks, insertPage, movePage, moveResponsiveCard, removePage, renamePage,
@@ -59,7 +62,7 @@ function Editor() {
   const [interactivePreview, setInteractivePreview] = useState<{ draft: Draft; view: ViewOrientation; pageId: string }>();
   const previewing = !!interactivePreview;
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
-  const [picker, setPicker] = useState<{ mode: 'add' } | { mode: 'change'; cardId: string }>();
+  const [picker, setPicker] = useState<{ mode: 'add' | 'library' | 'history' } | { mode: 'change'; cardId: string }>();
   const [canvasWarnings, setCanvasWarnings] = useState<CanvasWarnings>();
   const warnAboutCanvas = useCallback((next: CanvasWarnings) => {
     setCanvasWarnings(previous => previous?.text === next.text && previous.controls === next.controls ? previous : next);
@@ -222,6 +225,17 @@ function Editor() {
     commit(current => editCards(current, view, update, pageId), view, group);
   }
 
+  function addCard(card: Card) {
+    setPicker(undefined);
+    if (cards.length >= cardLimit) return;
+    changeCards(current => {
+      if (current.length >= cardLimit) return current;
+      const next = [...current, card];
+      return current[0]?.rect ? arrangeCards(next, landscape) : next;
+    });
+    setSelectedId(card.id);
+  }
+
   function chooseMetric(option: MetricDescriptor) {
     setPicker(undefined);
     const defaults = { label: descriptorLabel(option), color: option.color, metric: option.id, bar: option.bar };
@@ -231,12 +245,7 @@ function Editor() {
       const card = { id: crypto.randomUUID(), ...defaults, process: nextProcess,
         ...(option.id === navigationMetric && { navigation: defaultNavigationButton }),
       };
-      changeCards(current => {
-        if (current.length >= cardLimit) return current;
-        const next = [...current, card];
-        return current[0]?.rect ? arrangeCards(next, landscape) : next;
-      });
-      setSelectedId(card.id);
+      addCard(card);
     } else {
       if (!pickerCard || pickerCard.metric === option.id) return;
       const previous = catalog.find(item => item.id === pickerCard.metric);
@@ -342,6 +351,10 @@ function Editor() {
       <div className="brand"><span className="brand-icon"><Icon name="logo" size={22} /></span><span>Phone Board</span></div>
       <div className="header-context"><Icon name="chevron" size={13} />Редактор панели</div>
       <div className="header-actions">
+        <button className="button" disabled={!draft || previewing} aria-haspopup="dialog" title="Библиотека виджетов"
+          onClick={() => setPicker({ mode: 'library' })}><Icon name="grid" size={16} /><span>Виджеты</span></button>
+        <button className="button" disabled={!draft || previewing} title="История публикаций"
+          onClick={() => setPicker({ mode: 'history' })}>История</button>
         <button type="button" disabled={previewing} className="button" aria-haspopup="dialog" onClick={() => setShowDiscord(true)}>
           <Icon name="headphones" size={17} /><span>Discord</span>
         </button>
@@ -525,7 +538,7 @@ function Editor() {
             {dirty ? 'Есть неопубликованные изменения' : draft ? 'Макет опубликован' : 'Ожидание макета'}
           </div>
         </section>
-        <Inspector key={pageId} inert={previewing} pages={pages} pageId={pageId} card={active} descriptor={activeDescriptor} processInput={processInput}
+        <Inspector key={pageId} catalog={catalog} inert={previewing} pages={pages} pageId={pageId} card={active} descriptor={activeDescriptor} processInput={processInput}
           canRemove={cards.length > 0} index={activeIndex} count={cards.length} responsive={responsive}
           onRectChange={updateRect} onEditStart={() => { editGroup.current.active = ++editGroup.current.count; }}
           onEditEnd={() => { editGroup.current.active = undefined; }}
@@ -536,7 +549,11 @@ function Editor() {
       links={countPageLinks(pages, deletingPage.id)} onRemove={confirmRemovePage} onClose={() => setRemovePageId(undefined)} />}
     {copyingPage && <CopyPageDialog page={copyingPage} target={copyTarget} destinationPages={copyDestinationPages}
       onCopy={confirmCopyPage} onClose={() => setCopyPageId(undefined)} />}
-    {picker && <MetricPicker catalog={picker.mode === 'add' ? [navigationOption, ...quickAdd] : quickAdd} selected={pickerCard?.metric} add={picker.mode === 'add'}
+    {draft && (picker?.mode === 'add' || picker?.mode === 'library') && <WidgetLibrary client={client} draft={draft}
+      catalog={catalog} ready={[navigationOption, ...quickAdd]} metrics={agent?.metrics ?? null} adding={picker.mode === 'add'}
+      commit={commit} onAdd={widget => addCard(widgetCard(widget))} onChoose={chooseMetric} onClose={() => setPicker(undefined)} />}
+    {picker?.mode === 'history' && <Publications client={client} commit={commit} onClose={() => setPicker(undefined)} />}
+    {picker?.mode === 'change' && <MetricPicker catalog={quickAdd} selected={pickerCard?.metric} add={false}
       onChoose={chooseMetric} onClose={() => setPicker(undefined)} />}
     {showPairing && <PairingDialog agent={connected ? agent : null} pending={pending} paired={!!paired} online={!!phoneOnline}
       onClose={() => setShowPairing(false)} onApprove={client.approve} onRevoke={client.revoke} />}
@@ -614,9 +631,9 @@ function CardList({ cards, catalog, selected, onSelect, onAdd, onReorder, disabl
   </section>;
 }
 
-function Inspector({ card, descriptor, pages, pageId, processInput, inert, canRemove, index, count, responsive, onChooseMetric, onChange,
+function Inspector({ card, catalog, descriptor, pages, pageId, processInput, inert, canRemove, index, count, responsive, onChooseMetric, onChange,
   onRectChange, onEditStart, onEditEnd, onMove, onRemove }: {
-  card?: Card; descriptor?: MetricDescriptor; pages: Page[]; pageId?: string; processInput: Ref<HTMLInputElement>;
+  card?: Card; catalog: MetricDescriptor[]; descriptor?: MetricDescriptor; pages: Page[]; pageId?: string; processInput: Ref<HTMLInputElement>;
   inert: boolean; canRemove: boolean; index: number; count: number; responsive: boolean; onChooseMetric: (id: string) => void;
   onChange: (id: string, update: Partial<Omit<Card, 'id'>>, grouped?: boolean) => void;
   onRectChange: (id: string, key: keyof Rect, value: number) => void;
@@ -629,6 +646,7 @@ function Inspector({ card, descriptor, pages, pageId, processInput, inert, canRe
   return <section className="workspace-side inspector" aria-labelledby="inspector-title" inert={inert}>
     <div className="side-heading"><h2 className="section-title" id="inspector-title"><Icon name="tune" size={17} />Настройки</h2></div>
     {!card ? <p className="inspector-empty">Выберите карточку</p> : <>
+      {card.widget ? <CardParameters card={card} catalog={catalog} onChange={overrides => onChange(card.id, { overrides })} /> : <>
       <label className="field">Название
         <input type="text" value={card.label} maxLength={32} onFocus={onEditStart} onBlur={onEditEnd}
           onChange={event => onChange(card.id, { label: event.target.value }, true)}
@@ -674,6 +692,7 @@ function Inspector({ card, descriptor, pages, pageId, processInput, inert, canRe
         onChange={event => onChange(card.id, { bar: event.target.checked })} /><span className="toggle" aria-hidden="true" /></label>}
       {descriptor?.chartable && <label className="toggle-row">График истории<input type="checkbox" checked={!!card.chart}
         onChange={event => onChange(card.id, { chart: event.target.checked })} /><span className="toggle" aria-hidden="true" /></label>}
+      </>}
       {!responsive && card.rect && <RectInspector key={card.id} rect={card.rect} onChange={(key, value) => onRectChange(card.id, key, value)} />}
       <div className="reorder-row"><span>{showRect ? 'Слой' : 'Порядок'}</span><div>
         <button type="button" className="icon-button" title={showRect ? 'На слой назад' : 'Переместить выше'}

@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { isDirty, isLayout, layoutForPublication, receiveLayout, recordEdit, panelVisibility } from '../src/model.ts';
+import * as widgets from '../src/widgets.ts';
+
+const title = { id:'title', kind:'text', text:'GPU', x:10,y:0,w:180,h:32, color:'#eeeeee',open:['text','color'] };
+const widget = { id:'gpu-kit', name:'Датчик', width:320,height:180, layers:[title] };
+const page = (id,cards) => ({id, name:id, cards, responsiveOrder:cards.map(c=>c.id)});
+function draft() {
+  const small = {...widgets.widgetCard(widget), overrides:{'title:text':'Мой GPU','title:color':'#ff0000'}};
+  const large = {...widgets.widgetCard(widget), rect:{x:0,y:0,w:800,h:800}};
+  return receiveLayout(null,{version:7,dashboards:{
+    portrait:{pages:[page('one',[small])]},landscape:{pages:[page('two',[large])]},
+  }});
+}
+
+test('saving in both orientations removes only withdrawn overrides and leaves publication intact',()=>{
+  const initial=draft();
+  const updated={...widget,layers:[{...title,color:'#123456',open:['text']}]};
+  const change=widgets.planChange(initial,widget.id,updated);
+  assert.equal(change.uses.length,2);
+  assert.equal(change.losses,1);
+  const next=recordEdit({draft:initial,past:[],future:[]},()=>change.draft).draft;
+  assert.ok(isDirty(next));
+  const layout=layoutForPublication(next);
+  assert.ok(isLayout(layout));
+  const card=layout.dashboards.portrait.pages[0].cards[0];
+  assert.deepEqual(card.overrides,{'title:text':'Мой GPU'});
+  assert.equal(widgets.resolveLayer(card.widget.layers[0],card.overrides).text,'Мой GPU');
+  assert.equal(layout.dashboards.landscape.pages[0].cards[0].widget.layers[0].color,'#123456');
+  assert.equal(initial.saved.dashboards.portrait.pages[0].cards[0].widget.layers[0].color,'#eeeeee');
+});
+
+test('replace all instances or remove them, including Responsive order, without touching duplicates',()=>{
+  const initial=draft();
+  const copy={...widget,id:'copy',name:'Копия'};
+  const first=initial.dashboards.portrait.pages[0];
+  const other=widgets.widgetCard(copy);
+  first.cards.push(other);
+  first.responsiveOrder.unshift(other.id);
+  const replacement=widgets.planChange(initial,widget.id,copy);
+  assert.equal(replacement.draft.dashboards.landscape.pages[0].cards[0].rect.w,800);
+  assert.equal(replacement.draft.dashboards.portrait.pages[0].cards[0].widget.id,'copy');
+  const removed=widgets.planChange(initial,widget.id);
+  assert.deepEqual(removed.draft.dashboards.portrait.pages[0].responsiveOrder,[other.id]);
+  assert.deepEqual(removed.draft.dashboards.landscape.pages[0].cards,[]);
+  assert.ok(isLayout(layoutForPublication(removed.draft)));
+});
+
+test('zero, missing sensor, thresholds and history gaps have distinct output',()=>{
+  const layer={...title,kind:'value',source:'gpu.temp',precision:1,prefix:'GPU ',unit:'°C',fallback:'Нет датчика',
+    thresholds:[{at:80,color:'#ff0000'},{at:60,color:'#ff8800'}]};
+  assert.equal(widgets.presentation(layer,{value:0,unit:''}).text,'GPU 0,0 °C');
+  assert.equal(widgets.presentation(layer,{value:null,unit:''}).text,'Нет датчика');
+  assert.equal(widgets.presentation(layer,{value:80,unit:''}).color,'#ff0000');
+  assert.equal(widgets.presentation(layer,{value:60,unit:''}).color,'#ff8800');
+  assert.equal(widgets.presentation(layer,{value:59,unit:''}).color,'#eeeeee');
+  assert.equal(widgets.historyPath([[0,10],[200,20],[500,null],[800,40],[1000,0]],'%').match(/M/g).length,2);
+});
+
+test('a swipe reports each widget once and a cancelled swipe drops the adjacent one',()=>{
+  const layout=layoutForPublication(draft());
+  const [{cards:[a]}]=layout.dashboards.portrait.pages;
+  const b=widgets.widgetCard(widget);
+  layout.dashboards.portrait.pages.push(page('next',[b]));
+  const ids=new Set([a.id,b.id]);
+  assert.deepEqual(panelVisibility(layout,true,ids,'portrait','one','next').cards,[a.id,b.id]);
+  assert.deepEqual(panelVisibility(layout,true,ids,'portrait','one').cards,[a.id]);
+  a.overrides['title:source']='cpu';
+  assert.equal(isLayout(layout),false);
+});
+
+test('ready GPU composition can be edited and duplicated independently',()=>{
+  const gpu={id:'gpu',label:'Загрузка GPU',color:'#abcdef',bar:true,intervals:[2000,1000,500]};
+  const custom=widgets.fromReady(gpu);
+  const copy=widgets.duplicateWidget(custom);
+  assert.notEqual(copy.id,custom.id);
+  assert.ok(widgets.validWidget(copy));
+  assert.ok(copy.layers.some(layer=>layer.source==='gpu' && layer.kind==='bar'));
+  copy.layers[0].color='#ffffff';
+  assert.equal(custom.layers[0].color,'#abcdef');
+  assert.equal(gpu.color,'#abcdef');
+});

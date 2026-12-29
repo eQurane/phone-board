@@ -98,6 +98,17 @@ async function until(check,attempts=100){
 }
 try{
   await start();
+  const widget={id:'badge',name:'GPU',width:360,height:200,layers:[
+    {id:'title',kind:'text',text:'Видеокарта',color:'#abcdef',x:10,y:10,w:140,h:24,open:['text']}
+  ]};
+  const library={revision:0,widgets:[widget],favorites:['gpu','badge']};
+  await admin('library',library);
+  await stop();
+  await start();
+  assert.deepEqual(await admin('library'),{...library,revision:1});
+  await admin('library',library,409);
+  assert.equal((await admin('state')).layout.version,1);
+  assert.ok((await admin('history'))[0].publishedAt>0);
   const html=await (await fetch(editor)).text();
   assert.match(html,/app\.js/);
   assert.equal((await fetch(editor+'/api/state')).status,403);
@@ -220,6 +231,24 @@ try{
     console.log('Sampled',ids.length,'metrics',ids.map(id=>id.startsWith('process')?id:(id+'='+values[id].value)).join(', '));
   }
   console.log('Unavailable on this machine:',unavailable.length?unavailable.join(', '):'none');
+  const layers=sensors.map(({id},i)=>({
+    id:'layer-'+i,kind:'value',x:0,y:i*30,w:300,h:30,color:'#abcdef',open:['source'],
+    source:id==='process.watch'?'process.watch:phoneboard.exe':id,
+  }));
+  const combined={...cards[0],metric:'widget',bar:false,widget:{...widget,height:1100,layers:[
+    ...layers,{...layers[0],id:'plot',kind:'chart',source:'gpu'},
+  ]},overrides:{'plot:source':'ram'}};
+  await admin('publish',wire(version,[{...combined,overrides:{'plot:source':'media.player'}}]),400);
+  await admin('publish',wire(version,[{...combined,overrides:{'plot:color':'#ffffff'}}]),400);
+  await admin('publish',wire(version,[combined]));
+  version++;
+  await until(()=>samples.some(s=>s.type==='layout'&&s.version===version));
+  assert.deepEqual(cardsFrom(await mobile('/layout')),[combined]);
+  const first=samples.length;
+  visibility(version,[combined]);
+  await until(()=>samples.slice(first).some(s=>s.type==='metrics' && s.metrics.values.ram?.series?.length
+    && layers.every(layer=>Object.hasOwn(s.metrics.values,layer.source))));
+  console.log('PASS: one widget with 35 sources and a chart override over HTTPS and WSS');
   const v2Closed=once(socket,'close');
   socket.close();await v2Closed;
   const frames=[];
@@ -585,6 +614,23 @@ try{
   await until(async()=> (await admin('state')).metrics?.values?.['ram.used']?.series?.length>0);
   assert.ok((await admin('state')).metrics.values['ram.used'].series.length<=2,'history stays in memory');
   console.log('PASS: auth, pairing, WSS, CPU/RAM, layout validation, publish, restart, revocation');
+  const single={...cards[0],metric:'widget',widget,bar:false,overrides:{'title:text':'Моя карта'}};
+  const firstVersion=persisted.layout.version+1;
+  const snapshot=wire(firstVersion-1,[single]);
+  await admin('publish',snapshot);
+  await admin('library',{revision:1,widgets:[],favorites:[]});
+  for(let n=0;n<9;n++) await admin('publish',wire(firstVersion+n,[]));
+  const history=await admin('history');
+  assert.deepEqual(history.map(row=>row.version),Array.from({length:10},(_,i)=>firstVersion+9-i));
+  assert.ok(history.every(row=>row.publishedAt>0));
+  const old=await admin('history/'+firstVersion);
+  assert.deepEqual(old,{...snapshot,version:firstVersion});
+  assert.equal((await admin('state')).layout.version,firstVersion+9);
+  assert.deepEqual((await admin('library')).widgets,[]);
+  await admin('publish',{...old,version:firstVersion+9});
+  assert.deepEqual(cardsFrom((await admin('state')).layout),[single]);
+  await admin('history/'+firstVersion,null,404);
+  console.log('PASS: widget snapshots and ten dated publications survive library deletion');
 }finally{
   socket?.terminate();
   await stop();

@@ -11,6 +11,8 @@ import {
 import { defaultDashboardTransition, isDashboardTransition, type DashboardTransition } from './transition-settings.ts';
 import { isDiscordMetric, isDiscordPanelState, validDiscordParts, type DiscordPanelCommand, type DiscordPanelState, type DiscordPart } from './discord.ts';
 
+import { validWidget, type Widget, type Overrides } from './widgets.ts';
+
 export type Metric = string;
 export const watchedProcessMetric = 'process.watch';
 export const mediaMetrics = ['media.player', 'media.mixer'] as const;
@@ -18,6 +20,8 @@ export type MediaMetric = typeof mediaMetrics[number];
 
 export type Rect = { x: number; y: number; w: number; h: number };
 export type Card = {
+  widget?: Widget;
+  overrides?: Overrides;
   id: string;
   label: string;
   metric: Metric;
@@ -358,6 +362,8 @@ function isCardList(cards: unknown, ids: Set<string>, pageIds?: ReadonlySet<stri
     if (!isObject(card) || !isId(card.id) || ids.has(card.id)) return false;
     if (!isLabel(card.label, 32)) return false;
     if (!isMetric(card.metric) || !isColor(card.color) || typeof card.bar !== 'boolean') return false;
+    if (card.metric === 'widget' ? card.bar || card.chart || !validWidget(card.widget, card.overrides)
+      : card.widget !== undefined || card.overrides !== undefined) return false;
     if (card.metric.startsWith('media.') && !isMediaMetric(card.metric)) return false;
     if (card.metric.startsWith('discord.') && !isDiscordMetric(card.metric)) return false;
     if (card.parts !== undefined && (card.metric !== 'discord.voice' || !validDiscordParts(card.parts))) return false;
@@ -538,6 +544,7 @@ function cardsChanged(current?: Card[], previous?: Card[]): boolean {
     return card.id !== before.id || card.label !== before.label || card.metric !== before.metric
       || card.color !== before.color || card.bar !== before.bar || card.process !== before.process
       || card.parts?.join() !== before.parts?.join()
+      || !sameSettings(card.widget, before.widget) || !sameSettings(card.overrides, before.overrides)
       || !!card.chart !== !!before.chart || !sameRect(card.rect, before.rect)
       || !sameNavigationButton(card.navigation, before.navigation);
   });

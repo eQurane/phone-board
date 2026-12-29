@@ -29,6 +29,7 @@ mod navigation;
 mod navigation_cards;
 mod page_appearance;
 mod page_canvas;
+pub mod widgets;
 use navigation::DashboardNavigation;
 use navigation_cards::{NavigationButton, NAVIGATION_METRIC};
 use page_appearance::{DashboardWorkspace, PageAppearance};
@@ -233,6 +234,18 @@ impl Rect {
 #[serde(deny_unknown_fields)]
 pub struct Card {
     pub id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    widget: Option<widgets::Widget>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    overrides: Option<widgets::Overrides>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub chart: bool,
     label: String,
@@ -278,6 +291,8 @@ impl Default for LegacyLayout {
         .into_iter()
         .map(|(metric, label, color)| Card {
             id: metric.into(),
+            widget: None,
+            overrides: None,
             chart: false,
             label: label.into(),
             metric: metric.into(),
@@ -318,11 +333,18 @@ impl Card {
         }
     }
 
-    pub fn key(&self) -> String {
-        match &self.process {
+    pub fn sources(&self) -> Vec<(String, bool)> {
+        if let Some(widget) = &self.widget {
+            return widget.sources(self.overrides.as_ref());
+        }
+        if !self.is_monitored() {
+            return vec![];
+        }
+        let key = match &self.process {
             Some(name) => format!("process.watch:{name}"),
             None => self.metric.clone(),
-        }
+        };
+        vec![(key, self.chart)]
     }
 }
 impl Default for Layout {
@@ -454,8 +476,8 @@ impl Layout {
     }
     pub fn selected(&self) -> std::collections::BTreeSet<String> {
         self.all_cards()
-            .filter(|c| c.is_monitored())
-            .map(Card::key)
+            .flat_map(Card::sources)
+            .map(|(key, _)| key)
             .collect()
     }
     pub fn valid(&self) -> bool {
@@ -499,9 +521,17 @@ impl Layout {
                     && !c.label.trim().is_empty()
                     && c.label.chars().count() <= 32
                     && !c.label.chars().any(char::is_control)
-                    && (c.is_navigation()
-                        || crate::catalog::all()
-                            .any(|item| item.id == c.metric && item.quick_add()))
+                    && match &c.widget {
+                        Some(widget) => {
+                            c.metric == "widget" && !c.bar && widget.valid(c.overrides.as_ref())
+                        }
+                        None => {
+                            c.overrides.is_none()
+                                && (c.is_navigation()
+                                    || crate::catalog::all()
+                                        .any(|item| item.id == c.metric && item.quick_add()))
+                        }
+                    }
                     && crate::discord_panel::valid_parts(c)
                     && (!c.chart
                         || crate::catalog::sensor(&c.metric).is_some_and(|d| d.intervals()[1] > 0))
@@ -583,6 +613,12 @@ impl Profile {
         let mut db = Connection::open(folder.join("profile.db"))?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS kv(name TEXT PRIMARY KEY, data BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS publications(version INTEGER PRIMARY KEY, layout TEXT NOT NULL);")?;
+        if !db.column_exists(None, "publications", "published_at")? {
+            db.execute(
+                "ALTER TABLE publications ADD COLUMN published_at INTEGER",
+                [],
+            )?;
+        }
         let identity: Option<Vec<u8>> = db
             .query_row("SELECT data FROM kv WHERE name='identity'", [], |r| {
                 r.get(0)
@@ -655,11 +691,39 @@ impl Profile {
         })
     }
 }
+pub fn history(db: &Connection) -> Result<Vec<serde_json::Value>> {
+    let mut statement =
+        db.prepare("SELECT version,published_at FROM publications ORDER BY version DESC LIMIT 10")?;
+    let rows = statement.query_map([], |row| {
+        Ok(serde_json::json!({
+            "version":row.get::<_,u64>(0)?, "publishedAt":row.get::<_,Option<u64>>(1)?
+        }))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn snapshot(db: &Connection, version: u64) -> Result<Option<Layout>> {
+    let data: Option<String> = db
+        .query_row(
+            "SELECT layout FROM publications WHERE version=?1",
+            [version],
+            |row| row.get(0),
+        )
+        .optional()?;
+    data.map(|data| {
+        let mut layout = Layout::from_storage(&data)?;
+        layout.migrate_cards();
+        ensure!(layout.valid());
+        Ok(layout)
+    })
+    .transpose()
+}
+
 pub fn publish(db: &mut Connection, layout: &Layout) -> Result<()> {
     ensure!(layout.valid());
     let tx = db.transaction()?;
     tx.execute(
-        "INSERT INTO publications(version,layout) VALUES(?1,?2)",
+        "INSERT INTO publications(version,layout,published_at) VALUES(?1,?2,unixepoch())",
         rusqlite::params![layout.version, serde_json::to_string(layout)?],
     )?;
     tx.execute(
@@ -704,9 +768,10 @@ mod tests {
             page["responsiveOrder"] = json!([retired["id"]]);
             dashboard["pages"].as_array_mut().unwrap().push(page);
         }
-        profile
-            .db
-            .execute("INSERT INTO publications VALUES (2, ?1)", [old.to_string()])?;
+        profile.db.execute(
+            "INSERT INTO publications(version,layout) VALUES (2, ?1)",
+            [old.to_string()],
+        )?;
         drop(profile);
         let upgraded = Profile::open(&dir)?;
         assert_eq!(json!(upgraded.layout), expected);
@@ -719,7 +784,7 @@ mod tests {
     fn navigation_publication_round_trips_and_rejects_invalid_target_atomically() -> Result<()> {
         let mut database = Connection::open_in_memory()?;
         database.execute(
-            "CREATE TABLE publications(version INTEGER PRIMARY KEY, layout TEXT NOT NULL)",
+            "CREATE TABLE publications(version INTEGER PRIMARY KEY, layout TEXT NOT NULL, published_at INTEGER)",
             [],
         )?;
         let previous = Layout::default();
