@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { discordVoiceActions, voiceControl, discordParts } from '../src/discord.ts';
-import { discordPanelProtocol, editCards, hasDiscordCards, isDirty, isLayout, layoutForPublication, panelProtocol,
+import { editCards, hasDiscordCards, isDirty, isLayout, layoutForPublication, panelProtocol,
   panelVisibility, parsePanelUpdate, readingFor, receiveLayout, recordEdit, travelHistory } from '../src/model.ts';
 import { mediaCommands } from '../src/media-commands.ts';
 
@@ -30,8 +30,7 @@ test('Discord section edits stay on their page and survive publication and undo'
   const portraitOnly = { version: sent.version, dashboards: {
     portrait: sent.dashboards.portrait, landscape: { pages: [page('wide', [])] },
   } };
-  assert.equal(panelProtocol, 6);
-  assert.equal(discordPanelProtocol, 7);
+  assert.equal(panelProtocol, 8);
   assert.equal(hasDiscordCards(portraitOnly), true);
   assert.equal(hasDiscordCards(portraitOnly, 'portrait'), true);
   assert.equal(hasDiscordCards(portraitOnly, 'landscape'), false);

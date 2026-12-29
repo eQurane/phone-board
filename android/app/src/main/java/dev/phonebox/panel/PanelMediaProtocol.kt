@@ -1,19 +1,15 @@
 package dev.phonebox.panel
 
-import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
 internal object PanelMediaProtocol {
     const val MAX_EVENT_LENGTH = 384 * 1024
-    const val STOP_SPECTRUM = """{"type":"spectrum","visible":false}"""
     private const val MAX_REQUEST_LENGTH = 1024
     // 24 card IDs of 47 ASCII characters plus JSON framing and the version.
     private const val MAX_VISIBILITY_LENGTH = 1280
     private const val MAX_SAFE_INTEGER = 9_007_199_254_740_991L
-    private const val SPECTRUM_TAG: Byte = 1
-    private const val SPECTRUM_BINS = 32
     private const val MAX_VISIBLE_CARDS = 24
     private const val MAX_DISCORD_MEMBERS = 64
     private const val MAX_DISCORD_PINGS = 20
@@ -21,9 +17,6 @@ internal object PanelMediaProtocol {
     private val cardId = Regex("[A-Za-z0-9-]{1,47}")
     private val memberId = Regex("[0-9]{1,20}")
     private val discordParts = setOf("channel", "controls", "members", "volume", "profile", "connection")
-    private val discordMetrics = discordParts.mapTo(mutableSetOf()) { "discord.$it" }.apply {
-        addAll(setOf("discord.voice", "discord.mute", "discord.deaf", "discord.disconnect"))
-    }
     private val discordStatuses = setOf("disabled", "waiting", "authorizing", "connected", "denied", "unavailable", "error")
     private val discordMemberFlags = listOf("self", "bot", "speaking", "mute", "deaf", "localMute")
 
@@ -41,9 +34,6 @@ internal object PanelMediaProtocol {
         return when (request.opt("type")) {
             "command" -> command(request)
             "discordCommand" -> if (supportsDiscord) discordCommand(request) else null
-            "spectrum" -> (request.opt("visible") as? Boolean)?.let { visible ->
-                JSONObject().put("type", "spectrum").put("visible", visible).toString()
-            }
             "visibility" -> visibility(request)
             else -> null
         }
@@ -72,7 +62,8 @@ internal object PanelMediaProtocol {
 
     fun validDiscordCard(card: JSONObject, supportsDiscord: Boolean): Boolean {
         val metric = card.getString("metric")
-        if (metric.startsWith("discord.") && (!supportsDiscord || metric !in discordMetrics)) return false
+        if (metric.startsWith("media.") && metric != "media.player" && metric != "media.mixer") return false
+        if (metric.startsWith("discord.") && (!supportsDiscord || metric != "discord.voice")) return false
         if (card.has("parts")) {
             return metric == "discord.voice" && validDiscordParts(card.optJSONArray("parts"))
         }
@@ -138,14 +129,6 @@ internal object PanelMediaProtocol {
             if (!metric.startsWith("media.") && metric != "navigation.button") ids.put(card.getString("id"))
         }
         return visibilityMessage(layout.version, true, ids)
-    }
-
-    fun spectrum(frame: ByteString): String? {
-        if (frame.size != 1 && frame.size != SPECTRUM_BINS + 1) return null
-        if (frame[0] != SPECTRUM_TAG) return null
-        val bins = JSONArray()
-        for (index in 1 until frame.size) bins.put(frame[index].toInt() and 0xff)
-        return JSONObject().put("type", "spectrum").put("bins", bins).toString()
     }
 
     private fun command(request: JSONObject): String? {

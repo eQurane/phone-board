@@ -41,13 +41,11 @@ export const defaultDiscordParts: DiscordPart[] = ['channel', 'controls', 'membe
 
 export function discordParts(card: { metric: string; parts?: DiscordPart[] }): readonly DiscordPart[] {
   if (card.metric === 'discord.voice') return card.parts ?? defaultDiscordParts;
-  const name = card.metric.slice('discord.'.length);
-  return Object.hasOwn(partLabels, name) ? [name as DiscordPart] : [];
+  return [];
 }
 
 export function isDiscordMetric(metric: string): boolean {
-  return metric.startsWith('discord.') && (Object.hasOwn(partLabels, metric.slice(8))
-    || ['discord.voice', 'discord.mute', 'discord.deaf', 'discord.disconnect'].includes(metric));
+  return metric === 'discord.voice';
 }
 
 export function validDiscordParts(parts: unknown): parts is DiscordPart[] {

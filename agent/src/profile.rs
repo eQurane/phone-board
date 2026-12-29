@@ -25,7 +25,6 @@ impl Orientation {
     }
 }
 
-pub const PANEL_PROTOCOL: u8 = 6;
 mod navigation;
 mod navigation_cards;
 mod page_appearance;
@@ -48,8 +47,6 @@ pub struct Layout {
     #[serde(default, skip_serializing_if = "Orientation::is_auto")]
     pub orientation: Orientation,
     pub dashboards: Dashboards,
-    #[serde(skip)]
-    pub(crate) legacy: Option<LegacyLayout>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -314,9 +311,9 @@ impl Card {
         self.metric == NAVIGATION_METRIC
     }
 
-    fn valid_navigation(&self, pages: &[Page], legacy: bool) -> bool {
+    fn valid_navigation(&self, pages: &[Page]) -> bool {
         match &self.navigation {
-            Some(button) => self.is_navigation() && !legacy && !self.bar && button.valid(pages),
+            Some(button) => self.is_navigation() && !self.bar && button.valid(pages),
             None => !self.is_navigation(),
         }
     }
@@ -330,32 +327,7 @@ impl Card {
 }
 impl Default for Layout {
     fn default() -> Self {
-        let mut layout = Self::from_legacy(LegacyLayout::default());
-        layout.legacy = None;
-        layout
-    }
-}
-
-impl LegacyLayout {
-    fn protocol(&self) -> u8 {
-        if self.landscape.is_some() || self.cards.iter().any(|c| c.rect.is_some()) {
-            return 5;
-        }
-        if !self.monitoring.is_default() || self.cards.iter().any(|c| c.chart) {
-            return 4;
-        }
-        if !self.orientation.is_auto() || self.cards.iter().any(|c| c.metric.starts_with("media."))
-        {
-            3
-        } else if self
-            .cards
-            .iter()
-            .any(|c| !matches!(c.metric.as_str(), "cpu" | "ram"))
-        {
-            2
-        } else {
-            1
-        }
+        Self::from_legacy(LegacyLayout::default())
     }
 }
 
@@ -398,13 +370,12 @@ impl Layout {
         });
         Self {
             version: legacy.version,
-            monitoring: legacy.monitoring.clone(),
-            orientation: legacy.orientation.clone(),
+            monitoring: legacy.monitoring,
+            orientation: legacy.orientation,
             dashboards: Dashboards {
-                portrait: Dashboard::overview("portrait", legacy.cards.clone()),
+                portrait: Dashboard::overview("portrait", legacy.cards),
                 landscape: Dashboard::overview("landscape", landscape),
             },
-            legacy: Some(legacy),
         }
     }
 
@@ -415,6 +386,11 @@ impl Layout {
                 let legacy = serde_json::from_str::<LegacyLayout>(data)?;
                 ensure!(
                     !legacy.cards.is_empty()
+                        && !legacy
+                            .cards
+                            .iter()
+                            .chain(legacy.landscape.iter().flatten())
+                            .any(Card::is_navigation)
                         && legacy
                             .landscape
                             .as_ref()
@@ -426,18 +402,40 @@ impl Layout {
         }
     }
 
-    fn snapshot(&self, legacy_client: bool) -> serde_json::Value {
-        if let Some(legacy) = self.legacy.as_ref().filter(|_| legacy_client) {
-            let mut wire = serde_json::json!(legacy);
-            wire["version"] = serde_json::json!(self.version);
-            wire
-        } else {
-            serde_json::json!(self)
+    // Only remove known 0.6 cards. Unknown IDs must still fail validation.
+    fn migrate_cards(&mut self) -> bool {
+        let mut changed = false;
+        for dashboard in [
+            &mut self.dashboards.portrait,
+            &mut self.dashboards.landscape,
+        ] {
+            for page in &mut dashboard.pages {
+                page.cards.retain(|card| {
+                    let retired = matches!(
+                        card.metric.as_str(),
+                        "media.spectrum"
+                            | "discord.controls"
+                            | "discord.channel"
+                            | "discord.members"
+                            | "discord.profile"
+                            | "discord.connection"
+                            | "discord.volume"
+                            | "discord.mute"
+                            | "discord.deaf"
+                            | "discord.disconnect"
+                    ) || crate::catalog::sensor(&card.metric)
+                        .is_some_and(|d| !d.quick_add());
+                    if retired {
+                        changed = true;
+                        if let Some(order) = &mut page.responsive_order {
+                            order.retain(|id| id != &card.id);
+                        }
+                    }
+                    !retired
+                });
+            }
         }
-    }
-
-    pub fn for_client(&self, protocol: u8) -> serde_json::Value {
-        self.snapshot(protocol < PANEL_PROTOCOL)
+        changed
     }
 
     fn dashboards(&self) -> [&Dashboard; 2] {
@@ -451,14 +449,6 @@ impl Layout {
             .flat_map(|page| &page.cards)
     }
 
-    pub fn protocol(&self) -> u8 {
-        if self.all_cards().any(Card::is_discord) {
-            return crate::discord_panel::DISCORD_PROTOCOL;
-        }
-        self.legacy
-            .as_ref()
-            .map_or(PANEL_PROTOCOL, LegacyLayout::protocol)
-    }
     pub fn has(&self, metric: &str) -> bool {
         self.all_cards().any(|c| c.metric == metric)
     }
@@ -499,8 +489,7 @@ impl Layout {
                                     && card
                                         .rect
                                         .is_none_or(|rect| rect.valid(page.canvas.is_some()))
-                                    && card
-                                        .valid_navigation(&dashboard.pages, self.legacy.is_some())
+                                    && card.valid_navigation(&dashboard.pages)
                             })
                     })
             })
@@ -510,7 +499,9 @@ impl Layout {
                     && !c.label.trim().is_empty()
                     && c.label.chars().count() <= 32
                     && !c.label.chars().any(char::is_control)
-                    && (c.is_navigation() || crate::catalog::all().any(|item| item.id == c.metric))
+                    && (c.is_navigation()
+                        || crate::catalog::all()
+                            .any(|item| item.id == c.metric && item.quick_add()))
                     && crate::discord_panel::valid_parts(c)
                     && (!c.chart
                         || crate::catalog::sensor(&c.metric).is_some_and(|d| d.intervals()[1] > 0))
@@ -580,6 +571,7 @@ pub(crate) fn dpapi(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
 
 pub struct Profile {
     pub db: Connection,
+    pub migration_notice: bool,
     pub layout: Layout,
     pub cert: Vec<u8>,
     pub key: Vec<u8>,
@@ -621,16 +613,40 @@ impl Profile {
                 |r| r.get(0),
             )
             .optional()?;
-        let layout = match last {
+        let mut layout = match last {
             Some(data) => Layout::from_storage(&data)?,
             None => {
-                let l = Layout::from_legacy(LegacyLayout::default());
+                let l = Layout::default();
                 publish(&mut db, &l)?;
                 l
             }
         };
+        let had_spectrum = layout.has("media.spectrum");
+        let changed = layout.migrate_cards();
         ensure!(layout.valid(), "Повреждён макет в профиле");
+        if changed {
+            let tx = db.transaction()?;
+            ensure!(
+                tx.execute(
+                    "UPDATE publications SET layout=?1 WHERE version=?2",
+                    rusqlite::params![serde_json::to_string(&layout)?, layout.version]
+                )? == 1
+            );
+            if had_spectrum {
+                tx.execute(
+                    "INSERT OR REPLACE INTO kv VALUES ('migrationNotice', 1)",
+                    [],
+                )?;
+            }
+            tx.commit()?;
+        }
+        let migration_notice = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM kv WHERE name='migrationNotice')",
+            [],
+            |r| r.get(0),
+        )?;
         Ok(Self {
+            migration_notice,
             db,
             layout,
             cert,
@@ -644,10 +660,7 @@ pub fn publish(db: &mut Connection, layout: &Layout) -> Result<()> {
     let tx = db.transaction()?;
     tx.execute(
         "INSERT INTO publications(version,layout) VALUES(?1,?2)",
-        rusqlite::params![
-            layout.version,
-            serde_json::to_string(&layout.snapshot(true))?
-        ],
+        rusqlite::params![layout.version, serde_json::to_string(layout)?],
     )?;
     tx.execute(
         "DELETE FROM publications WHERE version <= ?1",
@@ -662,6 +675,47 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn upgrade_removes_retired_cards_without_changing_pages_or_responsive_order() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("phonebox-upgrade-{}", crate::random()?));
+        let profile = Profile::open(&dir)?;
+        let mut old = json!(Layout::default());
+        old["version"] = json!(2);
+        let mut expected = old.clone();
+        for view in ["portrait", "landscape"] {
+            let dashboard = &mut old["dashboards"][view];
+            let cards = dashboard["pages"][0]["cards"].as_array_mut().unwrap();
+            let first = cards[0]["id"].clone();
+            let second = cards[1]["id"].clone();
+            let mut retired = cards[0].clone();
+            retired["id"] = json!(format!("{view}-old"));
+            retired["metric"] = json!("cpu.model");
+            cards.insert(1, retired.clone());
+            dashboard["pages"][0]["responsiveOrder"] = json!([second, retired["id"], first]);
+            expected["dashboards"][view]["pages"][0]["responsiveOrder"] = json!([second, first]);
+            retired["metric"] = json!("media.spectrum");
+            retired["id"] = json!(format!("{view}-audio"));
+            let mut page = json!({"id":format!("{view}-music"),"name":"Музыка","cards":[],
+                "responsiveOrder":[],"rotation":{"included":false,"durationSeconds":20}});
+            expected["dashboards"][view]["pages"]
+                .as_array_mut()
+                .unwrap()
+                .push(page.clone());
+            page["cards"] = json!([retired]);
+            page["responsiveOrder"] = json!([retired["id"]]);
+            dashboard["pages"].as_array_mut().unwrap().push(page);
+        }
+        profile
+            .db
+            .execute("INSERT INTO publications VALUES (2, ?1)", [old.to_string()])?;
+        drop(profile);
+        let upgraded = Profile::open(&dir)?;
+        assert_eq!(json!(upgraded.layout), expected);
+        drop(upgraded);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
     fn navigation_publication_round_trips_and_rejects_invalid_target_atomically() -> Result<()> {
         let mut database = Connection::open_in_memory()?;
         database.execute(
@@ -670,7 +724,7 @@ mod tests {
         )?;
         let previous = Layout::default();
         publish(&mut database, &previous)?;
-        let mut wire = previous.for_client(PANEL_PROTOCOL);
+        let mut wire = json!(previous);
         wire["version"] = json!(2);
         wire["dashboards"]["portrait"]["pages"]
             .as_array_mut()
@@ -701,7 +755,7 @@ mod tests {
             |row| row.get(0),
         )?;
         let restored = Layout::from_storage(&stored)?;
-        assert_eq!(restored.for_client(PANEL_PROTOCOL), wire);
+        assert_eq!(json!(restored), wire);
         assert!(!restored.selected().contains("navigation.button"));
         Ok(())
     }
@@ -724,13 +778,11 @@ mod tests {
     }
 
     #[test]
-    fn migrated_layout_preserves_legacy_reads_until_first_publication() -> Result<()> {
+    fn legacy_layout_gets_distinct_ids_in_both_orientations() -> Result<()> {
         let mut legacy = LegacyLayout::default();
         legacy.cards[1].id = "wide-1".into();
         let layout = Layout::from_storage(&serde_json::to_string(&legacy)?)?;
-        assert_eq!(layout.protocol(), 1);
-        assert_eq!(layout.for_client(5), serde_json::to_value(legacy)?);
-        let json = layout.for_client(PANEL_PROTOCOL);
+        let json = json!(layout);
         assert!(json.get("cards").is_none());
         assert_eq!(
             json["dashboards"]["landscape"]["pages"][0]["cards"][0]["id"],
@@ -738,12 +790,11 @@ mod tests {
         );
         let publication: Layout = serde_json::from_value(json)?;
         assert!(publication.valid());
-        assert_eq!(publication.protocol(), PANEL_PROTOCOL);
         Ok(())
     }
 
     #[test]
-    fn migrated_discord_layout_preserves_sections_and_requires_discord_protocol() -> Result<()> {
+    fn migrated_discord_layout_preserves_sections() -> Result<()> {
         let mut legacy = LegacyLayout::default();
         legacy.version = 3;
         legacy.cards[0].metric = "discord.voice".into();
@@ -754,25 +805,13 @@ mod tests {
         legacy.cards[0].parts = Some(parts.clone());
         let layout = Layout::from_storage(&serde_json::to_string(&legacy)?)?;
         assert!(layout.valid());
-        assert_eq!(layout.protocol(), crate::discord_panel::DISCORD_PROTOCOL);
-        let wire = layout.for_client(crate::discord_panel::DISCORD_PROTOCOL);
+        let wire = json!(layout);
         assert!(wire.get("cards").is_none());
-        let mut publication: Layout = serde_json::from_value(wire)?;
+        let publication: Layout = serde_json::from_value(wire)?;
         assert!(publication.valid());
-        assert_eq!(
-            publication.protocol(),
-            crate::discord_panel::DISCORD_PROTOCOL
-        );
         for dashboard in publication.dashboards() {
             assert_eq!(dashboard.pages[0].cards[0].parts.as_ref(), Some(&parts));
         }
-        publication.dashboards.portrait.pages[0].cards.remove(0);
-        assert_eq!(
-            publication.protocol(),
-            crate::discord_panel::DISCORD_PROTOCOL
-        );
-        publication.dashboards.landscape.pages[0].cards.remove(0);
-        assert_eq!(publication.protocol(), PANEL_PROTOCOL);
         Ok(())
     }
 
@@ -820,7 +859,7 @@ mod tests {
     fn navigation_survives_publishing_and_rejects_invalid_settings() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("phonebox-navigation-{}", crate::random()?));
         let mut profile = Profile::open(&dir)?;
-        let mut wire = profile.layout.for_client(PANEL_PROTOCOL);
+        let mut wire = json!(profile.layout);
         assert!(wire["dashboards"]["portrait"].get("navigation").is_none());
         wire["version"] = json!(2);
         let navigation = json!({
@@ -833,7 +872,7 @@ mod tests {
         drop(profile);
 
         let profile = Profile::open(&dir)?;
-        let restored = profile.layout.for_client(PANEL_PROTOCOL);
+        let restored = json!(profile.layout);
         drop(profile);
         std::fs::remove_file(dir.join("profile.db"))?;
         std::fs::remove_dir(dir)?;
@@ -863,7 +902,7 @@ mod tests {
     fn rotation_survives_reopening_a_published_layout() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("phonebox-rotation-{}", crate::random()?));
         let mut profile = Profile::open(&dir)?;
-        let mut wire = profile.layout.for_client(PANEL_PROTOCOL);
+        let mut wire = json!(profile.layout);
         wire["version"] = json!(2);
         wire["dashboards"]["portrait"]["rotation"] =
             json!({"enabled": true, "interactionPauseSeconds": 0});
@@ -878,7 +917,7 @@ mod tests {
         drop(profile);
 
         let profile = Profile::open(&dir)?;
-        let restored = profile.layout.for_client(PANEL_PROTOCOL);
+        let restored = json!(profile.layout);
         drop(profile);
         std::fs::remove_file(dir.join("profile.db"))?;
         std::fs::remove_dir(dir)?;
@@ -888,7 +927,7 @@ mod tests {
 
     #[test]
     fn rotation_rejects_invalid_durations_and_enablement() {
-        let mut wire = Layout::default().for_client(PANEL_PROTOCOL);
+        let mut wire = json!(Layout::default());
         for duration in [
             json!(0),
             json!(3601),
@@ -903,7 +942,7 @@ mod tests {
                 !serde_json::from_value::<Layout>(wire.clone()).is_ok_and(|layout| layout.valid())
             );
         }
-        let mut wire = Layout::default().for_client(PANEL_PROTOCOL);
+        let mut wire = json!(Layout::default());
         for rotation in [json!(null), json!({}), json!({"enabled": "true"})] {
             wire["dashboards"]["portrait"]["rotation"] = rotation;
             assert!(serde_json::from_value::<Layout>(wire.clone()).is_err());
@@ -912,7 +951,7 @@ mod tests {
 
     #[test]
     fn interaction_pause_defaults_for_existing_layouts_and_rejects_invalid_values() {
-        let mut wire = Layout::default().for_client(PANEL_PROTOCOL);
+        let mut wire = json!(Layout::default());
         wire["dashboards"]["portrait"]["rotation"] = json!({"enabled": true});
         let layout: Layout = serde_json::from_value(wire.clone()).unwrap();
         assert_eq!(
@@ -931,7 +970,7 @@ mod tests {
                 .interaction_pause_seconds,
             60
         );
-        assert_eq!(layout.for_client(PANEL_PROTOCOL), wire);
+        assert_eq!(json!(layout), wire);
         for pause in [json!(-1), json!(3601), json!(1.5), json!("60"), json!(null)] {
             wire["dashboards"]["portrait"]["rotation"]["interactionPauseSeconds"] = pause;
             assert!(
@@ -942,20 +981,20 @@ mod tests {
 
     #[test]
     fn transition_settings_survive_the_panel_publication() -> Result<()> {
-        let mut wire = Layout::default().for_client(PANEL_PROTOCOL);
+        let mut wire = json!(Layout::default());
         wire["dashboards"]["portrait"]["transition"] =
             json!({"effect": "slide", "durationMs": 100});
         wire["dashboards"]["landscape"]["transition"] =
             json!({"effect": "none", "durationMs": 2000});
         let publication: Layout = serde_json::from_value(wire.clone())?;
         assert!(publication.valid());
-        assert_eq!(publication.for_client(PANEL_PROTOCOL), wire);
+        assert_eq!(json!(publication), wire);
         Ok(())
     }
 
     #[test]
     fn rejects_invalid_transition_settings() {
-        let mut wire = Layout::default().for_client(PANEL_PROTOCOL);
+        let mut wire = json!(Layout::default());
         for transition in [
             json!(null),
             json!({"effect": "unknown", "durationMs": 300}),

@@ -3,8 +3,6 @@ use crate::{profile::Card, App, Data};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-pub const DISCORD_PROTOCOL: u8 = 7;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Part {
@@ -30,20 +28,12 @@ pub fn valid_parts(card: &Card) -> bool {
 }
 
 pub(crate) fn contains(card: &Card, part: Part) -> bool {
-    match card.metric.as_str() {
-        "discord.voice" => card
+    card.metric == "discord.voice"
+        && card
             .parts
             .as_deref()
             .unwrap_or(&[Channel, Controls, Members])
-            .contains(&part),
-        "discord.channel" => part == Channel,
-        "discord.members" => part == Members,
-        "discord.controls" => part == Controls,
-        "discord.volume" => part == Volume,
-        "discord.profile" => part == Profile,
-        "discord.connection" => part == Connection,
-        _ => false,
-    }
+            .contains(&part)
 }
 
 pub struct PanelCommand {
@@ -64,11 +54,9 @@ fn permits(card: &Card, cmd: &PanelCommand) -> bool {
         "memberMute" => member && contains(card, Members) && cmd.value <= 1,
         _ if !cmd.target.is_empty() => false,
         "volume" => contains(card, Volume) && cmd.value <= 200,
-        "mute" => (contains(card, Controls) || card.metric == "discord.mute") && cmd.value <= 1,
-        "deaf" => (contains(card, Controls) || card.metric == "discord.deaf") && cmd.value <= 1,
-        "disconnect" => {
-            (contains(card, Controls) || card.metric == "discord.disconnect") && cmd.value == 0
-        }
+        "mute" => contains(card, Controls) && cmd.value <= 1,
+        "deaf" => contains(card, Controls) && cmd.value <= 1,
+        "disconnect" => contains(card, Controls) && cmd.value == 0,
         _ => false,
     }
 }
@@ -76,7 +64,6 @@ fn permits(card: &Card, cmd: &PanelCommand) -> bool {
 pub fn allowed(app: &App, data: &Data, cmd: &PanelCommand) -> bool {
     data.streaming()
         && data.paired.is_some()
-        && data.panel_protocol.is_some_and(|v| v >= DISCORD_PROTOCOL)
         && cmd.session == *app.session.borrow()
         && cmd.version == data.layout.version
         && data
@@ -89,11 +76,10 @@ pub fn allowed(app: &App, data: &Data, cmd: &PanelCommand) -> bool {
             .any(|c| c.id == cmd.card && permits(c, cmd))
 }
 
-// A standalone button must not expose the channel roster to the phone.
+// Only send the data required by the visible sections.
 fn project(mut state: Value, cards: &[&Card]) -> Value {
     let has = |part| cards.iter().any(|c| contains(c, part));
     let controls = has(Controls);
-    let flag = |name| cards.iter().any(|c| c.metric == name);
     if !has(Members) {
         if let Some(users) = state["members"].as_array_mut() {
             users.retain(|user| has(Profile) && user["self"] == true);
@@ -110,13 +96,7 @@ fn project(mut state: Value, cards: &[&Card]) -> Value {
         state["guild"] = Value::Null;
         state["elapsed"] = Value::Null;
     }
-    if !has(Channel)
-        && !has(Members)
-        && !has(Profile)
-        && !has(Connection)
-        && !controls
-        && !flag("discord.disconnect")
-    {
+    if !has(Channel) && !has(Members) && !has(Profile) && !has(Connection) && !controls {
         state["channel"] = Value::Null;
     }
     if !has(Connection) {
@@ -127,10 +107,8 @@ fn project(mut state: Value, cards: &[&Card]) -> Value {
     if !has(Volume) {
         state["volume"] = Value::Null;
     }
-    if !has(Profile) && !controls && !flag("discord.mute") {
+    if !has(Profile) && !controls {
         state["mute"] = Value::Null;
-    }
-    if !has(Profile) && !controls && !flag("discord.deaf") {
         state["deaf"] = Value::Null;
     }
     state
@@ -172,7 +150,6 @@ mod tests {
     fn published_sections_limit_actions_and_data() {
         let mut layout = Layout::default();
         layout.dashboards.portrait.pages[0].cards[0].metric = "discord.voice".into();
-        assert_eq!(layout.protocol(), DISCORD_PROTOCOL);
         assert!(layout.valid());
         assert!(!layout.selected().contains("discord.voice"));
         let card = &mut layout.dashboards.portrait.pages[0].cards[0];
@@ -198,15 +175,15 @@ mod tests {
         assert!(!permits(card, &cmd));
         card.metric = "discord.mute".into();
         assert!(!valid_parts(card));
-        card.parts = None;
+        card.metric = "discord.voice".into();
+        card.parts = Some(vec![Volume]);
         let filtered = project(
             json!({"mute":true,"members":[{"name":"Private"}],"channel":"secret","username":"owner"}),
             &[card],
         );
-        assert_eq!(filtered["mute"], true);
+        assert!(filtered["mute"].is_null());
         assert_eq!(filtered["members"], json!([]));
         assert!(filtered["channel"].is_null() && filtered["username"].is_null());
-        card.metric = "discord.voice".into();
         card.parts = Some(vec![Profile, Profile]);
         assert!(!valid_parts(card));
     }

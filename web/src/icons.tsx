@@ -15,7 +15,6 @@ const paths = {
   activity: <path d="M3 12h4l3-6 4 12 3-6h4"/>,
   music: <><path d="M9 18V6l12-3v12M9 10l12-3"/><ellipse cx="6" cy="18" rx="3" ry="2"/><ellipse cx="18" cy="15" rx="3" ry="2"/></>,
   mixer: <><path d="M5 3v5m0 4v9m7-18v10m0 4v4m7-18v3m0 4v11"/><path d="M3 8h4v4H3zm7 5h4v4h-4zm7-7h4v4h-4z"/></>,
-  spectrum: <path d="M3 10v4m4-7v10m5-14v18m5-15v12m4-9v6"/>,
   play: <path d="M8 5l11 7-11 7z" fill="currentColor"/>,
   pause: <><rect x="7" y="5" width="3" height="14" rx=".6" fill="currentColor"/><rect x="14" y="5" width="3" height="14" rx=".6" fill="currentColor"/></>,
   previous: <><path d="M7 6v12"/><path d="m18 6-9 6 9 6z" fill="currentColor"/></>,
@@ -52,17 +51,9 @@ export type IconName = keyof typeof paths;
 
 export function metricIcon(metric: string, group?: string): IconName {
   if (metric === 'navigation.button') return 'arrowRight';
-  if (metric === 'discord.mute') return 'microphone';
-  if (metric === 'discord.disconnect') return 'hangup';
-  if (metric === 'discord.members') return 'members';
-  if (metric === 'discord.profile') return 'profile';
-  if (metric === 'discord.connection') return 'activity';
-  if (metric === 'discord.volume' || metric === 'discord.channel') return 'volume';
-  if (metric === 'discord.controls') return 'tune';
   if (metric.startsWith('discord.')) return 'headphones';
   if (metric === 'media.player') return 'music';
   if (metric === 'media.mixer') return 'mixer';
-  if (metric === 'media.spectrum') return 'spectrum';
   switch (group?.toLowerCase() ?? metric.split('.')[0]) {
     case 'cpu': return 'cpu';
     case 'gpu': return 'gpu';

@@ -101,24 +101,6 @@
 .media-channel-label { display: block; color: #e1e6eb; font-size: 12px; }
 .media-master .media-channel-label { font-weight: 650; }
 
-.media-spectrum { display: grid; gap: 6px; }
-.spectrum-plot {
-  position: relative;
-  height: clamp(86px, 28cqi, 130px);
-  overflow: hidden;
-  border: 1px solid #39404c;
-  border-radius: 9px;
-  background:
-    linear-gradient(#96a7b117 1px, transparent 1px) 0 0 / 100% 25%,
-    linear-gradient(90deg, #96a7b117 1px, transparent 1px) 0 0 / 12.5% 100%,
-    #181d23;
-}
-.spectrum-plot canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-.spectrum-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: #c1c9d4; font-size: 12px; text-align: center; }
-.spectrum-empty svg { color: var(--accent); }
-.spectrum-plot[data-live] .spectrum-empty { display: none; }
-.spectrum-axis { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 6px; color: #b0b9c5; font-size: 10px; }
-
 .media-empty, .media-preview-hint, .media-error { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 12px; color: #bfc8d1; }
 .media-empty { min-height: 48px; }
 .media-empty svg, .media-preview-hint svg, .media-error svg { flex: none; }
@@ -177,8 +159,6 @@
 :is(.dashboard-card-position, .canvas-grid) .media-channel { padding: 3px 6px; gap: 6px; }
 :is(.dashboard-card-position, .canvas-grid) .media-channel .media-slider { gap: 4px; }
 :is(.dashboard-card-position, .canvas-grid) .media-channel input { height: 22px; }
-:is(.dashboard-card-position, .canvas-grid) .media-spectrum { flex: 1 0 auto; grid-template-rows: minmax(45px, 1fr) auto; }
-:is(.dashboard-card-position, .canvas-grid) .spectrum-plot { height: auto; }
 
 @container card (max-width: 180px) {
   .media-card .media-button { width: clamp(22px, 24cqi, 35px); height: clamp(26px, 24cqi, 35px); border-radius: 8px; }

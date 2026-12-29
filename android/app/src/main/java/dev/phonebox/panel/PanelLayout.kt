@@ -19,6 +19,39 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
 
         private val transitionEffects = setOf("fade", "slide", "none")
 
+        // During a rolling upgrade only the agent owns the persisted migration.
+        // Filter the response in memory while still talking to a 0.6 agent.
+        private val readyCards = setOf(
+            "cpu", "gpu", "gpu.temp", "gpu.used", "ram", "ram.used",
+            "disk.percent", "disk.read", "disk.write", "net.rx", "net.tx",
+            "processes.cpu", "processes.ram", "process.watch", "media.player",
+            "media.mixer", "discord.voice", "navigation.button",
+        )
+
+        fun fromPreviousAgent(json: JSONObject, supportsDiscord: Boolean): PanelLayout {
+            val dashboards = json.getJSONObject("dashboards")
+            for (orientation in listOf("portrait", "landscape")) {
+                val pages = dashboards.getJSONObject(orientation).getJSONArray("pages")
+                for (index in 0 until pages.length()) {
+                    val page = pages.getJSONObject(index)
+                    val cards = page.getJSONArray("cards")
+                    val removed = mutableSetOf<String>()
+                    for (i in cards.length() - 1 downTo 0) {
+                        val card = cards.getJSONObject(i)
+                        if (card.getString("metric") !in readyCards) {
+                            removed.add(card.getString("id"))
+                            cards.remove(i)
+                        }
+                    }
+                    val order = page.optJSONArray("responsiveOrder") ?: continue
+                    for (i in order.length() - 1 downTo 0) {
+                        if (order.getString(i) in removed) order.remove(i)
+                    }
+                }
+            }
+            return decode(json, paged = true, supportsDiscord = supportsDiscord)
+        }
+
         fun decode(json: JSONObject, paged: Boolean, supportsDiscord: Boolean = false): PanelLayout {
             val version = when (val raw = json.opt("version")) {
                 is Int -> raw.toLong()

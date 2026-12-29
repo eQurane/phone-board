@@ -6,7 +6,6 @@ import android.os.SystemClock
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import okio.ByteString
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
@@ -190,7 +189,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
             when (response.code) {
                 200 -> response.layout
                 426 -> {
-                    reconnect("Обновите Phone Box на телефоне для загрузки макета.")
+                    reconnect("Обновите агент Phone Box на ПК и приложение на телефоне до совместимых версий 0.7.")
                     null
                 }
                 401, 403 -> {
@@ -214,7 +213,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
     private fun openEvents(client: PanelTransport) {
         if (stopped) return
         show(PanelStatus.Connecting)
-        val session = EventSession(client.eventProtocol >= DISCORD_PROTOCOL)
+        val session = EventSession(client.supportsDiscord)
         events = session
         val socket = client.openEvents(object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -233,10 +232,6 @@ internal class PanelConnection(private val store: PanelStore, private val listen
                         if (session.isOpen) receiveEvent(client, session, text)
                     }
                 }
-            }
-
-            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                PanelMediaProtocol.spectrum(bytes)?.let { deliverPanelEvent(session, it) }
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {

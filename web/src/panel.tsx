@@ -5,7 +5,6 @@ import { PagedDashboard, type PageTransition } from './paged-dashboard';
 import { firstPageOnly, panelPageSelection } from './panel-page-selection';
 import { panelPublication } from './panel-publication';
 import { isDiscordMetric, type DiscordPanelCommand, type DiscordPanelState } from './discord';
-import type { ObserveSpectrum } from './media-cards';
 import { mediaCommands, type CommandError } from './media-commands';
 import { createPageRotation } from './page-rotation';
 import { observePageInteraction } from './page-interaction';
@@ -62,8 +61,8 @@ const commands = mediaCommands(post, (cardId, error) => {
 });
 
 function send(cardId: string, command: MediaCommand) {
-  const { layout, view, media } = snapshot;
-  if (media && layout && cardsForView(layout, view, pageIds[view]).some(card => card.id === cardId && isMediaMetric(card.metric))) {
+  const { layout, view } = snapshot;
+  if (snapshot.media && layout && cardsForView(layout, view, pageIds[view]).some(card => card.id === cardId && isMediaMetric(card.metric))) {
     commands.send(cardId, layout.version, command);
   }
 }
@@ -95,16 +94,13 @@ function keepCommandFeedback(before: Card[], after: Card[], resetDiscord = false
   return { errors, pending };
 }
 
-type ObservedCard = { orientation: ViewOrientation; pageId: string; visible?: boolean } & (
-  { kind: 'metric'; id: string } | { kind: 'spectrum'; draw: (bins: number[]) => void }
-);
+type ObservedCard = { orientation: ViewOrientation; pageId: string; visible?: boolean; id: string };
 const cardViews = new Map<Element, ObservedCard>();
 let visibilityActive = false;
 let lastVisibility: ReturnType<typeof panelVisibility> | undefined;
 let visibleDiscordCards = new Set<string>();
 let pageTransition: PageTransition | null = null;
 let visibilityFrame = 0;
-let spectrumRequested = false;
 
 function rotationActive() {
   return visibilityActive && document.visibilityState === 'visible';
@@ -143,7 +139,7 @@ function displayedCardViews(pages = displayedPageIds()) {
 }
 
 function syncVisibility() {
-  const { layout, view, media } = snapshot;
+  const { layout, view } = snapshot;
   const screenVisible = rotationActive();
   const pages = displayedPageIds();
   const cards = displayedCardViews(pages);
@@ -153,7 +149,7 @@ function syncVisibility() {
 
   if (visibilityActive && layout) {
     const intersecting = new Set<string>();
-    for (const card of cards) if (card.kind === 'metric' && card.visible) intersecting.add(card.id);
+    for (const card of cards) if (card.visible) intersecting.add(card.id);
     const message = panelVisibility(layout, screenVisible, intersecting, view, pages[0], pages[1]);
     const previous = lastVisibility;
     if (previous?.version !== message.version || previous.visible !== message.visible
@@ -173,14 +169,6 @@ function syncVisibility() {
       }
     }
   }
-
-  const visible = screenVisible && !!media && !!lastVisibility?.visible
-    && lastVisibility.version === layout?.version
-    && cards.some(card => card.kind === 'spectrum' && card.visible);
-  if (visible === spectrumRequested) return;
-  const sent = post({ type: 'spectrum', visible });
-  spectrumRequested = visible && sent;
-  if (!spectrumRequested) for (const card of cardViews.values()) if (card.kind === 'spectrum') card.draw([]);
 }
 
 function queueVisibility() {
@@ -195,7 +183,6 @@ const cardIntersections = new IntersectionObserver(entries => {
     const card = cardViews.get(entry.target);
     if (!card) continue;
     card.visible = entry.isIntersecting && entry.intersectionRatio > 0;
-    if (card.kind === 'spectrum' && !card.visible) card.draw([]);
   }
   syncVisibility();
 }, { threshold: [0, Number.EPSILON] });
@@ -210,20 +197,17 @@ function refreshIntersections() {
   queueVisibility();
 }
 
-function observeCard(element: Element, card: { kind: 'metric'; id: string } | { kind: 'spectrum'; draw: (bins: number[]) => void }) {
+const observeMetric: ObserveMetric = (element, id) => {
   const pageId = element.closest<HTMLElement>('[data-page-id]')?.dataset.pageId;
   if (!pageId) return () => {};
-  cardViews.set(element, { ...card, orientation: snapshot.view, pageId });
+  cardViews.set(element, { id, orientation: snapshot.view, pageId });
   cardIntersections.observe(element);
   return () => {
     cardIntersections.unobserve(element);
     cardViews.delete(element);
     queueVisibility();
   };
-}
-
-const observeMetric: ObserveMetric = (element, id) => observeCard(element, { kind: 'metric', id });
-const observeSpectrum: ObserveSpectrum = (element, draw) => observeCard(element, { kind: 'spectrum', draw });
+};
 
 document.addEventListener('visibilitychange', () => {
   syncRotation();
@@ -258,7 +242,6 @@ function applyPublication(layout: Layout) {
   if (!sameVersion) {
     lastVisibility = undefined;
     visibleDiscordCards.clear();
-    spectrumRequested = false;
   }
   queueVisibility();
   notify();
@@ -267,12 +250,6 @@ function applyPublication(layout: Layout) {
 window.addEventListener('message', event => {
   const update = parsePanelUpdate(event.data);
   if (!update) return;
-  if (update.type === 'spectrum') {
-    if (spectrumRequested) for (const card of displayedCardViews()) {
-      if (card.kind === 'spectrum' && card.visible) card.draw(update.bins);
-    }
-    return;
-  }
   if (update.type === 'ack') {
     commands.acknowledge(update.id, update.ok);
     return;
@@ -287,7 +264,6 @@ window.addEventListener('message', event => {
     visibilityActive = true;
     syncRotation();
     lastVisibility = undefined;
-    spectrumRequested = false;
     queueVisibility();
     return;
   }
@@ -353,7 +329,7 @@ function reportWorkArea({ width, height }: ScreenSize) {
 
 function Panel() {
   const { layout, view, metrics, media, discord, errors, pending, transitionDirection, screen } = useSyncExternalStore(subscribe, () => snapshot);
-  const controls = window.PhoneBox ? { send, observeSpectrum, errors } : undefined;
+  const controls = window.PhoneBox ? { send, errors } : undefined;
   const dashboard = layout?.dashboards[view];
   const pinned = rotation.isPinned();
   const pageId = pageIds[view];

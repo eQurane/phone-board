@@ -1,6 +1,5 @@
 package dev.phonebox.panel
 
-import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -89,6 +88,23 @@ class PanelMediaProtocolTest {
     }
 
     @Test
+    fun previousAgentCanDisplaySupportedCardsWhileThePcIsBeingUpdated() {
+        val json = JSONObject("""{"version":4,"dashboards":{
+            "portrait":{"pages":[{"id":"overview","name":"Обзор","cards":[
+              {"id":"old","metric":"cpu.model","label":"Модель","bar":false,"color":"#abcdef"},
+              {"id":"live","metric":"cpu","label":"CPU","bar":true,"color":"#abcdef"}
+            ],"responsiveOrder":["live","old"]}]},
+            "landscape":{"pages":[{"id":"music","name":"Музыка","cards":[
+              {"id":"audio","metric":"media.spectrum","label":"Звук","bar":false,"color":"#abcdef"}
+            ]}]}
+        }}""")
+        val layout = PanelLayout.fromPreviousAgent(json, supportsDiscord = false)
+        assertEquals(1, layout.firstPageCards(false).length())
+        assertEquals("live", layout.firstPageCards(false).getJSONObject(0).getString("id"))
+        assertEquals(0, layout.firstPageCards(true).length())
+    }
+
+    @Test
     fun validatesDiscordMetricsAndPartsInBothOrientations() {
         val metrics = listOf("voice", "controls", "members", "volume", "mute", "deaf", "disconnect", "channel", "connection", "profile")
         fun card(id: String, metric: String): JSONObject = JSONObject()
@@ -102,7 +118,11 @@ class PanelMediaProtocolTest {
         val dashboards = pages.getJSONObject("dashboards")
         dashboards.getJSONObject("portrait").getJSONArray("pages").getJSONObject(0).put("cards", JSONArray().put(portrait))
         val wide = dashboards.getJSONObject("landscape").getJSONArray("pages").getJSONObject(0)
-        wide.put("cards", JSONArray(cards))
+        for (retired in cards.drop(1) + card("audio", "media.spectrum")) {
+            wide.put("cards", JSONArray().put(retired))
+            assertThrows(JSONException::class.java) { PanelLayout.decode(pages, paged = true, supportsDiscord = true) }
+        }
+        wide.put("cards", JSONArray().put(cards.first()))
         val voice = cards.first()
         val order = JSONArray(listOf("profile", "members", "controls", "channel", "connection", "volume"))
         voice.put("parts", order)
@@ -127,7 +147,7 @@ class PanelMediaProtocolTest {
         assertThrows(JSONException::class.java) { PanelLayout.decode(pages, paged = true, supportsDiscord = true) }
         voice.put("metric", "discord.voice")
         assertEquals(3L, PanelLayout.decode(pages, paged = true, supportsDiscord = true).version)
-        cards[1].put("parts", order)
+        wide.put("cards", JSONArray().put(card("player", "media.player").put("parts", order)))
         assertThrows(JSONException::class.java) { PanelLayout.decode(pages, paged = true, supportsDiscord = true) }
         wide.put("cards", JSONArray())
         assertEquals(3L, PanelLayout.decode(pages, paged = true).version)
@@ -205,11 +225,8 @@ class PanelMediaProtocolTest {
     }
 
     @Test
-    fun checksSpectrumVisibilityAndAcknowledgmentTypes() {
-        val request = validated(JSONObject().put("type", "spectrum").put("visible", true))
-        assertTrue(request.getBoolean("visible"))
-        assertFalse(JSONObject(PanelMediaProtocol.STOP_SPECTRUM).getBoolean("visible"))
-        assertNull(PanelMediaProtocol.request("""{"type":"spectrum","visible":"true"}"""))
+    fun rejectsRemovedSubscriptionAndChecksAcknowledgmentTypes() {
+        assertNull(PanelMediaProtocol.request("""{"type":"spectrum","visible":true}"""))
         assertTrue(PanelMediaProtocol.validAck(JSONObject("""{"type":"ack","id":17,"ok":false}""")))
         assertFalse(PanelMediaProtocol.validAck(JSONObject("""{"type":"ack","id":"17","ok":true}""")))
         assertFalse(PanelMediaProtocol.validAck(JSONObject("""{"type":"ack","id":17,"ok":"false"}""")))
@@ -264,23 +281,6 @@ class PanelMediaProtocolTest {
         assertNull(PanelMediaProtocol.request("""{"type":"visibility","visible":true,"cards":[]}"""))
         assertNull(PanelMediaProtocol.request("""{"type":"visibility","version":1,"cards":[]}"""))
         assertNull(PanelMediaProtocol.request("""{"type":"visibility","version":1,"visible":true}"""))
-    }
-
-    @Test
-    fun decodesOnlyTaggedSpectrumFramesWithUnsignedBins() {
-        val frame = byteArrayOf(1) + ByteArray(32) { (224 + it).toByte() }
-        val decoded = JSONObject(requireNotNull(PanelMediaProtocol.spectrum(frame.toByteString())))
-        assertEquals("spectrum", decoded.getString("type"))
-        val bins = decoded.getJSONArray("bins")
-        assertEquals(32, bins.length())
-        for (index in 0 until bins.length()) assertEquals(224 + index, bins.getInt(index))
-
-        val unavailable = JSONObject(requireNotNull(PanelMediaProtocol.spectrum(byteArrayOf(1).toByteString())))
-        assertEquals(0, unavailable.getJSONArray("bins").length())
-        assertNull(PanelMediaProtocol.spectrum(byteArrayOf().toByteString()))
-        assertNull(PanelMediaProtocol.spectrum(byteArrayOf(1, 0).toByteString()))
-        assertNull(PanelMediaProtocol.spectrum(byteArrayOf(2).toByteString()))
-        assertNull(PanelMediaProtocol.spectrum((frame + 0.toByte()).toByteString()))
     }
 
     private fun command(action: String): JSONObject =

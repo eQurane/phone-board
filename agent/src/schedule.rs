@@ -318,11 +318,7 @@ pub fn run(app: App, quit: watch::Receiver<bool>, wake: Receiver<()>) {
         let plan = {
             let s = app.data.blocking_lock();
             let screen = if s.connected {
-                if s.reports_visibility() {
-                    s.viewport.as_ref().map_or(Screen::Waiting, Screen::Panel)
-                } else {
-                    Screen::All
-                }
+                s.viewport.as_ref().map_or(Screen::Waiting, Screen::Panel)
             } else if s.paired.is_none() && s.active() {
                 Screen::All
             } else {

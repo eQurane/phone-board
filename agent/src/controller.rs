@@ -1,7 +1,7 @@
 //! WSS commands are valid for one connection and one published layout only.
 use crate::{media::Media, profile::Layout, App};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{
     sync::mpsc::{Receiver, SyncSender},
     time::{Duration, Instant},
@@ -27,9 +27,6 @@ pub enum Input {
         action: String,
         target: String,
         value: Option<u64>,
-    },
-    Spectrum {
-        visible: bool,
     },
     Visibility {
         version: u64,
@@ -86,7 +83,7 @@ impl Controller {
 }
 
 // The only thread allowed to own media session handles. Slow players never
-// hold the layout mutex or block USB heartbeats, sensors or WASAPI.
+// hold the layout mutex or block USB heartbeats or sensors.
 pub fn run(app: App, rx: Receiver<Request>, quit: watch::Receiver<bool>) {
     let mut provider = None;
     let mut next = Instant::now();
@@ -95,7 +92,6 @@ pub fn run(app: App, rx: Receiver<Request>, quit: watch::Receiver<bool>) {
             let allowed = {
                 let s = app.data.blocking_lock();
                 s.streaming()
-                    && s.panel_protocol.is_some_and(|v| v >= 3)
                     && *app.session.borrow() == req.session
                     && req.input.allowed_for(&s.layout)
             };
@@ -123,14 +119,13 @@ pub fn run(app: App, rx: Receiver<Request>, quit: watch::Receiver<bool>) {
         if *quit.borrow() {
             break;
         }
-        let (version, player, mixer, spectrum) = {
+        let (version, player, mixer) = {
             let s = app.data.blocking_lock();
             let active = s.active();
             (
                 s.layout.version,
                 active && s.layout.has("media.player"),
                 active && s.layout.has("media.mixer"),
-                active && s.layout.has("media.spectrum"),
             )
         };
         let snapshot = if player || mixer {
@@ -141,7 +136,7 @@ pub fn run(app: App, rx: Receiver<Request>, quit: watch::Receiver<bool>) {
             )
         } else {
             provider = None;
-            spectrum.then(|| json!({"player":null,"mixer":null}))
+            None
         };
         let state = app.data.blocking_lock();
         if state.layout.version == version {

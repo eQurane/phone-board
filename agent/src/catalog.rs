@@ -78,21 +78,11 @@ const GROUPS: &[&[Descriptor]] = &[
         "#70e3ba",
         ("media.player", "Медиаплеер", false),
         ("media.mixer", "Микшер громкости", false),
-        ("media.spectrum", "Аудиоспектр", false)
     ),
     group!(
         "Discord",
         "#a9a3fa",
         ("discord.voice", "Discord · Голосовая панель", false),
-        ("discord.controls", "Управление звонком", false),
-        ("discord.channel", "Голосовой канал", false),
-        ("discord.members", "Участники", false),
-        ("discord.profile", "Мой профиль", false),
-        ("discord.connection", "Пинг Discord", false),
-        ("discord.volume", "Громкость Discord", false),
-        ("discord.mute", "Микрофон", false),
-        ("discord.deaf", "Звук", false),
-        ("discord.disconnect", "Выйти из канала", false)
     ),
 ];
 
@@ -115,8 +105,32 @@ impl Descriptor {
             },
         }
     }
+    pub fn quick_add(&self) -> bool {
+        matches!(
+            self.id,
+            "cpu"
+                | "gpu"
+                | "gpu.temp"
+                | "gpu.used"
+                | "ram"
+                | "ram.used"
+                | "disk.percent"
+                | "disk.read"
+                | "disk.write"
+                | "net.rx"
+                | "net.tx"
+                | "processes.cpu"
+                | "processes.ram"
+                | "process.watch"
+                | "media.player"
+                | "media.mixer"
+                | "discord.voice"
+        )
+    }
+
     pub fn wire(&self) -> serde_json::Value {
         let mut item = serde_json::to_value(self).expect("static descriptor");
+        item["quickAdd"] = self.quick_add().into();
         if self.is_sensor() {
             item["intervals"] = serde_json::json!(self.intervals());
             item["chartable"] = (self.intervals()[1] != 0).into();
@@ -135,7 +149,7 @@ fn catalog_is_unique() {
     let keys = all()
         .map(|d| d.id)
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(keys.len(), 48);
-    assert_eq!(all().count(), 48);
+    assert_eq!(keys.len(), 38);
+    assert_eq!(all().count(), 38);
     assert!(all().all(|d| d.label.chars().count() <= 32 && d.color.len() == 7));
 }

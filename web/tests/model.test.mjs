@@ -61,7 +61,7 @@ test('reads the published page command with a version, orientation and page ID',
   }
 });
 
-test('accepts live media, unavailable sources, spectrum frames and acknowledgements', () => {
+test('accepts live media, unavailable sources and acknowledgements', () => {
   const unavailable = { player: null, mixer: null };
   const state = { layout: saved, metrics, adb: '', paired: true, connected: true, panelProtocol: 3, pending: null };
   for (const current of [media, unavailable, null, undefined]) assert.ok(isAgentState({ ...state, media: current }));
@@ -69,7 +69,6 @@ test('accepts live media, unavailable sources, spectrum frames and acknowledgeme
   const bins = Array.from({ length: 32 }, (_, index) => Math.round(index * 255 / 31));
   for (const update of [
     { type: 'media', media }, { type: 'media', media: unavailable },
-    { type: 'spectrum', bins }, { type: 'spectrum', bins: [] },
     { type: 'ack', id: 1, ok: true }, { type: 'ack', id: 2, ok: false },
   ]) assert.deepEqual(parsePanelUpdate(JSON.stringify(update)), update);
 
@@ -85,14 +84,16 @@ test('accepts live media, unavailable sources, spectrum frames and acknowledgeme
   }
 
   for (const invalid of [
-    { type: 'spectrum', bins: [255] }, { type: 'spectrum', bins: [...bins.slice(1), 256] },
-    { type: 'spectrum', bins: [...bins.slice(1), 2.5] }, { type: 'ack', id: 0, ok: true },
+    { type: 'spectrum', bins }, { type: 'spectrum', bins: [] }, { type: 'ack', id: 0, ok: true },
     { type: 'ack', id: '1', ok: true }, { type: 'ack', id: 3, ok: 1 },
   ]) assert.equal(parsePanelUpdate(JSON.stringify(invalid)), null);
 });
 
-test('accepts all media cards inside a page', () => {
-  for (const metric of ['media.player', 'media.mixer', 'media.spectrum']) {
+test('accepts player and mixer but rejects retired media and Discord cards', () => {
+  for (const metric of ['media.spectrum', 'discord.mute', 'discord.channel']) {
+    assert.equal(isLayout(layoutWithCards([{ ...cpu, metric, bar: false }])), false);
+  }
+  for (const metric of ['media.player', 'media.mixer']) {
     assert.ok(isLayout(layoutWithCards([{ ...cpu, metric, bar: false }])));
   }
 });

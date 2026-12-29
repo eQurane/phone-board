@@ -25,9 +25,9 @@ import javax.net.ssl.X509TrustManager
 private const val HOST = "127.0.0.1"
 private const val PORT = 43821
 private const val PROTOCOL_HEADER = "X-PhoneBox-Protocol"
-internal const val DISCORD_PROTOCOL = 7
+private const val PANEL_PROTOCOL = 8
+private const val DISCORD_PROTOCOL = 7
 private const val PAGED_PROTOCOL = 6
-private const val LEGACY_PROTOCOL = 4
 private const val MAX_LAYOUT_BYTES = 1_048_576L
 private const val UPGRADE_REQUIRED = 426
 
@@ -68,8 +68,8 @@ internal fun probeLeaf(port: Int = PORT): ByteArray {
 }
 
 internal class PanelTransport(private val pairing: Pairing, private val port: Int = PORT) {
-    var eventProtocol = DISCORD_PROTOCOL
-        private set
+    private var eventProtocol = PANEL_PROTOCOL
+    val supportsDiscord: Boolean get() = eventProtocol >= DISCORD_PROTOCOL
     private val trust = LeafTrust { certificate ->
         if (!MessageDigest.isEqual(certificate.encoded, pairing.leaf)) {
             throw ChangedCertificateException()
@@ -100,13 +100,9 @@ internal class PanelTransport(private val pairing: Pairing, private val port: In
     }
 
     fun fetchLayout(): LayoutResponse {
-        // Older agents treat unknown protocols as version 1 and can return a legacy layout.
-        // Still try protocol 6 to discover paging and screen reports when available.
-        for (protocol in DISCORD_PROTOCOL downTo LEGACY_PROTOCOL) {
+        for (protocol in PANEL_PROTOCOL downTo PAGED_PROTOCOL) {
             val response = fetchLayout(protocol)
-            if (response.code == UPGRADE_REQUIRED) continue
-            if (protocol == DISCORD_PROTOCOL && response.code == 200 && eventProtocol < PAGED_PROTOCOL) continue
-            return response
+            if (response.code != UPGRADE_REQUIRED) return response
         }
         return LayoutResponse(UPGRADE_REQUIRED)
     }
@@ -116,17 +112,16 @@ internal class PanelTransport(private val pairing: Pairing, private val port: In
         return client.newCall(request).execute().use { response ->
             if (response.code != 200) return LayoutResponse(response.code)
 
+            if (response.header(PROTOCOL_HEADER) != protocol.toString()) return LayoutResponse(UPGRADE_REQUIRED)
             val source = response.body?.source() ?: throw IOException("Missing layout body")
             if (source.request(MAX_LAYOUT_BYTES + 1)) throw IOException("Layout exceeds size limit")
             val json = JSONObject(source.readUtf8())
-            val supportedProtocol = response.header(PROTOCOL_HEADER)?.toIntOrNull()
-                ?.takeIf { it in LEGACY_PROTOCOL..protocol } ?: LEGACY_PROTOCOL
-            val layout = PanelLayout.decode(
-                json,
-                paged = supportedProtocol >= PAGED_PROTOCOL,
-                supportsDiscord = supportedProtocol >= DISCORD_PROTOCOL,
-            )
-            eventProtocol = supportedProtocol
+            val layout = if (protocol == PANEL_PROTOCOL) {
+                PanelLayout.decode(json, paged = true, supportsDiscord = true)
+            } else {
+                PanelLayout.fromPreviousAgent(json, supportsDiscord = protocol >= DISCORD_PROTOCOL)
+            }
+            eventProtocol = protocol
             LayoutResponse(response.code, layout)
         }
     }

@@ -177,7 +177,6 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
             connection.sendPanelRequest(PanelMediaProtocol.stopVisibility(version))
         }
         displayedLayoutVersion = null
-        connection.sendPanelRequest(PanelMediaProtocol.STOP_SPECTRUM)
     }
 
     private fun bridgeMessage(message: String) {

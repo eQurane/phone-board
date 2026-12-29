@@ -117,7 +117,6 @@
 
 .discord-widget-control-group { display: grid; flex: none; min-width: 0; gap: 7px; }
 .discord-widget-controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(4px, 2cqi, 8px); }
-.discord-widget-controls--single { grid-template-columns: minmax(0, 1fr); }
 .discord-widget-action, .discord-widget-member-mute, .discord-widget-confirm button {
   min-height: 44px;
   border: 1px solid var(--discord-line);
@@ -141,22 +140,6 @@
 .discord-widget-action-label { display: grid; gap: 1px; min-width: 0; overflow-wrap: anywhere; }
 .discord-widget-action strong { font-size: clamp(10px, 3.5cqi, 13px); line-height: 1.2; font-weight: 650; }
 .discord-widget-action small { color: var(--discord-muted); font-size: clamp(9px, 2.9cqi, 11px); line-height: 1.15; }
-.discord-card:has(.discord-widget-controls--single) > .discord-widget-header {
-  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
-}
-.discord-card:has(.discord-widget-controls--single):focus-within { outline: 2px solid var(--discord-accent); }
-.discord-card > .discord-widget-control-group { flex: 1 0 auto; grid-template-rows: 1fr; }
-.discord-widget-controls--single .discord-widget-action {
-  flex-direction: column; flex-wrap: nowrap; gap: 7px; padding: 8px 3px; min-height: 82px;
-}
-.discord-widget-controls--single .discord-widget-action > svg {
-  width: clamp(24px, 21cqi, 45px); height: clamp(24px, 21cqi, 45px);
-}
-.discord-widget-controls--single strong { font-size: clamp(12px, 9cqi, 16px); }
-.discord-widget-controls--single small { font-size: clamp(11px, 6cqi, 13px); }
-.discord-widget-controls--single .discord-widget-action[aria-pressed=true] > svg { color: var(--discord-green); }
-.discord-card[data-widget="discord.volume"] .discord-widget-sections { margin-block: auto; }
-.discord-card[data-widget="discord.volume"] .discord-widget-volume { font-size: clamp(13px, 8cqi, 18px); }
 .discord-widget-action.is-off, .discord-widget-member.is-muted .discord-widget-member-mute, .discord-widget-action--leave, .discord-widget-confirm button:last-child {
   border-color: #63464f;
   background: #35282e;
@@ -318,7 +301,7 @@
   .discord-card--voice .discord-widget-section[data-section=members] { grid-column: 1 / -1; }
 }
 @container discord (min-width: 325px) {
-  .discord-widget-controls:not(.discord-widget-controls--single) .discord-widget-action { flex-wrap: nowrap; text-align: left; }
+  .discord-widget-controls .discord-widget-action { flex-wrap: nowrap; text-align: left; }
 }
 
 @container discord (min-width: 255px) {
@@ -327,24 +310,24 @@
 }
 
 @container discord (max-width: 324px) {
-  .discord-widget-controls:not(.discord-widget-controls--single) .discord-widget-action { flex-direction: column; flex-wrap: nowrap; }
+  .discord-widget-controls .discord-widget-action { flex-direction: column; flex-wrap: nowrap; }
 }
 @container discord (max-width: 200px) {
   .discord-widget-live { display: none; }
-  .discord-widget-controls:not(.discord-widget-controls--single) .discord-widget-action-label { display: none; }
-  .discord-widget-control-group .discord-widget-controls:not(.discord-widget-controls--single) .discord-widget-action > svg { width: 21px; height: 21px; }
+  .discord-widget-controls .discord-widget-action-label { display: none; }
+  .discord-widget-control-group .discord-widget-controls .discord-widget-action > svg { width: 21px; height: 21px; }
 }
 
 @container discord (max-width: 138px) {
-  .discord-widget-controls:not(.discord-widget-controls--single) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .discord-widget-controls:not(.discord-widget-controls--single) .discord-widget-action--leave { grid-column: 1 / -1; }
+  .discord-widget-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .discord-widget-controls .discord-widget-action--leave { grid-column: 1 / -1; }
   .discord-widget-channel-facts dt svg { display: none; }
   .discord-widget-empty { align-items: flex-start; }
   .discord-widget-empty svg { width: 14px; height: 14px; }
 }
 
 @container discord (max-width: 102px) {
-  .discord-widget-controls:not(.discord-widget-controls--single) { grid-template-columns: minmax(0, 1fr); }
+  .discord-widget-controls { grid-template-columns: minmax(0, 1fr); }
   .discord-widget-member:not(.discord-widget-member--self) { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'identity' 'volume' 'mute'; }
   .discord-widget-member-mute { width: 100%; }
   .discord-widget-identity { flex-wrap: wrap; }

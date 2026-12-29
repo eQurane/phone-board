@@ -13,7 +13,7 @@ import { isDiscordMetric, isDiscordPanelState, validDiscordParts, type DiscordPa
 
 export type Metric = string;
 export const watchedProcessMetric = 'process.watch';
-export const mediaMetrics = ['media.player', 'media.mixer', 'media.spectrum'] as const;
+export const mediaMetrics = ['media.player', 'media.mixer'] as const;
 export type MediaMetric = typeof mediaMetrics[number];
 
 export type Rect = { x: number; y: number; w: number; h: number };
@@ -81,6 +81,7 @@ type OrientedDashboards = { dashboards: Record<ViewOrientation, Dashboard> };
 export type Layout = OrientedDashboards & { version: number; orientation?: Orientation; monitoring?: Monitoring };
 export type MetricDescriptor = {
   id: Metric; label: string; group: string; color: string; bar: boolean;
+  quickAdd?: boolean;
   intervals?: [number, number, number]; chartable?: boolean;
 };
 export type SeriesPoint = [number, number | null];
@@ -115,7 +116,6 @@ export type MediaCommand = { action: MediaAction; target: string; value?: number
 export type PanelRequest =
   | ({ type: 'discordCommand'; id: number; version: number; card: string } & DiscordPanelCommand)
   | ({ type: 'command'; id: number; version: number } & MediaCommand)
-  | { type: 'spectrum'; visible: boolean }
   | { type: 'workArea'; orientation: ViewOrientation; viewportWidth: number; viewportHeight: number; width: number; height: number }
   | { type: 'visibility'; version: number; visible: boolean; cards: string[] };
 
@@ -129,6 +129,8 @@ export type AgentState = {
   paired: boolean;
   connected: boolean;
   pending: Pending | null;
+  migrationNotice?: boolean;
+  upgradeRequired?: boolean;
   catalog?: MetricDescriptor[];
   panelProtocol?: number | null;
   panelSession?: number | null;
@@ -142,7 +144,6 @@ export type PanelUpdate =
   | { type: 'screen'; screen: PanelScreen }
   | { type: 'metrics'; metrics: Metrics }
   | { type: 'media'; media: MediaState }
-  | { type: 'spectrum'; bins: number[] }
   | { type: 'ack'; id: number; ok: boolean }
   | { type: 'openPage'; version: number; orientation: ViewOrientation; pageId: string }
   | { type: 'offline' }
@@ -150,8 +151,7 @@ export type PanelUpdate =
 
 export const cardLimit = 12;
 export const pageLimit = 32;
-export const panelProtocol = 6;
-export const discordPanelProtocol = 7;
+export const panelProtocol = 8;
 
 export function hasDiscordCards(layout: OrientedDashboards, view?: ViewOrientation): boolean {
   const orientations = view ? [view] : views;
@@ -358,6 +358,7 @@ function isCardList(cards: unknown, ids: Set<string>, pageIds?: ReadonlySet<stri
     if (!isObject(card) || !isId(card.id) || ids.has(card.id)) return false;
     if (!isLabel(card.label, 32)) return false;
     if (!isMetric(card.metric) || !isColor(card.color) || typeof card.bar !== 'boolean') return false;
+    if (card.metric.startsWith('media.') && !isMediaMetric(card.metric)) return false;
     if (card.metric.startsWith('discord.') && !isDiscordMetric(card.metric)) return false;
     if (card.parts !== undefined && (card.metric !== 'discord.voice' || !validDiscordParts(card.parts))) return false;
     if (card.chart !== undefined && (typeof card.chart !== 'boolean' || (card.chart && !isMonitoredMetric(card.metric)))) return false;
@@ -419,6 +420,7 @@ function isCatalog(value: unknown): value is MetricDescriptor[] {
     if (!isObject(item) || !isMetric(item.id) || item.id === navigationMetric || ids.has(item.id) || typeof item.label !== 'string'
       || !item.label.trim() || typeof item.group !== 'string' || !item.group.trim()
       || !isColor(item.color) || typeof item.bar !== 'boolean'
+      || (item.quickAdd !== undefined && typeof item.quickAdd !== 'boolean')
       || (item.chartable !== undefined && typeof item.chartable !== 'boolean')
       || (item.intervals !== undefined && (!Array.isArray(item.intervals) || item.intervals.length !== 3
         || !item.intervals.every(interval => typeof interval === 'number' && Number.isSafeInteger(interval) && interval >= 0)))) return false;
@@ -432,6 +434,8 @@ export function isAgentState(value: unknown): value is AgentState {
     && (value.media == null || isMediaState(value.media))
     && (value.discord === undefined || isDiscordPanelState(value.discord))
     && typeof value.adb === 'string' && typeof value.paired === 'boolean' && typeof value.connected === 'boolean'
+    && (value.migrationNotice === undefined || typeof value.migrationNotice === 'boolean')
+    && (value.upgradeRequired === undefined || typeof value.upgradeRequired === 'boolean')
     && (value.catalog === undefined || isCatalog(value.catalog))
     && (value.panelVisible == null || typeof value.panelVisible === 'boolean')
     && (value.panelSession == null || (Number.isSafeInteger(value.panelSession) && Number(value.panelSession) > 0))
@@ -507,10 +511,6 @@ export function parsePanelUpdate(data: unknown): PanelUpdate | null {
   if (value.type === 'discord' && typeof value.version === 'number' && Number.isSafeInteger(value.version)
     && value.version > 0 && isDiscordPanelState(value.discord)) {
     return { type: 'discord', version: value.version, discord: value.discord };
-  }
-  if (value.type === 'spectrum' && Array.isArray(value.bins) && (value.bins.length === 0
-    || (value.bins.length === 32 && value.bins.every(bin => Number.isInteger(bin) && inRange(bin, 255))))) {
-    return { type: 'spectrum', bins: value.bins };
   }
   if (value.type === 'ack' && typeof value.id === 'number' && Number.isSafeInteger(value.id) && value.id > 0
     && typeof value.ok === 'boolean') return { type: 'ack', id: value.id, ok: value.ok };

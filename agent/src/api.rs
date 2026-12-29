@@ -1,9 +1,8 @@
 use crate::{
     controller::{Input, Request as MediaRequest},
-    discord_panel::DISCORD_PROTOCOL,
     monitor::Metrics,
     panel_screen::Orientation,
-    profile::{self, Layout, MAX_LAYOUT_BYTES, PANEL_PROTOCOL},
+    profile::{self, Layout, MAX_LAYOUT_BYTES},
     App, Data,
 };
 use axum::{
@@ -55,6 +54,7 @@ pub fn editor(app: App) -> Router {
             "/api/publish",
             post(publish).layer(DefaultBodyLimit::max(MAX_LAYOUT_BYTES)),
         )
+        .route("/api/dismiss-migration", post(dismiss_migration))
         .route("/api/open-page", post(open_page))
         .route(
             "/api/discord",
@@ -139,12 +139,21 @@ async fn state(State(app): State<App>) -> Json<Value> {
         .map(|p| json!({"code":p.code,"name":p.name}));
     Json(
         json!({"layout":s.layout,"metrics":*app.metrics.borrow(),"adb":s.adb,"paired":s.paired.is_some(),"connected":s.connected,"pending":pending,
-            "panelProtocol":s.panel_protocol,"panelVisible":s.viewport.as_ref().map(|v|v.visible),"screen":s.screen,
+            "migrationNotice":s.migration_notice,"upgradeRequired":s.upgrade_required(),
+            "panelProtocol":s.connected.then_some(PANEL_PROTOCOL),"panelVisible":s.viewport.as_ref().map(|v|v.visible),"screen":s.screen,
             "panelSession":s.connected.then(|| *app.session.borrow()),
             "discord":s.discord.panel(),
             "media":*app.controller.state.borrow(),"catalog":crate::catalog::all().map(|d|d.wire()).collect::<Vec<_>>()}),
     )
 }
+async fn dismiss_migration(State(app): State<App>) -> Reply {
+    let mut s = app.data.lock().await;
+    s.db.execute("DELETE FROM kv WHERE name='migrationNotice'", [])
+        .map_err(|_| STORAGE)?;
+    s.migration_notice = false;
+    Ok(Json(json!({})))
+}
+
 async fn publish(State(app): State<App>, Json(mut layout): Json<Layout>) -> Reply {
     if !layout.valid() {
         return Err((StatusCode::BAD_REQUEST, "Некорректный макет"));
@@ -153,9 +162,8 @@ async fn publish(State(app): State<App>, Json(mut layout): Json<Layout>) -> Repl
     if s.layout.version != layout.version {
         return Err((StatusCode::CONFLICT, "Обновите страницу. Макет уже изменён"));
     }
-    let required = layout.protocol();
-    if s.panel_protocol.is_some_and(|p| p < required) {
-        return Err(upgrade(required));
+    if s.upgrade_required() {
+        return Err(UPGRADE);
     }
     layout.version += 1;
     profile::publish(&mut s.db, &layout).map_err(|_| STORAGE)?;
@@ -183,10 +191,7 @@ pub struct OpenPage {
 
 impl OpenPage {
     fn check(&self, data: &Data, session: u64) -> Result<(), Error> {
-        if self.session != session
-            || data.panel_protocol.is_none_or(|v| v < PANEL_PROTOCOL)
-            || !data.streaming()
-        {
+        if self.session != session || !data.streaming() {
             return Err(PANEL_UNAVAILABLE);
         }
         if self.version != data.layout.version {
@@ -309,7 +314,7 @@ async fn revoke(State(app): State<App>) -> Reply {
     s.paired = None;
     s.pending = None;
     s.connected = false;
-    s.panel_protocol = None;
+    s.incompatible_panel = None;
     s.page_commands = None;
     s.viewport = None;
     s.screen = None;
@@ -319,52 +324,41 @@ async fn revoke(State(app): State<App>) -> Reply {
 }
 const PROTOCOL_HEADER: &str = "x-phonebox-protocol";
 
-fn upgrade(required: u8) -> Error {
-    let message = match required {
-        DISCORD_PROTOCOL => "Для карточек Discord обновите APK до версии с протоколом 7",
-        PANEL_PROTOCOL => "Для этого макета обновите APK до 0.6",
-        5 => "Для этого макета обновите APK до 0.5",
-        _ => "Для этого макета обновите APK до 0.4",
-    };
-    (StatusCode::UPGRADE_REQUIRED, message)
-}
+const PANEL_PROTOCOL: u8 = 8;
+const UPGRADE: Error = (
+    StatusCode::UPGRADE_REQUIRED,
+    "Обновите APK Phone Box до версии 0.7",
+);
 
-fn protocol(headers: &HeaderMap) -> u8 {
-    match headers.get(PROTOCOL_HEADER).and_then(|v| v.to_str().ok()) {
-        Some("7") => DISCORD_PROTOCOL,
-        Some("6") => PANEL_PROTOCOL,
-        Some("5") => 5,
-        Some("4") => 4,
-        Some("3") => 3,
-        Some("2") => 2,
-        _ => 1,
-    }
-}
-async fn layout(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoResponse, Error> {
-    let hash = phone_hash(&headers)?;
-    let s = app.data.lock().await;
-    if s.paired.as_ref() != Some(&hash) {
+fn check_panel(s: &mut Data, hash: &str, headers: &HeaderMap) -> Result<(), Error> {
+    if s.paired.as_deref() != Some(hash) {
         return Err(FORBIDDEN);
     }
-    let required = s.layout.protocol();
-    let client_protocol = protocol(&headers);
-    if client_protocol < required {
-        return Err(upgrade(required));
+    if headers
+        .get(PROTOCOL_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u8>().ok())
+        != Some(PANEL_PROTOCOL)
+    {
+        if !s.connected {
+            s.incompatible_panel = Some(Instant::now());
+        }
+        return Err(UPGRADE);
     }
+    s.incompatible_panel = None;
+    Ok(())
+}
+
+async fn layout(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoResponse, Error> {
+    let hash = phone_hash(&headers)?;
+    let mut s = app.data.lock().await;
+    check_panel(&mut s, &hash, &headers)?;
     Ok((
         [
-            ("cache-control", "no-store"),
-            (
-                PROTOCOL_HEADER,
-                match client_protocol {
-                    DISCORD_PROTOCOL => "7",
-                    PANEL_PROTOCOL => "6",
-                    // APK 0.5 only recognises "5" and otherwise falls back to 4.
-                    _ => "5",
-                },
-            ),
+            ("cache-control", "no-store".to_string()),
+            (PROTOCOL_HEADER, PANEL_PROTOCOL.to_string()),
         ],
-        Json(s.layout.for_client(client_protocol)),
+        Json(json!(s.layout)),
     ))
 }
 
@@ -377,20 +371,13 @@ async fn events(
         return Err(FORBIDDEN);
     }
     let hash = phone_hash(&headers)?;
-    let panel_protocol = protocol(&headers);
-    let s = app.data.lock().await;
-    if s.paired.as_ref() != Some(&hash) {
-        return Err(FORBIDDEN);
-    }
-    let required = s.layout.protocol();
-    if panel_protocol < required {
-        return Err(upgrade(required));
-    }
+    let mut s = app.data.lock().await;
+    check_panel(&mut s, &hash, &headers)?;
     drop(s);
     Ok(ws
         .max_message_size(4096)
         .max_frame_size(4096)
-        .on_upgrade(move |socket| stream(app.clone(), hash, socket, panel_protocol)))
+        .on_upgrade(move |socket| stream(app.clone(), hash, socket)))
 }
 fn reading(m: Option<Metrics>) -> Option<Message> {
     m.map(|metrics| {
@@ -408,31 +395,19 @@ fn ack(id: u64, ok: bool) -> Message {
     Message::Text(json!({"type":"ack","id":id,"ok":ok}).to_string().into())
 }
 
-type Frames = tokio::sync::watch::Receiver<Vec<u8>>;
-async fn next_frame(frames: &mut Option<Frames>) -> Option<Message> {
-    let Some(rx) = frames.as_mut() else {
-        return std::future::pending().await;
-    };
-    if rx.changed().await.is_err() {
-        *frames = None;
-        return None;
-    }
-    Some(Message::Binary(rx.borrow_and_update().clone().into()))
-}
-
-async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u8) {
+async fn stream(app: App, hash: String, mut socket: WebSocket) {
     // Subscribe before waking the sampler: static sources only emit once.
     let mut metrics = app.metrics.subscribe();
     // Only this stream receives its commands. Reconnect starts with an empty channel.
     let (page_commands, mut page_requests) = tokio::sync::mpsc::channel(1);
     let (mut generation, id) = {
         let mut s = app.data.lock().await;
-        if s.paired.as_ref() != Some(&hash) || panel_protocol < s.layout.protocol() {
+        if s.paired.as_ref() != Some(&hash) {
             return;
         }
         app.session.send_modify(|n| *n += 1);
         s.connected = true;
-        s.panel_protocol = Some(panel_protocol);
+        s.incompatible_panel = None;
         s.page_commands = Some(page_commands);
         s.viewport = None;
         s.screen = None;
@@ -442,7 +417,6 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
     let mut version = app.version.subscribe();
     let mut media = app.controller.state.subscribe();
     media.mark_changed();
-    let mut frames = None;
     let mut visible_version = None;
     let mut discord_visible = false;
     let mut discord_last = None;
@@ -454,7 +428,6 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
     let mut ping = tokio::time::interval(Duration::from_secs(8));
     let mut pong = Instant::now();
     let mut msg = Some(revision(*version.borrow_and_update()));
-    let reports_visibility = panel_protocol >= 4;
     loop {
         if let Some(m) = msg {
             if *generation.borrow() != id
@@ -474,8 +447,6 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
                     discord_visible = false;
                     discord_last = None;
                 }
-                if !app.data.lock().await.layout.has("media.spectrum") ||
-                    (reports_visibility && visible_version!=Some(*app.version.borrow())) {frames=None;}
                 Some(revision(published))
             },
             Some(command)=page_requests.recv()=>{
@@ -491,13 +462,12 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
                     next.map(|text|Message::Text(text.into()))
                 }
             },
-            _=media.changed(), if panel_protocol>=3 && (!reports_visibility || visible_version==Some(*app.version.borrow()))=>{
+            _=media.changed(), if visible_version==Some(*app.version.borrow())=>{
                 media.borrow_and_update().as_ref().map(|state|Message::Text(
                     json!({"type":"media","media":state}).to_string().into()
                 ))
             },
-            frame=next_frame(&mut frames), if !reports_visibility || visible_version==Some(*app.version.borrow())=>frame,
-            _=metrics.changed(), if !reports_visibility || visible_version==Some(*app.version.borrow())=>reading(metrics.borrow_and_update().clone()),
+            _=metrics.changed(), if visible_version==Some(*app.version.borrow())=>reading(metrics.borrow_and_update().clone()),
             _=ping.tick()=>{
                 if pong.elapsed()>Duration::from_secs(25){break}
                 Some(Message::Ping(Default::default()))
@@ -505,21 +475,21 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
             r=socket.recv()=>match r{
                 Some(Ok(Message::Pong(_)))=>{pong=Instant::now();None},
                 Some(Ok(Message::Ping(_)))=>None,
-                Some(Ok(Message::Text(text))) if panel_protocol>=3 && text.len()<=MAX_VISIBILITY_BYTES=>{
+                Some(Ok(Message::Text(text))) if text.len()<=MAX_VISIBILITY_BYTES=>{
                     let input = serde_json::from_str::<Input>(&text);
                     if text.len() > MAX_REQUEST_BYTES && !matches!(input, Ok(Input::Visibility{..})) {
                         break;
                     }
                     match input {
                         Ok(Input::Screen{screen})=>{
-                            if panel_protocol >= PANEL_PROTOCOL && screen.valid() {
+                            if screen.valid() {
                                 let mut s=app.data.lock().await;
                                 if *generation.borrow()!=id {break}
                                 s.screen=Some(screen);
                             }
                             None
                         }
-                        Ok(Input::Visibility{version:shown,visible,cards}) if reports_visibility=>{
+                        Ok(Input::Visibility{version:shown,visible,cards})=>{
                             let mut s=app.data.lock().await;
                             if *generation.borrow()!=id {break}
                             let count=cards.len();
@@ -529,23 +499,14 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
                                 let last=s.viewport.take().unwrap_or_default();
                                 s.viewport=Some(crate::schedule::Viewport{visible,cards:if visible{ids}else{last.cards}});
                                 visible_version=visible.then_some(shown);
-                                discord_visible=panel_protocol>=DISCORD_PROTOCOL && crate::discord_panel::visible(&s);
+                                discord_visible=crate::discord_panel::visible(&s);
                                 discord_last=None;
-                                if !visible {frames=None;} else {media.mark_changed();}
+                                if visible {media.mark_changed();}
                                 let _=app.wake.try_send(());
                             }
                             None
                         }
-                        Ok(Input::Visibility{..})=>None,
-                        Ok(Input::Spectrum{visible})=>{
-                            if !visible {frames=None;}
-                            else if frames.is_none() && (!reports_visibility || visible_version==Some(*app.version.borrow())) && app.data.lock().await.layout.has("media.spectrum")
-                                && *generation.borrow()==id {
-                                frames=Some(crate::spectrum::subscribe());
-                            }
-                            None
-                        }
-                        Ok(Input::Discord{id:serial,version,card,revision,action,target,value}) if panel_protocol>=DISCORD_PROTOCOL=>{
+                        Ok(Input::Discord{id:serial,version,card,revision,action,target,value})=>{
                             let fresh=serial>previous && serial<=9_007_199_254_740_991;
                             if fresh {previous=serial;}
                             let cmd=crate::discord_panel::PanelCommand{session:id,version,card,revision,action,target,value};
@@ -573,7 +534,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
                                 None
                             } else {Some(ack(serial,false))}
                         },
-                        Ok(Input::Discord{..})|Err(_)=>None
+                        Err(_)=>None
                     }
                 },
                 _=>break
@@ -583,7 +544,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, panel_protocol: u
     let mut s = app.data.lock().await;
     if *app.session.borrow() == id {
         s.connected = false;
-        s.panel_protocol = None;
+        s.incompatible_panel = None;
         s.page_commands = None;
         s.viewport = None;
         s.screen = None;

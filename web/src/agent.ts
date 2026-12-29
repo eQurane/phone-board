@@ -57,6 +57,7 @@ export function agentClient(token: string) {
       return value;
     },
     approve: (code: string) => post('approve', { code }),
+    dismissMigration: () => post('dismiss-migration', {}),
     revoke: () => post('revoke', {}),
     publish: (layout: Layout) => post('publish', layout),
     openPage: (version: number, orientation: ViewOrientation, pageId: string, session: number) =>

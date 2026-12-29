@@ -17,8 +17,8 @@ let endpoint;
 let child, editor, token, leaf, socket;
 const credential = randomBytes(32).toString('hex');
 const auth = secret => ({Authorization:'Bearer '+secret});
-async function start(){
-  child = spawn(executable, ['--headless','--no-adb','--exit-on-eof'], {
+async function start(binary=executable){
+  child = spawn(binary, ['--headless','--no-adb','--exit-on-eof'], {
     windowsHide: true, env: {...process.env, PHONEBOX_TEST_PROFILE:dir},
     stdio:['pipe','pipe','inherit'],
   });
@@ -56,7 +56,7 @@ async function admin(path,body,expected=200){
   assert.equal(res.status,expected,path+' '+res.status+' '+text);
   return expected===200 ? JSON.parse(text):null;
 }
-async function mobile(path,body,expected=200,protocol='6'){
+async function mobile(path,body,expected=200,protocol='8'){
   return new Promise((resolve,reject)=>{
     // The only non-pinned request probes our own loopback listener, without credentials.
     const req=request(endpoint+path,{
@@ -73,7 +73,7 @@ async function mobile(path,body,expected=200,protocol='6'){
       res.on('end',()=>{try{
         assert.equal(res.statusCode,expected,path+' '+data);
         if(path==='/layout' && expected===200){
-          assert.equal(res.headers['x-phonebox-protocol'],String(Math.max(5,Number(protocol))));
+          assert.equal(res.headers['x-phonebox-protocol'],String(protocol));
         }
         resolve(expected===200?JSON.parse(data):null);
       }catch(e){reject(e)}});
@@ -91,8 +91,8 @@ const dashboards=(cards,wide=[])=>({
 const cardsFrom=(layout,view='portrait')=>layout.dashboards[view].pages[0].cards;
 const wire=(version,cards,wide=[],options={})=>({version,dashboards:dashboards(cards,wide),...options});
 const visibility=(version,cards)=>socket.send(JSON.stringify({type:'visibility',version,visible:true,cards:cards.map(c=>c.id)}));
-async function until(check){
-  for(let i=0;i<100;i++){if(await check())return;await delay(80)}
+async function until(check,attempts=100){
+  for(let i=0;i<attempts;i++){if(await check())return;await delay(80)}
   throw new Error('Timeout: '+check);
 }
 try{
@@ -115,11 +115,15 @@ try{
   assert.equal((await fetch(editor+'/api/state',{headers:{...auth(token),Origin:'https://example.org'}})).status,403);
   const initial=await admin('state');
   assert.equal(initial.paired,false);
-  assert.equal(initial.catalog.length,48);
-  assert.equal(new Set(initial.catalog.map(d=>d.id)).size,48);
+  assert.equal(initial.migrationNotice,false);
   const sensors=initial.catalog.filter(item=>item.intervals);
-  assert.equal(initial.catalog.filter(item=>item.group==='Discord').length,10);
-  assert.equal(sensors.length,35);
+  assert.equal(new Set(sensors.map(item=>item.id)).size,35);
+  const quick=initial.catalog.filter(item=>item.quickAdd);
+  assert.deepEqual(quick.map(item=>item.id),[
+    'cpu','gpu','gpu.temp','gpu.used','ram','ram.used','disk.percent','disk.read','disk.write',
+    'net.rx','net.tx','processes.cpu','processes.ram','process.watch','media.player','media.mixer','discord.voice'
+  ]); // Navigation is added by the editor.
+  assert.equal(initial.catalog.length,38);
   await mobile('/layout',null,403);
   await mobile('/api/discord',null,404);
   await mobile('/pair',{name:'Test phone',token:credential},202);
@@ -130,21 +134,22 @@ try{
   const layout=await mobile('/layout');
   assert.equal(layout.version,1);
   const cards=cardsFrom(layout);
-  const legacyLayout=await mobile('/layout',null,200,'5');
-  assert.deepEqual(legacyLayout.cards,cards);
-  const legacy=new WebSocket(endpoint.replace('https:', 'wss:')+'/events',{
-    headers:{...auth(credential),'X-PhoneBox-Protocol':'5'},ca:leaf.pem
+  for (const old of ['6','7']) {
+    await mobile('/layout',null,426,old);
+    assert.equal((await admin('state')).upgradeRequired,true);
+    await admin('publish',wire(1,[{...cards[0],metric:'gpu'}]),426);
+    assert.deepEqual((await admin('state')).layout,layout);
+  }
+  const oldSocket=new WebSocket(endpoint.replace('https:', 'wss:')+'/events',{
+    headers:{...auth(credential),'X-PhoneBox-Protocol':'7'},ca:leaf.pem
   });
-  await once(legacy,'open');
-  await until(async()=> (await admin('state')).panelProtocol===5);
-  const legacyAttempt=wire(1,[{...cards[0],metric:'gpu'}]);
-  await admin('publish',legacyAttempt,426);
-  assert.deepEqual(await mobile('/layout',null,200,'5'),legacyLayout);
-  const legacyClosed=once(legacy,'close');
-  legacy.close();await legacyClosed;
-  await until(async()=>!(await admin('state')).connected);
+  const [,failure]=await once(oldSocket,'unexpected-response');
+  assert.equal(failure.statusCode,426);
+  failure.resume();
+  await until(async()=>!(await admin('state')).upgradeRequired,200);
+  assert.deepEqual(await mobile('/layout'),layout);
   const samples=[];
-  socket=new WebSocket(endpoint.replace("https:", "wss:")+"/events",{headers:{...auth(credential),'X-PhoneBox-Protocol':'6'},ca:leaf.pem});
+  socket=new WebSocket(endpoint.replace("https:", "wss:")+"/events",{headers:{...auth(credential),'X-PhoneBox-Protocol':'8'},ca:leaf.pem});
   socket.on('message',data=>samples.push(JSON.parse(data)));
   socket.on('error',e=>{throw e});
   await until(()=>samples.some(s=>s.type==='layout' && s.version===1));
@@ -170,18 +175,19 @@ try{
   assert.equal((await mobile('/layout')).orientation,'reverseLandscape');
   await mobile('/layout',null,426,'5');
   socket=new WebSocket(endpoint.replace('https:', 'wss:')+'/events',{
-    headers:{...auth(credential),'X-PhoneBox-Protocol':'6'},ca:leaf.pem
+    headers:{...auth(credential),'X-PhoneBox-Protocol':'8'},ca:leaf.pem
   });
   socket.on('message',data=>samples.push(JSON.parse(data)));
   await once(socket,'open');
-  await until(async()=> (await admin('state')).panelProtocol===6);
+  await until(async()=> (await admin('state')).panelProtocol===8);
   await admin('publish',wire(2,[{...cards[0],metric:'process.watch',process:'../file.exe'}]),400);
   const mediaCards=initial.catalog.filter(item=>item.group==='Media').map(({id:metric,label,color,bar},i)=>({id:'m'+i,metric,label,color,bar}));
   let version=2;
   const unavailable=[];
-  // No process names or titles in logs. Feed the full catalog in 12-card pages.
-  for(let i=0;i<sensors.length;i+=12){
-    const cards=sensors.slice(i,i+12).map(({id:metric,label,color,bar},j)=>({
+  // Only the 14 ready-made indicators can be published as cards.
+  const available=sensors.filter(item=>item.quickAdd);
+  for(let i=0;i<available.length;i+=12){
+    const cards=available.slice(i,i+12).map(({id:metric,label,color,bar},j)=>({
       id:'c'+j,metric,label,color,bar,...(metric==='process.watch'?{process:'phonebox.exe'}:{})
     }));
     const ids=cards.map(c=>c.process ? c.metric+':'+c.process : c.metric);
@@ -191,7 +197,7 @@ try{
     assert.deepEqual(cardsFrom(await mobile('/layout')),cards);
     visibility(version,cards);
     const findSamples=()=>samples.filter(s=>s.type==='metrics'&&ids.every(key=>key in s.metrics.values));
-    await until(()=>findSamples().length>=(i===24?5:3));
+    await until(()=>findSamples().length>=3);
     const values=findSamples().at(-1).metrics.values;
     for (const id of ids){
       const point=values[id];
@@ -208,10 +214,10 @@ try{
   const v2Closed=once(socket,'close');
   socket.close();await v2Closed;
   const frames=[];
-  socket=new WebSocket(endpoint.replace("https:", "wss:")+"/events",{headers:{...auth(credential),'X-PhoneBox-Protocol':'6'},ca:leaf.pem});
+  socket=new WebSocket(endpoint.replace("https:", "wss:")+"/events",{headers:{...auth(credential),'X-PhoneBox-Protocol':'8'},ca:leaf.pem});
   socket.on('message',(data,binary)=>binary?frames.push(data):samples.push(JSON.parse(data)));
   await once(socket,'open');
-  await until(async()=> (await admin('state')).panelProtocol===6);
+  await until(async()=> (await admin('state')).panelProtocol===8);
   const command={type:'command',action:'pause',target:'nonexistent-session'};
   socket.send(JSON.stringify({...command,id:1,version}));
   await until(()=>samples.some(s=>s.type==='ack'&&s.id===1&&!s.ok));
@@ -229,26 +235,17 @@ try{
   socket.send(JSON.stringify({...command,id:3,version}));
   await until(()=>samples.some(s=>s.type==='ack'&&s.id===3&&!s.ok));
   assert.equal(frames.length,0);
-  if(process.env.PHONEBOX_TEST_SPECTRUM==='1'){
-    socket.send(JSON.stringify({type:'spectrum',visible:true}));
-    await until(()=>frames.length>0);
-    assert.ok(frames.every(b=>b[0]===1 && [1,33].includes(b.length)));
-    if(frames[0].length===33)await until(()=>frames.length>=5);
-    socket.send(JSON.stringify({type:'spectrum',visible:false}));
-    await delay(180);
-    const count=frames.length;
-    await delay(250);
-    assert.equal(frames.length,count);
-    console.log('Spectrum frame bytes:', frames[0].length,'frames before pause:',count);
-  }
+  socket.send(JSON.stringify({type:'spectrum',visible:true}));
+  await delay(200);
+  assert.equal(frames.length,0);
   console.log('Media: player available',!!player,'mixer available',!!mixer,'audio sessions',mixer?.apps.length);
   version++;
   const monitoring={profile:'custom',minutes:1,hidden:'hybrid',disconnected:false,rules:{
     'ram.used':{mode:'always',intervalMs:500},
-    'ram.free':{mode:'visible',intervalMs:500},
+    'ram':{mode:'visible',intervalMs:500},
     cpu:{mode:'off'}
   }};
-  const charts=['ram.used','ram.free','cpu'].map((metric,i)=>({
+  const charts=['ram.used','ram','cpu'].map((metric,i)=>({
     ...cards[0], id:'chart'+i, metric, chart:true
   }));
   const chartLayout=wire(version,charts,[],{monitoring});
@@ -263,7 +260,7 @@ try{
   const openPageEvents=[];
   const subscribe=(visible,cards=visible?charts.map(c=>c.id):[],revision=version)=>
     socket.send(JSON.stringify({type:'visibility',visible,cards,version:revision}));
-  async function openPanel(protocol=6){
+  async function openPanel(protocol=8){
     socket=new WebSocket(endpoint.replace('https:', 'wss:')+'/events',{headers:{...auth(credential),'X-PhoneBox-Protocol':String(protocol)},ca:leaf.pem});
     socket.on('message',data=>{
       const event=JSON.parse(data);
@@ -296,9 +293,9 @@ try{
   const tail=(key)=>series(resumed,key).slice(series(prior,key).length);
   assert.ok(series(resumed,'ram.used').length>=series(prior,'ram.used').length+2);
   assert.ok(!tail('ram.used').some(([,v])=>v===null));
-  assert.ok(tail('ram.free').some(([,v])=>v===null));
+  assert.ok(tail('ram').some(([,v])=>v===null));
   subscribe(true,['chart0']);
-  await until(()=>points.at(-1)['ram.free'].value===null);
+  await until(()=>points.at(-1)['ram'].value===null);
   const end=once(socket,'close');socket.close();await end;
   await until(async()=>!(await admin('state')).connected);
   await delay(700);
@@ -324,8 +321,8 @@ try{
     ...charts[0], id:(id+'-'+i+'-').padEnd(47,'x'),
     ...(i===11?{metric:exclusive,chart:false}:{}),
   })));
-  const source=transitionPage('source','ram.free');
-  const target={...transitionPage('target','ram.total'),rotation:{included:false,durationSeconds:15}};
+  const source=transitionPage('source','ram');
+  const target={...transitionPage('target','disk.percent'),rotation:{included:false,durationSeconds:15}};
   const transitioning=wire(version,source.cards,[],{
     monitoring:{...monitoring,rules:{...monitoring.rules,'ram.used':{mode:'visible',intervalMs:500}}},
   });
@@ -340,8 +337,8 @@ try{
   function visiblePages(sourceVisible,targetVisible){
     const values=points.at(-1);
     return values?.['ram.used']?.value>0
-      && (sourceVisible?values['ram.free']?.value>0:values['ram.free']?.value===null)
-      && (targetVisible?values['ram.total']?.value>0:values['ram.total']?.value===null);
+      && (sourceVisible?values['ram']?.value>0:values['ram']?.value===null)
+      && (targetVisible?values['disk.percent']?.value>0:values['disk.percent']?.value===null);
   }
   subscribe(true,sourceIds);
   await until(()=>visiblePages(true,false));
@@ -376,12 +373,12 @@ try{
   assert.deepEqual(loaded.dashboards,dual.dashboards);
   points.length=0;
   subscribe(true,['wide']);
-  await until(()=>points.at(-1)?.['ram.free']?.value>0);
+  await until(()=>points.at(-1)?.['ram']?.value>0);
   points.length=0;
   subscribe(true,[charts[1].id]);
-  await until(()=>points.at(-1)?.['ram.free']?.value>0);
+  await until(()=>points.at(-1)?.['ram']?.value>0);
   subscribe(true,[charts[0].id]);
-  await until(()=>points.at(-1)?.['ram.free']?.value===null);
+  await until(()=>points.at(-1)?.['ram']?.value===null);
   assert.ok(points.at(-1)['ram.used'].value>0);
 
   const openPage=(pageId,orientation,session,expected=200,revision=version)=>
@@ -454,7 +451,7 @@ try{
   points.length=0;
   subscribe(true,[last.dashboards.landscape.pages.at(-1).cards.at(-1).id]);
   await until(()=>points.at(-1)?.['ram.used']?.value>0);
-  console.log('PASS: v6 pages, page subscriptions, protocol gate, maximum layout and disconnected publication survive restart');
+  console.log('PASS: v8 pages, page subscriptions, protocol gate, maximum layout and disconnected publication survive restart');
 
   const discordCard={id:'voice',metric:'discord.voice',label:'Голос',bar:false,color:'#a9a3fa',parts:['controls','channel']};
   const voiceLayout=card=>{
@@ -463,11 +460,6 @@ try{
     return layout;
   };
   const withDiscord=voiceLayout(discordCard);
-  await admin('publish',withDiscord,426);
-  assert.deepEqual(await mobile('/layout'),last);
-  const closed6=once(socket,'close');socket.close();await closed6;
-  await until(async()=>!(await admin('state')).connected);
-  await openPanel(7);
   const discordFrames=[];
   socket.on('message',data=>discordFrames.push(JSON.parse(data)));
   await admin('publish',voiceLayout({...discordCard,parts:['unknown']}),422);
@@ -479,7 +471,7 @@ try{
   version++;
   await mobile('/layout',null,426,'6');
   const publishedVoice={...withDiscord,version};
-  assert.deepEqual(await mobile('/layout',null,200,'7'),publishedVoice);
+  assert.deepEqual(await mobile('/layout',null,200,'8'),publishedVoice);
   subscribe(true,[charts[0].id]);
   const screen7=await reportScreen('portrait');
   await openPage('call','portrait',screen7.panelSession);
@@ -505,7 +497,73 @@ try{
   subscribe(false);
   socket.send(JSON.stringify({...action,id:3}));
   await until(()=>discordFrames.some(f=>f.type==='ack' && f.id===3 && !f.ok));
-  console.log('PASS: v7 Discord on a second page, visibility, page changes, command rejection and protocol gate');
+  console.log('PASS: v8 Discord on a second page, visibility, page changes, command rejection and protocol gate');
+  const voiceClosed=once(socket,'close');socket.close();await voiceClosed;
+  await stop();
+
+  // Open a 0.6 publication with every removed card type, including an entire page of spectrum.
+  const retired=['cpu.model','cpu.cores','cpu.logical','cpu.peak','cpu.frequency','gpu.model','gpu.power',
+    'gpu.total','gpu.free','gpu.percent','gpu.encoder','gpu.decoder','ram.installed','ram.total','ram.free',
+    'disk.letter','disk.total','disk.used','disk.free','disk.active','processes.count',
+    'discord.controls','discord.channel','discord.members','discord.profile','discord.connection',
+    'discord.volume','discord.mute','discord.deaf','discord.disconnect'];
+  const previous={version:version+1,orientation:'reverseLandscape',monitoring,dashboards:{}};
+  const expectedLayout=structuredClone(previous);
+  for(const view of ['portrait','landscape']){
+    const music=view+'-music';
+    const dashboard={
+      rotation:{enabled:true,interactionPauseSeconds:18},
+      navigation:{indicator:'names',position:'top',visibility:'always',placement:'overlay',showArrows:true,showCountdown:true},
+      pages:[
+        {...page(view,[{...discordCard,id:view+'-voice',rect},
+          {...cards[0],id:view+'-jump',metric:'navigation.button',bar:false,rect,
+            navigation:{action:'page',icon:'arrowRight',size:'medium',targetPageId:music}}],'Звонок'),
+          responsiveOrder:[view+'-jump',view+'-voice'],
+          canvas:{width:360,height:800,mode:'responsive',alignX:'center',alignY:'center',letterboxColor:'#111417'}},
+        {...page(music,[],'Музыка'),rotation:{included:false,durationSeconds:26}},
+        ...pages(view,1),
+        ...pages(view+'-retired',3,0),
+      ],
+    };
+    expectedLayout.dashboards[view]=structuredClone(dashboard);
+    previous.dashboards[view]=dashboard;
+    const oldCard=(metric,i)=>({...cards[0],metric,id:view+'-old-'+i});
+    dashboard.pages[0].cards.push({...oldCard('cpu.model',31),rect});
+    dashboard.pages[0].responsiveOrder.splice(1,0,view+'-old-31');
+    dashboard.pages[1].cards.push(oldCard('media.spectrum',30));
+    retired.forEach((metric,i)=>dashboard.pages[3+Math.floor(i/12)].cards.push(oldCard(metric,i)));
+  }
+  if(process.env.PHONEBOX_06_EXE){
+    await start(process.env.PHONEBOX_06_EXE);
+    await admin('publish',{...previous,version});
+    assert.deepEqual(await mobile('/layout',null,200,'7'),previous);
+    await stop();
+  }else{
+    const {DatabaseSync}=await import('node:sqlite');
+    const db=new DatabaseSync(join(dir,'profile.db'));
+    try{
+      db.prepare('INSERT INTO publications(version,layout) VALUES (?,?)').run(previous.version,JSON.stringify(previous));
+    }finally{db.close()}
+  }
+  await start();
+  assert.equal((await admin('state')).migrationNotice,true);
+  assert.deepEqual(await mobile('/layout'),expectedLayout);
+  await admin('dismiss-migration',{});
+  await mobile('/layout',null,426,'7');
+  await admin('publish',expectedLayout,426);
+  assert.deepEqual(await mobile('/layout'),expectedLayout);
+  for(const metric of [...retired,'media.spectrum']){
+    await admin('publish',wire(previous.version,[{...cards[0],metric}]),400);
+  }
+  expectedLayout.dashboards.portrait.pages[1].name='После обновления';
+  await admin('publish',expectedLayout);
+  expectedLayout.version++;
+  await stop();
+  await start();
+  assert.equal((await admin('state')).migrationNotice,false);
+  assert.deepEqual(await mobile('/layout'),expectedLayout);
+  await openPanel();
+  console.log('PASS: migrated 0.6 layout, navigation, Responsive, pairing, one-time notice and restart');
   await admin('revoke',{});
   await until(()=>socket.readyState===WebSocket.CLOSED);
   await mobile('/layout',null,403);
@@ -513,7 +571,7 @@ try{
   await start();
   await mobile('/layout',null,403);
   const persisted=await admin('state');
-  assert.deepEqual(persisted.layout,publishedVoice);
+  assert.deepEqual(persisted.layout,expectedLayout);
   assert.deepEqual(persisted.layout.monitoring,monitoring);
   await until(async()=> (await admin('state')).metrics?.values?.['ram.used']?.series?.length>0);
   assert.ok((await admin('state')).metrics.values['ram.used'].series.length<=2,'history stays in memory');

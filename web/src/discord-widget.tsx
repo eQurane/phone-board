@@ -29,19 +29,6 @@ function DiscordIcon({ name, size = 18 }: { name: Glyph; size?: number }) {
     stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{glyphs[name]}</svg>;
 }
 
-const headings: Record<string, { icon: Glyph; label: string }> = {
-  'discord.voice': { icon: 'discord', label: 'Discord' },
-  'discord.channel': { icon: 'channel', label: 'Голосовой канал' },
-  'discord.controls': { icon: 'headphones', label: 'Управление голосом' },
-  'discord.volume': { icon: 'channel', label: 'Громкость Discord' },
-  'discord.members': { icon: 'users', label: 'Участники' },
-  'discord.connection': { icon: 'activity', label: 'Голосовая связь' },
-  'discord.profile': { icon: 'profile', label: 'Профиль Discord' },
-  'discord.mute': { icon: 'mic', label: 'Микрофон' },
-  'discord.deaf': { icon: 'headphones', label: 'Звук' },
-  'discord.disconnect': { icon: 'leave', label: 'Выход из канала' },
-};
-
 const sectionHeadings: Record<DiscordPart, string> = {
   channel: 'Голосовой канал', controls: 'Управление', volume: 'Громкость',
   members: 'Участники', connection: 'Голосовая связь', profile: 'Мой профиль',
@@ -70,21 +57,17 @@ export function DiscordCard({ card, discord, send, error, selected = false, onSe
   const observe = useCallback((element: HTMLElement | null) => {
     if (observeMetric && element) return observeMetric(element, card.id);
   }, [card.id, observeMetric]);
-  const name = headings[card.metric] ?? headings['discord.voice'];
-  const label = card.label || name.label;
+  const label = card.label || 'Discord';
   const state = discord?.status === 'connected' ? discord : null;
   const execute: Send | undefined = state && send && !pending ? (action, value, target = '') => {
     send(card.id, { action, value, target, revision: state.revision });
   } : undefined;
-  const single = card.metric === 'discord.mute' ? 'mute' : card.metric === 'discord.deaf' ? 'deaf'
-    : card.metric === 'discord.disconnect' ? 'disconnect' : undefined;
-  const combined = card.metric === 'discord.voice';
-  const parts = single ? [] : discordParts(card);
-  const controlCard = !!single || parts.some(part => part === 'controls' || part === 'volume' || part === 'members');
-  const title = <><span className="discord-widget-heading-icon"><DiscordIcon name={name.icon} /></span>
+  const parts = discordParts(card);
+  const controlCard = parts.some(part => part === 'controls' || part === 'volume' || part === 'members');
+  const title = <><span className="discord-widget-heading-icon"><DiscordIcon name="discord" /></span>
     <span className="discord-widget-title">{label}</span></>;
 
-  return <article className={`metric-card discord-card${combined ? ' discord-card--voice' : ''}${selected ? ' is-selected' : ''}${onSelect ? ' is-preview' : ''}`}
+  return <article className={`metric-card discord-card discord-card--voice${selected ? ' is-selected' : ''}${onSelect ? ' is-preview' : ''}`}
     ref={observe} data-widget={card.metric} style={{ '--accent': card.color } as CSSProperties} aria-label={onSelect ? undefined : label}
     aria-busy={pending || undefined} onClick={onSelect}>
     <header className="discord-widget-header">
@@ -92,13 +75,12 @@ export function DiscordCard({ card, discord, send, error, selected = false, onSe
         onClick={event => { event.stopPropagation(); onSelect(); }}>
         {title}
       </button> : <h2 className="discord-widget-heading">{title}</h2>}
-      {combined && state?.channel && <span className="discord-widget-live"><span aria-hidden="true"/>В канале</span>}
+      {state?.channel && <span className="discord-widget-live"><span aria-hidden="true"/>В канале</span>}
     </header>
     {!state && <Empty icon="discord">{discord ? waitingMessages[discord.status] : 'Ожидание данных с ПК'}</Empty>}
-    {state && single && <Controls key={state.revision} state={state} send={execute} single={single} label={label} />}
     {state && parts.length > 0 && <div className="discord-widget-sections">
     {parts.map(part => <div key={part} data-section={part} className="discord-widget-section">
-      {combined && part !== 'channel' && part !== 'controls' && <h3 className="discord-widget-section-title">{sectionHeadings[part]}</h3>}
+      {part !== 'channel' && part !== 'controls' && <h3 className="discord-widget-section-title">{sectionHeadings[part]}</h3>}
       {part === 'channel' && <Channel state={state} />}
       {part === 'controls' && <Controls key={state.revision} state={state} send={execute} />}
       {part === 'volume' && <Volume value={state.volume} label="Громкость Discord"
@@ -107,7 +89,7 @@ export function DiscordCard({ card, discord, send, error, selected = false, onSe
       {part === 'connection' && <Connection state={state} />}
       {part === 'profile' && <Profile state={state} />}
     </div>)}</div>}
-    {onSelect && controlCard && !single && <p className="discord-widget-preview"><Icon name="phone" size={13} />Управление на телефоне</p>}
+    {onSelect && controlCard && <p className="discord-widget-preview"><Icon name="phone" size={13} />Управление на телефоне</p>}
     {error && <p className="discord-widget-error" role="status"><Icon name="alert" size={16} />
       {error === 'timeout' ? 'ПК не ответил. Попробуйте ещё раз.' : 'Действие не выполнено.'}
     </p>}
@@ -149,11 +131,9 @@ function toggleIcon(action: ToggleAction, off: boolean | null): Glyph {
   return off ? 'headphonesOff' : 'headphones';
 }
 
-function Controls({ state, send, single, label }: {
+function Controls({ state, send }: {
   state: DiscordPanelState | null;
-  label?: string;
   send?: Send;
-  single?: ToggleAction | 'disconnect';
 }) {
   const [confirm, setConfirm] = useState(false);
   const disconnectButton = useRef<HTMLButtonElement>(null);
@@ -169,10 +149,9 @@ function Controls({ state, send, single, label }: {
     disconnectButton.current?.focus();
   }
 
-  const toggles = discordVoiceActions.filter(({ action }) => !single || action === single);
   return <div className="discord-widget-control-group">
-    <div className={`discord-widget-controls${single ? ' discord-widget-controls--single' : ''}`}>
-      {toggles.map(control => {
+    <div className="discord-widget-controls">
+      {discordVoiceActions.map(control => {
         const status = state && voiceControl(state, control);
         const off = state?.[control.action] ?? null;
         const command = status && status.command;
@@ -182,17 +161,17 @@ function Controls({ state, send, single, label }: {
           title={status ? status.buttonText : control.label}
           onClick={() => { if (command) send?.(command.action, Number(command.value)); }}>
           <DiscordIcon name={toggleIcon(control.action, off)} size={21} />
-          <span className="discord-widget-action-label"><strong>{label ?? control.label}</strong><small>{statusText}</small></span>
+          <span className="discord-widget-action-label"><strong>{control.label}</strong><small>{statusText}</small></span>
         </button>;
       })}
-      {(!single || single === 'disconnect') && <button ref={disconnectButton} type="button" className="discord-widget-action discord-widget-action--leave"
+      <button ref={disconnectButton} type="button" className="discord-widget-action discord-widget-action--leave"
         disabled={!canDisconnect} aria-expanded={showConfirm} aria-label="Выйти из голосового канала" title="Выйти из голосового канала"
         onClick={() => setConfirm(value => !value)}>
         <DiscordIcon name="leave" size={23} />
-        <span className="discord-widget-action-label"><strong>{label ?? 'Выйти'}</strong>
-          <small>{single ? state?.channel || 'Вне канала' : state?.channel ? 'Из канала' : 'Вне канала'}</small>
+        <span className="discord-widget-action-label"><strong>Выйти</strong>
+          <small>{state?.channel ? 'Из канала' : 'Вне канала'}</small>
         </span>
-      </button>}
+      </button>
     </div>
     {showConfirm && <div className="discord-widget-confirm" role="group" aria-label="Подтверждение выхода"
       onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); dismiss(); } }}>

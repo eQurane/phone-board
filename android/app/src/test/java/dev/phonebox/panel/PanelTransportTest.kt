@@ -80,7 +80,7 @@ class PanelTransportTest {
                 return published
             }
             subscribeToLayout(1L)
-            assertEquals(DISCORD_PROTOCOL, admin("state").getInt("panelProtocol"))
+            assertEquals(8, admin("state").getInt("panelProtocol"))
             val metrics = next("metrics").getJSONObject("metrics")
             assertTrue(metrics.getDouble("cpu") in 0.0..100.0)
             assertTrue(metrics.getLong("totalMiB") > 0)
@@ -135,8 +135,8 @@ class PanelTransportTest {
                     val cards = JSONArray()
                     repeat(12) { card ->
                         val metric = when {
-                            prefix == "portrait" && page == 0 && card == 11 -> "ram.free"
-                            prefix == "portrait" && page == 1 && card == 11 -> "ram.total"
+                            prefix == "portrait" && page == 0 && card == 11 -> "ram.used"
+                            prefix == "portrait" && page == 1 && card == 11 -> "ram"
                             else -> "cpu"
                         }
                         cards.put(JSONObject().put("id", cardId(prefix, page, card)).put("metric", metric)
@@ -175,8 +175,8 @@ class PanelTransportTest {
             // CPU needs two samples after collection resumes. Memory can be reported first.
             val transitionMetrics = generateSequence { next("metrics").getJSONObject("metrics").getJSONObject("values") }
                 .take(5).firstOrNull {
-                    (it.optJSONObject("ram.free")?.optDouble("value") ?: Double.NaN) > 0 &&
-                        (it.optJSONObject("ram.total")?.optDouble("value") ?: Double.NaN) > 0 &&
+                    (it.optJSONObject("ram.used")?.optDouble("value") ?: Double.NaN) > 0 &&
+                        (it.optJSONObject("ram")?.optDouble("value") ?: Double.NaN) > 0 &&
                         (it.optJSONObject("cpu")?.optDouble("value") ?: Double.NaN) in 0.0..100.0
                 }
             assertNotNull("Expected readings from both pages during the transition", transitionMetrics)

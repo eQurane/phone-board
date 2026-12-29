@@ -15,7 +15,6 @@ mod panel_screen;
 mod profile;
 mod schedule;
 mod sensors;
-mod spectrum;
 mod usb;
 
 use anyhow::{Context, Result};
@@ -51,18 +50,21 @@ struct Data {
     pending: Option<api::Pending>,
     adb: String,
     connected: bool,
-    panel_protocol: Option<u8>,
+    incompatible_panel: Option<Instant>,
+    migration_notice: bool,
     page_commands: Option<tokio::sync::mpsc::Sender<api::OpenPage>>,
     last_editor: Option<Instant>,
 }
 impl Data {
-    fn reports_visibility(&self) -> bool {
-        self.panel_protocol.is_some_and(|v| v >= 4)
+    // APK 0.6 retries /layout with exponential backoff up to eight seconds.
+    // No WSS session exists after HTTP 426 to signal a disconnect.
+    fn upgrade_required(&self) -> bool {
+        self.incompatible_panel
+            .is_some_and(|seen| seen.elapsed() < Duration::from_secs(12))
     }
 
     fn streaming(&self) -> bool {
-        self.connected
-            && (!self.reports_visibility() || self.viewport.as_ref().is_some_and(|v| v.visible))
+        self.connected && self.viewport.as_ref().is_some_and(|v| v.visible)
     }
     fn active(&self) -> bool {
         self.connected
@@ -117,7 +119,8 @@ async fn run(headless: bool) -> Result<()> {
             paired: p.paired,
             pending: None,
             connected: false,
-            panel_protocol: None,
+            incompatible_panel: None,
+            migration_notice: p.migration_notice,
             page_commands: None,
             last_editor: None,
             adb: if manual {

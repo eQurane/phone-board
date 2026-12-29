@@ -1,13 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Icon, metricIcon, type IconName } from './icons';
 import type { CommandError } from './media-commands';
 import { formatMediaTime, type Card, type MediaCommand, type MediaMetric, type MediaPlayer, type MediaState, type MixerChannel } from './model';
 import './media-cards.css';
 
-export type ObserveSpectrum = (element: HTMLElement, draw: (bins: number[]) => void) => () => void;
 export type MediaControls = {
   send: (cardId: string, command: MediaCommand) => void;
-  observeSpectrum: ObserveSpectrum;
   errors: ReadonlyMap<string, CommandError>;
 };
 
@@ -41,8 +39,7 @@ export function MediaCard({ card, media, controls, selected, onSelect, connected
         {media.mixer.apps.map(channel => <MixerRow key={channel.id} channel={channel} send={send} />)}
       </div>}
     </div> : <p className="media-empty"><Icon name="volume" size={22} />{connected ? 'Микшер недоступен' : 'Ожидание данных с ПК'}</p>)}
-    {card.metric === 'media.spectrum' && <Spectrum color={card.color} observe={controls?.observeSpectrum} connected={connected} preview={!!onSelect} />}
-    {onSelect && card.metric !== 'media.spectrum' && <span className="media-preview-hint"><Icon name="phone" size={13} />{previewHint}</span>}
+    {onSelect && <span className="media-preview-hint"><Icon name="phone" size={13} />{previewHint}</span>}
     {error && <p className="media-error" role="status"><Icon name="alert" size={16} />
       {error === 'timeout' ? 'ПК не ответил. Попробуйте ещё раз.' : 'Действие не выполнено.'}
     </p>}
@@ -154,81 +151,5 @@ function MediaSlider({ label, value, max, duration, disabled, onCommit }: {
       }} />
     {duration === undefined ? <span className="media-slider-value">{position}</span>
       : <div className="media-time"><span>{position}</span><span>{formatMediaTime(duration)}</span></div>}
-  </div>;
-}
-
-function Spectrum({ color, observe, connected, preview }: {
-  color: string; observe?: ObserveSpectrum; connected: boolean; preview: boolean;
-}) {
-  const plot = useRef<HTMLDivElement>(null);
-  const canvas = useRef<HTMLCanvasElement>(null);
-
-  useLayoutEffect(() => {
-    if (!observe || !plot.current || !canvas.current) return;
-    const container = plot.current;
-    const element = canvas.current;
-    const card = element.closest('article');
-    const context = element.getContext('2d');
-    if (!card || !context) return;
-    let bins: number[] = [];
-    let frame = 0;
-    let width = 0;
-    let height = 0;
-    let gradient: CanvasGradient;
-
-    function draw() {
-      frame = 0;
-      if (!context || !width || !height) return;
-      const live = !!bins.length;
-      container.toggleAttribute('data-live', live);
-      context.clearRect(0, 0, width, height);
-      if (!live) return;
-
-      const padding = 7;
-      const pitch = (width - padding * 2) / bins.length;
-      const gap = Math.min(3, pitch * .26);
-      context.fillStyle = gradient;
-      for (const [index, level] of bins.entries()) {
-        const barHeight = Math.max(2, level / 255 * (height - padding * 2));
-        context.fillRect(padding + index * pitch + gap / 2, height - padding - barHeight, pitch - gap, barHeight);
-      }
-    }
-
-    function schedule() {
-      if (!frame) frame = requestAnimationFrame(draw);
-    }
-
-    const resize = new ResizeObserver(([entry]) => {
-      const scale = Math.min(window.devicePixelRatio || 1, 2);
-      width = entry.contentRect.width;
-      height = entry.contentRect.height;
-      element.width = Math.round(width * scale);
-      element.height = Math.round(height * scale);
-      context.setTransform(scale, 0, 0, scale, 0, 0);
-      gradient = context.createLinearGradient(0, height, 0, 0);
-      gradient.addColorStop(0, `${color}45`);
-      gradient.addColorStop(.7, color);
-      gradient.addColorStop(1, '#ecf9f5');
-      schedule();
-    });
-    resize.observe(element);
-    const disconnect = observe(card, next => { bins = next; schedule(); });
-
-    return () => {
-      resize.disconnect();
-      disconnect();
-      cancelAnimationFrame(frame);
-      container.removeAttribute('data-live');
-    };
-  }, [color, observe]);
-
-  const placeholder = preview ? 'Визуализация на телефоне' : !connected ? 'Ожидание данных с ПК'
-    : observe ? 'Ожидание аудиосигнала' : 'Спектр недоступен';
-  return <div className="media-spectrum">
-    <div className="spectrum-plot" ref={plot}>
-      {observe && <canvas ref={canvas} role="img" aria-label="Амплитуда по частотам" />}
-      <span className="spectrum-empty"><Icon name="spectrum" size={23} />{placeholder}</span>
-    </div>
-    <div className="spectrum-axis"><span>Низкие</span><span>Средние</span><span>Высокие</span></div>
   </div>;
 }

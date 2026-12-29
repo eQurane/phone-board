@@ -27,7 +27,7 @@ import {
   cardLimit, colors, confirmPublication, defaultMonitoring, descriptorLabel, editCards,
   editDashboardNavigation, editDashboardRotation, editDashboardTransition, editDashboardWorkspace,
   editPageAppearance, editPageCanvas, editPageRotation, initialView,
-  discordPanelProtocol, hasDiscordCards, isDirty, isLayout, isProcessName, layoutForPublication, legacyCatalog, mergeMonitoring, metricGroupLabel,
+  hasDiscordCards, isDirty, isLayout, isProcessName, layoutForPublication, legacyCatalog, mergeMonitoring, metricGroupLabel,
   moveCard, orientations, pageForView, pageLimit, panelProtocol, receiveLayout, recordEdit, travelHistory, watchedProcessMetric,
   type AgentState, type Card, type Draft, type DraftHistory, type Layout, type MetricDescriptor,
   type Orientation, type Page, type Rect, type ViewOrientation,
@@ -117,6 +117,7 @@ function Editor() {
   const publishedCards = draft?.saved.dashboards[view].pages.find(item => item.id === pageId)?.cards ?? [];
   const positioned = !!cards[0]?.rect;
   const catalog = agent?.catalog ?? legacyCatalog;
+  const quickAdd = catalog.filter(metric => metric.quickAdd !== false);
   const monitorCatalog = catalog.filter(metric => metric.intervals);
   const active = displayedCards.find(card => pageId && card.id === selection[pageId]) ?? displayedCards[0];
   const activeIndex = displayedCards.indexOf(active);
@@ -128,8 +129,7 @@ function Editor() {
   const demo = hasDiscord && (sample ?? previewDiscord?.status !== 'connected');
   const phoneOnline = connected && agent?.connected;
   const phoneScreen = phoneOnline ? agent?.screen : null;
-  const upgradeRequired = phoneOnline && agent?.panelProtocol != null
-    && !!draft && agent.panelProtocol < (hasDiscordCards(draft) ? discordPanelProtocol : panelProtocol);
+  const upgradeRequired = connected && agent?.upgradeRequired;
   const dirty = !!draft && isDirty(draft);
   const conflict = dirty && !publishing && !!agent && !!draft && agent.layout.version > draft.saved.version;
   const canPublish = !!draft && dirty && !conflict && connected && !publishing && !upgradeRequired && !previewing
@@ -389,8 +389,13 @@ function Editor() {
       {connection === 'offline' && <div className="notice error-notice" role="alert">
         <Icon name="alert" size={17} />Связь с агентом потеряна. Повторяем подключение.
       </div>}
+      {agent?.migrationNotice && <div className="notice warning-notice" role="status">
+        <Icon name="alert" size={17} /><span>В Phone Box 0.7 аудиоспектр удалён из макета. Все страницы сохранены.</span>
+        <button className="text-button" type="button" onClick={() => void client.dismissMigration().catch(() =>
+          setNotice({ error: true, text: 'Не удалось закрыть уведомление. Попробуйте ещё раз.' }))}>Понятно</button>
+      </div>}
       {upgradeRequired && <div className="notice pairing-notice" role="status">
-        <Icon name="phone" size={17} />Обновите Phone Box на телефоне, чтобы опубликовать этот макет.
+        <Icon name="phone" size={17} />Обновите Phone Box на телефоне до 0.7, чтобы опубликовать этот макет.
       </div>}
       {conflict && <div className="notice error-notice" role="alert">
         <Icon name="alert" size={17} />
@@ -531,7 +536,7 @@ function Editor() {
       links={countPageLinks(pages, deletingPage.id)} onRemove={confirmRemovePage} onClose={() => setRemovePageId(undefined)} />}
     {copyingPage && <CopyPageDialog page={copyingPage} target={copyTarget} destinationPages={copyDestinationPages}
       onCopy={confirmCopyPage} onClose={() => setCopyPageId(undefined)} />}
-    {picker && <MetricPicker catalog={picker.mode === 'add' ? [navigationOption, ...catalog] : catalog} selected={pickerCard?.metric} add={picker.mode === 'add'}
+    {picker && <MetricPicker catalog={picker.mode === 'add' ? [navigationOption, ...quickAdd] : quickAdd} selected={pickerCard?.metric} add={picker.mode === 'add'}
       onChoose={chooseMetric} onClose={() => setPicker(undefined)} />}
     {showPairing && <PairingDialog agent={connected ? agent : null} pending={pending} paired={!!paired} online={!!phoneOnline}
       onClose={() => setShowPairing(false)} onApprove={client.approve} onRevoke={client.revoke} />}

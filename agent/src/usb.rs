@@ -132,7 +132,13 @@ pub async fn run(app: App, mut stop: watch::Receiver<bool>) {
                 None => "Сервер ADB недоступен",
             };
         }
-        app.data.lock().await.adb = status.into();
+        {
+            let mut data = app.data.lock().await;
+            if status.starts_with("Нет USB-соединения") {
+                data.incompatible_panel = None;
+            }
+            data.adb = status.into();
+        }
         if *stop.borrow() {
             break;
         }
