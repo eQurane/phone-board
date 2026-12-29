@@ -79,24 +79,37 @@ fn random() -> Result<String> {
     getrandom::fill(&mut buf).map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(hex::encode(buf))
 }
+fn profile_dir(root: &std::path::Path) -> Result<PathBuf> {
+    let dir = root.join("PhoneBoard");
+    let previous = root.join("PhoneBox");
+    if !dir.try_exists()? && previous.join("profile.db").try_exists()? {
+        std::fs::rename(previous, &dir).context("Не удалось перенести профиль в PhoneBoard")?;
+    }
+    Ok(dir)
+}
+
 async fn run(headless: bool) -> Result<()> {
     let manual = std::env::args().any(|s| s == "--no-adb");
-    let dir = if headless {
-        std::env::var_os("PHONEBOX_TEST_PROFILE").map(PathBuf::from)
+    let test_profile = if headless {
+        std::env::var_os("PHONEBOARD_TEST_PROFILE")
+            .or_else(|| std::env::var_os("PHONEBOX_TEST_PROFILE"))
     } else {
         None
-    }
-    .unwrap_or(
-        PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA не задан")?)
-            .join("PhoneBox"),
-    );
-    let testing = headless && manual && std::env::var_os("PHONEBOX_TEST_PROFILE").is_some();
+    };
+    let testing = manual && test_profile.is_some();
     let phone = TcpListener::bind((Ipv4Addr::LOCALHOST, if testing { 0 } else { 43821 }))
-        .context("Порт 43821 занят. Если Phone Box запущен, откройте редактор из трея.")?;
+        .context("Порт 43821 занят. Если Phone Board запущен, откройте редактор из трея.")?;
     let port = phone.local_addr()?.port();
     phone.set_nonblocking(true)?;
     let editor = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let host = editor.local_addr()?.to_string();
+    let dir = match test_profile {
+        Some(path) => PathBuf::from(path),
+        None => {
+            let root = std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA не задан")?;
+            profile_dir(std::path::Path::new(&root))?
+        }
+    };
     let p = Profile::open(&dir)?;
     let tls = axum_server::tls_rustls::RustlsConfig::from_der(vec![p.cert.clone()], p.key).await?;
     let (controller, requests) = controller::Controller::new();
@@ -195,6 +208,25 @@ async fn run(headless: bool) -> Result<()> {
     if let Some(job) = usb {
         let _ = tokio::time::timeout(Duration::from_secs(6), job).await;
     }
+    Ok(())
+}
+
+#[test]
+fn migrates_previous_profile_only_once() -> Result<()> {
+    let root = std::env::temp_dir().join(format!("phoneboard-profile-{}", random()?));
+    let old = root.join("PhoneBox");
+    let new = root.join("PhoneBoard");
+    assert_eq!(profile_dir(&root)?, new);
+    std::fs::create_dir_all(&old)?;
+    std::fs::write(old.join("profile.db"), b"existing")?;
+    assert_eq!(profile_dir(&root)?, new);
+    assert!(!old.exists());
+    std::fs::create_dir(&old)?;
+    std::fs::write(old.join("profile.db"), b"other")?;
+    assert_eq!(profile_dir(&root)?, new);
+    assert_eq!(std::fs::read(new.join("profile.db"))?, b"existing");
+    assert_eq!(std::fs::read(old.join("profile.db"))?, b"other");
+    std::fs::remove_dir_all(root)?;
     Ok(())
 }
 #[tokio::main]

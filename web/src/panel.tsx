@@ -17,7 +17,7 @@ import type { ScreenSize } from './preview-screen';
 import './panel.css';
 
 declare global {
-  interface Window { PhoneBox?: { postMessage(message: string): void } }
+  interface Window { PhoneBoard?: { postMessage(message: string): void } }
 }
 
 const landscapeQuery = window.matchMedia('(orientation: landscape)');
@@ -30,7 +30,7 @@ let snapshot: {
 } = {
   layout: null, view: landscapeQuery.matches ? 'landscape' : 'portrait', metrics: null, media: null, discord: null, errors: new Map(), pending: new Set(),
 };
-const readOnly = !window.PhoneBox;
+const readOnly = !window.PhoneBoard;
 const { pageIds, remember, reconcile } = panelPageSelection(readOnly
   ? () => ({ getItem: () => null, setItem: () => {} }) : undefined);
 const listeners = new Set<() => void>();
@@ -40,9 +40,9 @@ function notify() {
 }
 
 function post(message: PanelRequest): boolean {
-  if (!window.PhoneBox) return false;
+  if (!window.PhoneBoard) return false;
   try {
-    window.PhoneBox.postMessage(JSON.stringify(message));
+    window.PhoneBoard.postMessage(JSON.stringify(message));
     return true;
   } catch {
     return false;
@@ -329,7 +329,7 @@ function reportWorkArea({ width, height }: ScreenSize) {
 
 function Panel() {
   const { layout, view, metrics, media, discord, errors, pending, transitionDirection, screen } = useSyncExternalStore(subscribe, () => snapshot);
-  const controls = window.PhoneBox ? { send, errors } : undefined;
+  const controls = window.PhoneBoard ? { send, errors } : undefined;
   const dashboard = layout?.dashboards[view];
   const pinned = rotation.isPinned();
   const pageId = pageIds[view];
@@ -352,7 +352,7 @@ function Panel() {
       onTogglePin={togglePin} showPinControl={dashboard.rotation?.enabled || pinned} landscape={view === 'landscape'}
       workspace={dashboard.workspace} safeInsets={screen?.orientation === view ? screen.safeInsets : undefined}
       monitoring={layout.monitoring} metrics={metrics} media={media}
-      discord={discord} discordPending={pending} sendDiscord={window.PhoneBox ? sendDiscord : undefined}
+      discord={discord} discordPending={pending} sendDiscord={window.PhoneBoard ? sendDiscord : undefined}
       mediaControls={controls} observeMetric={observeMetric} onWorkAreaChange={reportWorkArea} />}
   </main>;
 }

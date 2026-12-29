@@ -5,7 +5,7 @@ import {
 import './editor-appearance.css';
 
 const workspaceToggles = {
-  showBrand: 'Логотип и название Phone Box',
+  showBrand: 'Логотип и название Phone Board',
   showStatus: 'Статус подключения',
   showPageName: 'Название страницы',
   avoidCutout: 'Учитывать вырез камеры',

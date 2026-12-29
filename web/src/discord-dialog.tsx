@@ -201,7 +201,7 @@ export function DiscordDialog({ client, onClose }: { client: ReturnType<typeof a
 function requestError(error: unknown, fallback: string): string {
   if (error instanceof AgentError) {
     if (error.status === 401 || error.status === 403) {
-      return 'Откройте редактор через значок Phone Box в области уведомлений Windows.';
+      return 'Откройте редактор через значок Phone Board в области уведомлений Windows.';
     }
     if (error.status === 404) return 'Эта версия агента не поддерживает подключение Discord.';
     if (error.status === 502) return 'Discord отклонил команду. Проверьте, не управляет ли голосом другое приложение.';

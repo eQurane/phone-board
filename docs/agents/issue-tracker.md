@@ -1,6 +1,6 @@
 # GitHub Issues
 
-Спецификации и задачи Phone Box живут в [eQurane/phone-board](https://github.com/eQurane/phone-board/issues). Перед первой записью в сессии проверь цель через `gh repo view --json nameWithOwner`. При работе из другого каталога указывай `-R eQurane/phone-board`.
+Спецификации и задачи Phone Board живут в [eQurane/phone-board](https://github.com/eQurane/phone-board/issues). Перед первой записью в сессии проверь цель через `gh repo view --json nameWithOwner`. При работе из другого каталога указывай `-R eQurane/phone-board`.
 
 ## От замысла до реализации
 

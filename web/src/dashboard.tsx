@@ -95,7 +95,7 @@ export function Dashboard({ cards, metrics, media = null, mediaControls, selecte
   const gridStyle = { '--canvas-columns': columns, '--canvas-rows': rows } as CSSProperties;
   return <section className={`dashboard${landscape ? ' is-landscape' : ''}${positioned ? ' is-positioned' : ''}${showHeader ? ' has-header' : ''}`} style={appearanceStyle} aria-label="Панель мониторинга">
     {showHeader && <header className="dashboard-header">
-      {showBrand && <div className="dashboard-title"><Icon name="logo" size={23} />Phone Box</div>}
+      {showBrand && <div className="dashboard-title"><Icon name="logo" size={23} />Phone Board</div>}
       {title && <div className="dashboard-page-title">{title}</div>}
       {showStatus && <span className={`dashboard-status${live ? ' is-live' : ''}`}>
         <span aria-hidden="true" />{discordDemo && hasDiscord ? 'Discord · демо' : live ? 'Данные с ПК' : 'Ожидание данных'}

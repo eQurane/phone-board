@@ -15,7 +15,7 @@ export function panelPageSelection(storage: () => Pick<Storage, 'getItem' | 'set
 
   for (const view of orientations) {
     try {
-      pageIds[view] = storage().getItem('phonebox.current-page.' + view) ?? undefined;
+      pageIds[view] = storage().getItem('phoneboard.current-page.' + view) ?? undefined;
     } catch {
       // The panel can work with in-memory selection if WebView storage is unavailable.
     }
@@ -25,7 +25,7 @@ export function panelPageSelection(storage: () => Pick<Storage, 'getItem' | 'set
     if (pageIds[view] === id) return;
     pageIds[view] = id;
     try {
-      storage().setItem('phonebox.current-page.' + view, id);
+      storage().setItem('phoneboard.current-page.' + view, id);
     } catch {
       // Keep the in-memory selection if WebView cannot persist it.
     }

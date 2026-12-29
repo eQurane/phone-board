@@ -2,7 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
-for (const [entry, title] of [['editor', 'Phone Box — Редактор'], ['panel', 'Phone Box']]) {
+for (const [entry, title] of [['editor', 'Phone Board — Редактор'], ['panel', 'Phone Board']]) {
   const output = new URL(`./dist/${entry}/`, import.meta.url);
   await mkdir(output, { recursive: true });
   await build({

@@ -1,4 +1,4 @@
-package dev.phonebox.panel
+package dev.phoneboard.panel
 
 import android.app.Activity
 import android.content.pm.ActivityInfo

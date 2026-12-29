@@ -1,4 +1,4 @@
-package dev.phonebox.panel
+package dev.phoneboard.panel
 
 import org.json.JSONObject
 import kotlin.math.roundToInt

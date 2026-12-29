@@ -1,4 +1,4 @@
-package dev.phonebox.panel
+package dev.phoneboard.panel
 
 import android.os.Handler
 import android.os.Looper
@@ -115,7 +115,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
             replaceTransport(PanelTransport(candidate))
             show(PanelStatus.Offer(candidate.verificationCode))
         } catch (_: IOException) {
-            reconnect("Подключите телефон к компьютеру по USB и запустите Phone Box Agent.")
+            reconnect("Подключите телефон к компьютеру по USB и запустите Phone Board Agent.")
         }
     }
 
@@ -189,7 +189,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
             when (response.code) {
                 200 -> response.layout
                 426 -> {
-                    reconnect("Обновите агент Phone Box на ПК и приложение на телефоне до совместимых версий 0.7.")
+                    reconnect("Обновите агент Phone Board на ПК и приложение на телефоне до совместимых версий 0.7.")
                     null
                 }
                 401, 403 -> {
@@ -202,7 +202,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
                 }
             }
         } catch (exception: IOException) {
-            if (!handleChangedCertificate(exception)) reconnect("Проверьте USB-подключение и Phone Box Agent.")
+            if (!handleChangedCertificate(exception)) reconnect("Проверьте USB-подключение и Phone Board Agent.")
             null
         } catch (_: JSONException) {
             reconnect("Агент отправил данные панели в неизвестном формате.")

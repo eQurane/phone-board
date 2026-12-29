@@ -5,10 +5,10 @@
     <application
         android:allowBackup="false"
         android:fullBackupContent="false"
-        android:icon="@drawable/ic_phone_box"
-        android:label="Phone Box"
+        android:icon="@drawable/ic_phone_board"
+        android:label="Phone Board"
         android:supportsRtl="true"
-        android:theme="@style/Theme.PhoneBox"
+        android:theme="@style/Theme.PhoneBoard"
         android:usesCleartextTraffic="false">
         <activity
             android:name=".MainActivity"

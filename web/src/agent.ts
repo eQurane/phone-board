@@ -1,7 +1,7 @@
 import { discordStatuses, type DiscordCredentials, type DiscordState, type DiscordVoiceCommand } from './discord';
 import { isAgentState, type AgentState, type Layout, type ViewOrientation } from './model';
 
-const storageKey = 'phone-box-editor-token';
+const storageKey = 'phone-board-editor-token';
 
 export function getEditorToken(): string {
   const fragment = location.hash.slice(1);

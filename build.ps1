@@ -31,7 +31,7 @@ else {
 }
 npm.cmd run build --prefix web
 cargo build --release --locked --target $target @options
-$env:PHONEBOX_EXE = "$PSScriptRoot\target\$target\release\phonebox.exe"
+$env:PHONEBOARD_EXE = "$PSScriptRoot\target\$target\release\phoneboard.exe"
 $gradleTasks = @(':app:assembleDebug')
 if (!$SkipTests) { $gradleTasks += ':app:testDebugUnitTest' }
 & $gradle -p android @gradleTasks @options
@@ -42,10 +42,10 @@ if (!$SkipTests) {
 }
 $out = 'out\0.7'
 New-Item -ItemType Directory -Path $out -Force | Out-Null
-Copy-Item -LiteralPath $env:PHONEBOX_EXE -Destination "$out\PhoneBox.exe"
-Copy-Item -LiteralPath android\app\build\outputs\apk\debug\app-debug.apk -Destination "$out\PhoneBox-debug.apk"
+Copy-Item -LiteralPath $env:PHONEBOARD_EXE -Destination "$out\PhoneBoard.exe"
+Copy-Item -LiteralPath android\app\build\outputs\apk\debug\app-debug.apk -Destination "$out\PhoneBoard-debug.apk"
 Copy-Item -LiteralPath README.md -Destination "$out\README.md"
-$checksums = Get-FileHash "$out\PhoneBox.exe","$out\PhoneBox-debug.apk"
+$checksums = Get-FileHash "$out\PhoneBoard.exe","$out\PhoneBoard-debug.apk"
 $checksums | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($_.Path))" } |
     Set-Content -Encoding ascii "$out\SHA256SUMS.txt"
 $checksums

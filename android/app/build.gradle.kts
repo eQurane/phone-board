@@ -13,12 +13,12 @@ val syncPanelWeb by tasks.registering(Sync::class) {
 val panelIndex = layout.projectDirectory.file("../../web/dist/panel/index.html")
 
 android {
-    namespace = "dev.phonebox.panel"
+    namespace = "dev.phoneboard.panel"
     compileSdk = 35
     buildToolsVersion = "35.0.0"
 
     defaultConfig {
-        applicationId = "dev.phonebox.panel"
+        applicationId = "dev.phoneboard.panel"
         minSdk = 26
         targetSdk = 35
         versionCode = 7
@@ -46,7 +46,7 @@ tasks.named("preBuild") {
 
 // Exercise the actual agent even when only the Rust side has changed.
 tasks.withType<Test>().configureEach {
-    val agent = providers.environmentVariable("PHONEBOX_EXE")
+    val agent = providers.environmentVariable("PHONEBOARD_EXE")
     if (agent.isPresent) inputs.file(agent.get())
     outputs.upToDateWhen { !agent.isPresent }
 }

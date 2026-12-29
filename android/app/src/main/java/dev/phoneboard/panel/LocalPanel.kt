@@ -1,4 +1,4 @@
-package dev.phonebox.panel
+package dev.phoneboard.panel
 
 import android.app.Activity
 import android.net.Uri
@@ -41,7 +41,7 @@ internal class LocalPanel(
             mediaPlaybackRequiresUserGesture = true
         }
         if (hasBridge) {
-            WebViewCompat.addWebMessageListener(view, "PhoneBox", setOf(ORIGIN.toString())) {
+            WebViewCompat.addWebMessageListener(view, "PhoneBoard", setOf(ORIGIN.toString())) {
                 source, message, sourceOrigin, isMainFrame, _ ->
                 if (isMainFrame && source.url == PANEL_URL && isLocalOrigin(sourceOrigin) &&
                     message.type == WebMessageCompat.TYPE_STRING

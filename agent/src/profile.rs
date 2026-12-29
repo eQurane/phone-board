@@ -676,7 +676,7 @@ mod tests {
 
     #[test]
     fn upgrade_removes_retired_cards_without_changing_pages_or_responsive_order() -> Result<()> {
-        let dir = std::env::temp_dir().join(format!("phonebox-upgrade-{}", crate::random()?));
+        let dir = std::env::temp_dir().join(format!("phoneboard-upgrade-{}", crate::random()?));
         let profile = Profile::open(&dir)?;
         let mut old = json!(Layout::default());
         old["version"] = json!(2);
@@ -857,7 +857,7 @@ mod tests {
 
     #[test]
     fn navigation_survives_publishing_and_rejects_invalid_settings() -> Result<()> {
-        let dir = std::env::temp_dir().join(format!("phonebox-navigation-{}", crate::random()?));
+        let dir = std::env::temp_dir().join(format!("phoneboard-navigation-{}", crate::random()?));
         let mut profile = Profile::open(&dir)?;
         let mut wire = json!(profile.layout);
         assert!(wire["dashboards"]["portrait"].get("navigation").is_none());
@@ -900,7 +900,7 @@ mod tests {
 
     #[test]
     fn rotation_survives_reopening_a_published_layout() -> Result<()> {
-        let dir = std::env::temp_dir().join(format!("phonebox-rotation-{}", crate::random()?));
+        let dir = std::env::temp_dir().join(format!("phoneboard-rotation-{}", crate::random()?));
         let mut profile = Profile::open(&dir)?;
         let mut wire = json!(profile.layout);
         wire["version"] = json!(2);
@@ -1011,7 +1011,7 @@ mod tests {
 
     #[test]
     fn history_and_identity() -> Result<()> {
-        let dir = std::env::temp_dir().join(format!("phonebox-test-{}", crate::random()?));
+        let dir = std::env::temp_dir().join(format!("phoneboard-test-{}", crate::random()?));
         let mut p = Profile::open(&dir)?;
         for i in 2..=14 {
             p.layout.version = i;

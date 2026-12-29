@@ -1,4 +1,4 @@
-package dev.phonebox.panel
+package dev.phoneboard.panel
 
 import java.io.File
 import java.io.IOException
@@ -23,12 +23,12 @@ class PanelTransportTest {
     // Run only when the caller provides an explicitly selected test executable.
     @Test(timeout = 30000)
     fun pairAndReceiveLayoutAndMetrics() {
-        val exe = System.getenv("PHONEBOX_EXE")
+        val exe = System.getenv("PHONEBOARD_EXE")
         assumeTrue(!exe.isNullOrEmpty())
-        val dir = Files.createTempDirectory("phonebox-jvm").toFile()
+        val dir = Files.createTempDirectory("phoneboard-jvm").toFile()
         val agent = ProcessBuilder(exe, "--headless", "--no-adb", "--exit-on-eof")
             .redirectError(ProcessBuilder.Redirect.INHERIT)
-            .apply { environment()["PHONEBOX_TEST_PROFILE"] = dir.absolutePath }.start()
+            .apply { environment()["PHONEBOARD_TEST_PROFILE"] = dir.absolutePath }.start()
         var client: PanelTransport? = null
         val editorClient = OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY)
             .callTimeout(4,TimeUnit.SECONDS).build()
@@ -213,7 +213,7 @@ class PanelTransportTest {
         } finally {
             editorClient.connectionPool.evictAll()
             client?.close()
-            if (!agent.isAlive) error("Phone Box exited unexpectedly: ${agent.exitValue()}")
+            if (!agent.isAlive) error("Phone Board exited unexpectedly: ${agent.exitValue()}")
             agent.outputStream.close()
             if (!agent.waitFor(8, TimeUnit.SECONDS)) {
                 agent.destroyForcibly().waitFor(4, TimeUnit.SECONDS)

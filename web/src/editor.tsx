@@ -339,7 +339,7 @@ function Editor() {
 
   return <div className="editor">
     <header className="editor-header">
-      <div className="brand"><span className="brand-icon"><Icon name="logo" size={22} /></span><span>Phone Box</span></div>
+      <div className="brand"><span className="brand-icon"><Icon name="logo" size={22} /></span><span>Phone Board</span></div>
       <div className="header-context"><Icon name="chevron" size={13} />Редактор панели</div>
       <div className="header-actions">
         <button type="button" disabled={previewing} className="button" aria-haspopup="dialog" onClick={() => setShowDiscord(true)}>
@@ -384,18 +384,18 @@ function Editor() {
         <button className="text-button" type="button" disabled={previewing} onClick={() => setShowPairing(true)}>Сверить код</button>
       </div>}
       {connection === 'denied' && <div className="notice error-notice" role="alert">
-        <Icon name="alert" size={17} />Откройте редактор через значок Phone Box на панели задач Windows.
+        <Icon name="alert" size={17} />Откройте редактор через значок Phone Board на панели задач Windows.
       </div>}
       {connection === 'offline' && <div className="notice error-notice" role="alert">
         <Icon name="alert" size={17} />Связь с агентом потеряна. Повторяем подключение.
       </div>}
       {agent?.migrationNotice && <div className="notice warning-notice" role="status">
-        <Icon name="alert" size={17} /><span>В Phone Box 0.7 аудиоспектр удалён из макета. Все страницы сохранены.</span>
+        <Icon name="alert" size={17} /><span>В Phone Board 0.7 аудиоспектр удалён из макета. Все страницы сохранены.</span>
         <button className="text-button" type="button" onClick={() => void client.dismissMigration().catch(() =>
           setNotice({ error: true, text: 'Не удалось закрыть уведомление. Попробуйте ещё раз.' }))}>Понятно</button>
       </div>}
       {upgradeRequired && <div className="notice pairing-notice" role="status">
-        <Icon name="phone" size={17} />Обновите Phone Box на телефоне до 0.7, чтобы опубликовать этот макет.
+        <Icon name="phone" size={17} />Обновите Phone Board на телефоне до 0.7, чтобы опубликовать этот макет.
       </div>}
       {conflict && <div className="notice error-notice" role="alert">
         <Icon name="alert" size={17} />
@@ -804,16 +804,16 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
     </div>
     <h2 id="pair-title">Подключение телефона</h2>
     {pending ? <>
-      <p>Сверьте этот код с кодом в приложении Phone Box на телефоне и подтвердите, если они совпадают.</p>
+      <p>Сверьте этот код с кодом в приложении Phone Board на телефоне и подтвердите, если они совпадают.</p>
       <div className="pair-code" aria-label={`Код ${pending.code}`}>{pending.code}</div>
       {pending.name && <p className="phone-name">{pending.name}</p>}
       <button type="button" className="button primary-button dialog-action" disabled={busy}
         onClick={() => void perform(() => onApprove(pending.code), 'Телефон подтверждён.')}><Icon name="check" />Коды совпадают</button>
     </> : paired ? <>
-      <p>{online ? 'Телефон подключён. Опубликованный макет отображается в приложении.' : 'Телефон привязан. Подключите его по USB и откройте приложение Phone Box.'}</p>
+      <p>{online ? 'Телефон подключён. Опубликованный макет отображается в приложении.' : 'Телефон привязан. Подключите его по USB и откройте приложение Phone Board.'}</p>
       <button type="button" className="button dialog-action revoke-button" disabled={busy}
         onClick={() => void perform(onRevoke, 'Привязка удалена.')}>Отвязать телефон</button>
-    </> : <p>{agent ? 'Подключите телефон к ПК по USB и откройте на нём приложение Phone Box. Когда телефон запросит подключение, здесь появится код.' : 'Подключение станет доступно, когда агент будет на связи.'}</p>}
+    </> : <p>{agent ? 'Подключите телефон к ПК по USB и откройте на нём приложение Phone Board. Когда телефон запросит подключение, здесь появится код.' : 'Подключение станет доступно, когда агент будет на связи.'}</p>}
     {agent?.adb && <div className="adb-status"><Icon name="plug" size={16} /><span>ADB</span><span>{agent.adb}</span></div>}
     {message && <p className="dialog-message" role="status">{message}</p>}
   </dialog>;

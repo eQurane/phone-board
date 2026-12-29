@@ -97,7 +97,7 @@ pub async fn launch_panel() {
             "am",
             "start",
             "-n",
-            "dev.phonebox.panel/.MainActivity",
+            "dev.phoneboard.panel/.MainActivity",
         ],
     )
     .await;

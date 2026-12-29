@@ -44,7 +44,7 @@ pub fn error(message: &str) {
         MessageBoxW(
             null_mut(),
             wide(message).as_ptr(),
-            wide("Phone Box").as_ptr(),
+            wide("Phone Board").as_ptr(),
             MB_ICONERROR,
         );
     }
@@ -115,7 +115,7 @@ pub fn tray(
     }
     let _ = STOP.set(stop);
     unsafe {
-        let name = wide("PhoneBoxTrayWindow");
+        let name = wide("PhoneBoardTrayWindow");
         let class = WNDCLASSW {
             lpfnWndProc: Some(handler),
             hInstance: GetModuleHandleW(null()),
@@ -146,7 +146,7 @@ pub fn tray(
             hIcon: LoadIconW(null_mut(), IDI_APPLICATION),
             ..Default::default()
         };
-        let title = wide("Phone Box · редактор");
+        let title = wide("Phone Board · редактор");
         icon.szTip[..title.len()].copy_from_slice(&title);
         if hwnd.is_null() || Shell_NotifyIconW(NIM_ADD, &icon) == 0 {
             error("Не удалось добавить значок в трей.");

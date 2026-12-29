@@ -327,12 +327,13 @@ async fn revoke(State(app): State<App>) -> Reply {
     app.session.send_modify(|n| *n += 1);
     Ok(Json(json!({})))
 }
-const PROTOCOL_HEADER: &str = "x-phonebox-protocol";
+const PROTOCOL_HEADER: &str = "x-phoneboard-protocol";
+const LEGACY_PROTOCOL_HEADER: &str = "x-phonebox-protocol";
 
 const PANEL_PROTOCOL: u8 = 8;
 const UPGRADE: Error = (
     StatusCode::UPGRADE_REQUIRED,
-    "Обновите APK Phone Box до версии 0.7",
+    "Обновите APK Phone Board до версии 0.7",
 );
 
 fn check_panel(s: &mut Data, hash: &str, headers: &HeaderMap) -> Result<(), Error> {
@@ -341,6 +342,7 @@ fn check_panel(s: &mut Data, hash: &str, headers: &HeaderMap) -> Result<(), Erro
     }
     if headers
         .get(PROTOCOL_HEADER)
+        .or_else(|| headers.get(LEGACY_PROTOCOL_HEADER))
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u8>().ok())
         != Some(PANEL_PROTOCOL)
@@ -362,6 +364,7 @@ async fn layout(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoR
         [
             ("cache-control", "no-store".to_string()),
             (PROTOCOL_HEADER, PANEL_PROTOCOL.to_string()),
+            (LEGACY_PROTOCOL_HEADER, PANEL_PROTOCOL.to_string()),
         ],
         Json(json!(s.layout)),
     ))

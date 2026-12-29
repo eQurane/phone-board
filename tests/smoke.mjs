@@ -11,15 +11,15 @@ import { createInterface } from 'node:readline';
 import { WebSocket } from 'ws';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const dir = await mkdtemp(join(tmpdir(), 'phonebox-smoke-'));
-const executable = process.env.PHONEBOX_EXE || fileURLToPath(new URL('../target/x86_64-pc-windows-gnullvm/release/phonebox.exe', import.meta.url));
+const dir = await mkdtemp(join(tmpdir(), 'phoneboard-smoke-'));
+const executable = process.env.PHONEBOARD_EXE || fileURLToPath(new URL('../target/x86_64-pc-windows-gnullvm/release/phoneboard.exe', import.meta.url));
 let endpoint;
 let child, editor, token, leaf, socket;
 const credential = randomBytes(32).toString('hex');
 const auth = secret => ({Authorization:'Bearer '+secret});
 async function start(binary=executable){
   child = spawn(binary, ['--headless','--no-adb','--exit-on-eof'], {
-    windowsHide: true, env: {...process.env, PHONEBOX_TEST_PROFILE:dir},
+    windowsHide: true, env: {...process.env, PHONEBOARD_TEST_PROFILE:dir, PHONEBOX_TEST_PROFILE:dir},
     stdio:['pipe','pipe','inherit'],
   });
   const output = createInterface({input:child.stdout});
@@ -57,12 +57,13 @@ async function admin(path,body,expected=200){
   return expected===200 ? JSON.parse(text):null;
 }
 async function mobile(path,body,expected=200,protocol='8'){
+  const protocolHeader = Number(protocol) < 8 ? 'x-phonebox-protocol' : 'x-phoneboard-protocol';
   return new Promise((resolve,reject)=>{
     // The only non-pinned request probes our own loopback listener, without credentials.
     const req=request(endpoint+path,{
       agent:false, method:body?'POST':'GET',
       ...(leaf ? {ca:leaf.pem} : {rejectUnauthorized:false}),
-      headers:{'X-PhoneBox-Protocol':protocol,...(leaf?auth(credential):{}),'Content-Type':'application/json'}
+      headers:{[protocolHeader]:protocol,...(leaf?auth(credential):{}),'Content-Type':'application/json'}
     },res=>{
       const cert=res.socket.getPeerCertificate();
       if(!leaf){
@@ -73,7 +74,7 @@ async function mobile(path,body,expected=200,protocol='8'){
       res.on('end',()=>{try{
         assert.equal(res.statusCode,expected,path+' '+data);
         if(path==='/layout' && expected===200){
-          assert.equal(res.headers['x-phonebox-protocol'],String(protocol));
+          assert.equal(res.headers[protocolHeader],String(protocol));
         }
         resolve(expected===200?JSON.parse(data):null);
       }catch(e){reject(e)}});
@@ -141,7 +142,7 @@ try{
     assert.deepEqual((await admin('state')).layout,layout);
   }
   const oldSocket=new WebSocket(endpoint.replace('https:', 'wss:')+'/events',{
-    headers:{...auth(credential),'X-PhoneBox-Protocol':'7'},ca:leaf.pem
+    headers:{...auth(credential),'X-PhoneBoard-Protocol':'7'},ca:leaf.pem
   });
   const [,failure]=await once(oldSocket,'unexpected-response');
   assert.equal(failure.statusCode,426);
@@ -149,7 +150,7 @@ try{
   await until(async()=>!(await admin('state')).upgradeRequired,200);
   assert.deepEqual(await mobile('/layout'),layout);
   const samples=[];
-  socket=new WebSocket(endpoint.replace("https:", "wss:")+"/events",{headers:{...auth(credential),'X-PhoneBox-Protocol':'8'},ca:leaf.pem});
+  socket=new WebSocket(endpoint.replace("https:", "wss:")+"/events",{headers:{...auth(credential),'X-PhoneBoard-Protocol':'8'},ca:leaf.pem});
   socket.on('message',data=>samples.push(JSON.parse(data)));
   socket.on('error',e=>{throw e});
   await until(()=>samples.some(s=>s.type==='layout' && s.version===1));
@@ -175,7 +176,7 @@ try{
   assert.equal((await mobile('/layout')).orientation,'reverseLandscape');
   await mobile('/layout',null,426,'5');
   socket=new WebSocket(endpoint.replace('https:', 'wss:')+'/events',{
-    headers:{...auth(credential),'X-PhoneBox-Protocol':'8'},ca:leaf.pem
+    headers:{...auth(credential),'X-PhoneBoard-Protocol':'8'},ca:leaf.pem
   });
   socket.on('message',data=>samples.push(JSON.parse(data)));
   await once(socket,'open');
@@ -188,7 +189,7 @@ try{
   const available=sensors.filter(item=>item.quickAdd);
   for(let i=0;i<available.length;i+=12){
     const cards=available.slice(i,i+12).map(({id:metric,label,color,bar},j)=>({
-      id:'c'+j,metric,label,color,bar,...(metric==='process.watch'?{process:'phonebox.exe'}:{})
+      id:'c'+j,metric,label,color,bar,...(metric==='process.watch'?{process:'phoneboard.exe'}:{})
     }));
     const ids=cards.map(c=>c.process ? c.metric+':'+c.process : c.metric);
     // A designer can use all PC sources, including those without a ready-made card.
@@ -202,7 +203,7 @@ try{
     await until(()=>findSamples().length>=3);
     if(i!==0){
       const readings=(await admin('state')).metrics.values;
-      assert.deepEqual(Object.keys(readings).sort(),sensors.map(d=>d.id==='process.watch'?'process.watch:phonebox.exe':d.id).sort());
+      assert.deepEqual(Object.keys(readings).sort(),sensors.map(d=>d.id==='process.watch'?'process.watch:phoneboard.exe':d.id).sort());
       assert.ok(readings['ram.total'].value>0);
       assert.equal(typeof readings['gpu.model'].unit,'string');
     }
@@ -222,7 +223,7 @@ try{
   const v2Closed=once(socket,'close');
   socket.close();await v2Closed;
   const frames=[];
-  socket=new WebSocket(endpoint.replace("https:", "wss:")+"/events",{headers:{...auth(credential),'X-PhoneBox-Protocol':'8'},ca:leaf.pem});
+  socket=new WebSocket(endpoint.replace("https:", "wss:")+"/events",{headers:{...auth(credential),'X-PhoneBoard-Protocol':'8'},ca:leaf.pem});
   socket.on('message',(data,binary)=>binary?frames.push(data):samples.push(JSON.parse(data)));
   await once(socket,'open');
   await until(async()=> (await admin('state')).panelProtocol===8);
@@ -269,7 +270,7 @@ try{
   const subscribe=(visible,cards=visible?charts.map(c=>c.id):[],revision=version)=>
     socket.send(JSON.stringify({type:'visibility',visible,cards,version:revision}));
   async function openPanel(protocol=8){
-    socket=new WebSocket(endpoint.replace('https:', 'wss:')+'/events',{headers:{...auth(credential),'X-PhoneBox-Protocol':String(protocol)},ca:leaf.pem});
+    socket=new WebSocket(endpoint.replace('https:', 'wss:')+'/events',{headers:{...auth(credential),'X-PhoneBoard-Protocol':String(protocol)},ca:leaf.pem});
     socket.on('message',data=>{
       const event=JSON.parse(data);
       if(event.type==='metrics')points.push(event.metrics.values);
@@ -541,8 +542,8 @@ try{
     dashboard.pages[1].cards.push(oldCard('media.spectrum',30));
     retired.forEach((metric,i)=>dashboard.pages[3+Math.floor(i/12)].cards.push(oldCard(metric,i)));
   }
-  if(process.env.PHONEBOX_06_EXE){
-    await start(process.env.PHONEBOX_06_EXE);
+  if(process.env.PHONEBOARD_06_EXE){
+    await start(process.env.PHONEBOARD_06_EXE);
     await admin('publish',{...previous,version});
     assert.deepEqual(await mobile('/layout',null,200,'7'),previous);
     await stop();

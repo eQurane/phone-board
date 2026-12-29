@@ -1,4 +1,4 @@
-package dev.phonebox.panel
+package dev.phoneboard.panel
 
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -24,7 +24,8 @@ import javax.net.ssl.X509TrustManager
 
 private const val HOST = "127.0.0.1"
 private const val PORT = 43821
-private const val PROTOCOL_HEADER = "X-PhoneBox-Protocol"
+private const val PROTOCOL_HEADER = "X-PhoneBoard-Protocol"
+private const val LEGACY_PROTOCOL_HEADER = "X-PhoneBox-Protocol"
 private const val PANEL_PROTOCOL = 8
 private const val DISCORD_PROTOCOL = 7
 private const val PAGED_PROTOCOL = 6
@@ -112,7 +113,8 @@ internal class PanelTransport(private val pairing: Pairing, private val port: In
         return client.newCall(request).execute().use { response ->
             if (response.code != 200) return LayoutResponse(response.code)
 
-            if (response.header(PROTOCOL_HEADER) != protocol.toString()) return LayoutResponse(UPGRADE_REQUIRED)
+            val version = response.header(PROTOCOL_HEADER) ?: response.header(LEGACY_PROTOCOL_HEADER)
+            if (version != protocol.toString()) return LayoutResponse(UPGRADE_REQUIRED)
             val source = response.body?.source() ?: throw IOException("Missing layout body")
             if (source.request(MAX_LAYOUT_BYTES + 1)) throw IOException("Layout exceeds size limit")
             val json = JSONObject(source.readUtf8())
@@ -137,6 +139,7 @@ internal class PanelTransport(private val pairing: Pairing, private val port: In
 
     private fun authorized(url: String, protocol: Int): Request.Builder {
         return Request.Builder().url(url).header(PROTOCOL_HEADER, protocol.toString())
+            .header(LEGACY_PROTOCOL_HEADER, protocol.toString())
             .header("Authorization", "Bearer ${pairing.token}")
     }
 }

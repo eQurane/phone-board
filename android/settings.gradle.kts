@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Phone Box"
+rootProject.name = "Phone Board"
 include(":app")

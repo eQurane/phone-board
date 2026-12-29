@@ -1,4 +1,4 @@
-package dev.phonebox.panel
+package dev.phoneboard.panel
 
 import android.app.Activity
 import android.content.res.ColorStateList
@@ -66,8 +66,8 @@ internal class WaitingScreen(private val activity: Activity, click: () -> Unit) 
     init {
         val brand = LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(icon(R.drawable.ic_phone_box), LinearLayout.LayoutParams(dp(32), dp(32)))
-            addView(textView(14f, accent, Typeface.DEFAULT_BOLD).apply { text = "Phone Box" },
+            addView(icon(R.drawable.ic_phone_board), LinearLayout.LayoutParams(dp(32), dp(32)))
+            addView(textView(14f, accent, Typeface.DEFAULT_BOLD).apply { text = "Phone Board" },
                 LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(9) })
         }
         card.addView(brand)
@@ -90,7 +90,7 @@ internal class WaitingScreen(private val activity: Activity, click: () -> Unit) 
             )
             is PanelStatus.AwaitingApproval -> show(
                 "Подтвердите на компьютере",
-                "Сверьте код в окне Phone Box Agent и подтвердите подключение.",
+                "Сверьте код в окне Phone Board Agent и подтвердите подключение.",
                 status.code,
             )
             is PanelStatus.ResetRequired -> show("Нужно новое подключение", status.detail, button = "Подключить заново")
