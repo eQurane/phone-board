@@ -1,6 +1,6 @@
 import type { PointerEvent } from 'react';
 import { defaultMonitoring, monitoringRule, type MetricReading, type Metrics, type Monitoring } from './model';
-import { historyPath, presentation, resolveLayer, type Layer, type Overrides, type Widget } from './widgets';
+import { historyPath, presentation, resolveLayer, widgetReading, type Layer, type Overrides, type Widget } from './widgets';
 
 function Shape({ layer, reading, minutes }: { layer: Layer; reading?: MetricReading; minutes: number }) {
   const { kind, w, h } = layer;
@@ -48,7 +48,7 @@ export function WidgetView({ widget, overrides, metrics, monitoring = defaultMon
       const layer = resolveLayer(original, overrides);
       const { x, y, w, h, source } = layer;
       const reading = source && monitoringRule(monitoring, source.split(':')[0]).mode !== 'off'
-        ? metrics?.values?.[source] : undefined;
+        ? widgetReading(source, metrics) : undefined;
       return <g key={layer.id} transform={`translate(${x} ${y})`}
         onPointerDown={onDrag && (event => onDrag(event, layer))}>
         <svg width={w} height={h} overflow="hidden">

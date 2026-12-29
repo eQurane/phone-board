@@ -90,7 +90,9 @@ test('a watched process copy has separate CPU and RAM with a real zero and a sto
   assert.equal(ram.source,'process.watch:phoneboard.exe:ram');
   assert.ok(widgets.validWidget(copy,{[ram.id+':source']:'process.watch:Editor.exe:ram'}));
   assert.equal(widgets.validWidget(copy,{[ram.id+':source']:'process.watch:c:/file.exe:ram'}),false);
-  assert.equal(widgets.presentation({...cpu,precision:0},{value:0,unit:'%'}).text,'CPU 0 %');
+  const switched=widgets.resolveLayer(cpu,{[cpu.id+':source']:ram.source});
+  assert.equal(widgets.presentation(switched,{value:34,unit:'МиБ'}).text,'34,0 МиБ');
+  assert.equal(widgets.presentation({...cpu,precision:0,prefix:'CPU '},{value:0,unit:'%'}).text,'CPU 0 %');
   assert.equal(widgets.presentation({...ram,fallback:'Закрыто'},{value:null,unit:'МиБ'}).text,'Закрыто');
   ram.source='process.watch:other.exe:ram';
   assert.equal(widgets.fromReady(ready).layers.at(-1).source,'process.watch:phoneboard.exe:ram');
@@ -131,4 +133,11 @@ test('PC date and time render verbatim even on a panel with different local time
   assert.equal(widgets.presentation(time).text,'Нет связи');
   assert.equal(widgets.validWidget(clock,{'title:source':'pc.clock:unknown'}),false);
   assert.equal(widgets.validWidget({...widget,layers:[{...time,kind:'chart'}]}),false);
+});
+
+test('a draft can preview RAM measured for an existing EXE with different casing',()=>{
+  const ram={value:34,unit:'МиБ'};
+  const metrics={values:{'process.watch:player.exe:ram':ram}};
+  assert.equal(widgets.widgetReading('process.watch:Player.EXE:ram',metrics),ram);
+  assert.equal(widgets.widgetReading('process.watch:Player.EXE',metrics),undefined);
 });

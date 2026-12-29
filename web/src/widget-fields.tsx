@@ -1,5 +1,6 @@
 import type { Card, MetricDescriptor } from './model';
-import { isTextSource, kinds, parameterKey, parameters, resolveLayer, type Layer, type Overrides, type Parameter } from './widgets';
+import { isRanking, kinds, parameterKey, parameters, rankSource, resolveLayer, sourceParts, watchSource,
+  type Layer, type Overrides, type Parameter } from './widgets';
 
 export const names = { text: 'Заголовок', color: 'Цвет', source: 'Источник', precision: 'Точность', unit: 'Единицы' };
 
@@ -8,15 +9,12 @@ function Field({ layer, field, catalog, onChange }: {
 }) {
   const name = names[field];
   if (field === 'source') {
-    const [id, argument, part] = (layer.source ?? '').split(':');
+    const { id, argument, part, ranked } = sourceParts(layer.source);
     const date = argument === 'date' || argument === 'dm';
     const selected = id === 'pc.clock' ? (date ? 'pc.clock:date' : 'pc.clock:time') : id;
-    const ranked = id === 'processes.cpu' || id === 'processes.ram';
     function selectSource(next: string) {
-      if (next === 'process.watch') return onChange('process.watch:phoneboard.exe');
-      if (next === 'processes.cpu' || next === 'processes.ram') {
-        return onChange(next + (ranked && argument ? ':' + argument + ':' + part : ':1:value'));
-      }
+      if (next === 'process.watch') return onChange(watchSource());
+      if (isRanking(next)) return onChange(ranked ? rankSource(next, argument, part) : rankSource(next));
       onChange(next);
     }
     return <>
@@ -36,19 +34,19 @@ function Field({ layer, field, catalog, onChange }: {
       </select></label>}
       {id === 'process.watch' && <>
         <label>Имя процесса<input value={argument ?? ''} maxLength={80} placeholder="Пример.exe"
-          onChange={event => onChange(id + ':' + event.target.value.replace(/:/g, '') + (part ? ':ram' : ''))} /></label>
+          onChange={event => onChange(watchSource(event.target.value.replace(/:/g, ''), part))} /></label>
         <label>Показатель<select value={part ?? 'cpu'} onChange={event =>
-          onChange(id + ':' + argument + (event.target.value === 'ram' ? ':ram' : ''))}>
+          onChange(watchSource(argument, event.target.value))}>
           <option value="cpu">CPU · %</option><option value="ram">RAM · МиБ</option>
         </select></label>
       </>}
       {ranked && <>
         <label>Позиция<select value={argument ?? '1'} onChange={event =>
-          onChange(id + ':' + event.target.value + ':' + (part ?? 'value'))}>
+          onChange(rankSource(id, event.target.value, part))}>
           {[1,2,3,4,5].map(n => <option key={n}>{n}</option>)}
         </select></label>
         {layer.kind === 'value' && <label>Показывать<select value={part ?? 'value'} onChange={event =>
-          onChange(id + ':' + (argument ?? '1') + ':' + event.target.value)}>
+          onChange(rankSource(id, argument, event.target.value))}>
           <option value="name">Процесс и PID</option><option value="value">Значение</option>
         </select></label>}
       </>}
@@ -99,7 +97,7 @@ export function LayerProperties({ layer, catalog, update }: {
   layer: Layer; catalog: MetricDescriptor[]; update: (change: Partial<Layer>) => void;
 }) {
   const thresholds = layer.thresholds ?? [];
-  const numeric = !isTextSource(layer.source);
+  const numeric = !sourceParts(layer.source).text;
   return <>
     <div className="widget-geometry">{(['x','y','w','h'] as const).map(key =>
       <Dimension key={key} name={{ x:'X', y:'Y', w:'Ширина', h:'Высота' }[key]} value={layer[key]}

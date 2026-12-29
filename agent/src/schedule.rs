@@ -150,6 +150,8 @@ enum Screen<'a> {
 struct Plan {
     active: BTreeMap<String, u64>,
     selected: BTreeSet<String>,
+    // Several layout sources can depend on one timer, even across publications.
+    sample_keys: BTreeSet<String>,
     charts: BTreeSet<String>,
     disabled: BTreeSet<String>,
     window: u64,
@@ -193,6 +195,8 @@ impl Plan {
                     _ => true,
                 };
             for (key, chart) in card.sources() {
+                let sample = sampling_key(&key);
+                plan.sample_keys.insert(sample.clone());
                 let mode = cfg.rule(&key).mode;
                 if mode == Mode::Off {
                     plan.disabled.insert(key);
@@ -202,7 +206,7 @@ impl Plan {
                     plan.charts.insert(key.clone());
                 }
                 if (mode == Mode::Always && always) || (mode == Mode::Visible && on_screen) {
-                    plan.active.insert(sampling_key(&key), cfg.interval(&key));
+                    plan.active.insert(sample, cfg.interval(&key));
                 }
             }
         }
@@ -229,19 +233,21 @@ impl PublicationGrace {
                     .all_cards()
                     .filter(|card| view.cards.contains(&card.id))
                     .flat_map(|card| card.sources())
-                    .map(|(key, _)| key)
-                    .filter(|key| plan.active.contains_key(&sampling_key(key)))
+                    .map(|(key, _)| sampling_key(&key))
+                    .filter(|key| plan.active.contains_key(key))
                     .collect();
             }
             Screen::Waiting if self.session == session && !self.visible.is_empty() => {
                 // Two seconds for the longest animation and one for the viewport report.
                 let deadline = *self.deadline.get_or_insert(now + 3000);
                 self.visible.retain(|key| {
-                    now < deadline && plan.selected.contains(key) && !plan.disabled.contains(key)
+                    now < deadline
+                        && plan.sample_keys.contains(key)
+                        && layout.monitoring.rule(key).mode != Mode::Off
                 });
                 for key in &self.visible {
                     plan.active
-                        .insert(sampling_key(key), layout.monitoring.interval(key));
+                        .insert(key.clone(), layout.monitoring.interval(key));
                 }
             }
             _ => *self = Self::default(),
@@ -291,14 +297,11 @@ impl Store {
         self.cache
             .retain(|key, _| plan.active.contains_key(&sampling_key(key)));
         self.history.retain(|key, h| {
-            if !plan.active.contains_key(&sampling_key(key)) {
+            let sample = sampling_key(key);
+            if !plan.active.contains_key(&sample) {
                 h.record(now, None);
             }
-            !key.starts_with("process.watch:")
-                || plan
-                    .selected
-                    .iter()
-                    .any(|s| sampling_key(s) == sampling_key(key))
+            !key.starts_with("process.watch:") || plan.sample_keys.contains(&sample)
         });
         for (id, reading) in values {
             if !reading["value"].is_string()
@@ -518,6 +521,25 @@ mod tests {
         view.cards.remove("b");
         assert_eq!(
             schedule.due(&plan(&view), 3500),
+            ["processes.cpu".into()].into()
+        );
+        // Changing both ranks still uses the same underlying CPU sample.
+        let mut grace = PublicationGrace::default();
+        grace.plan(&layout, Screen::Panel(&view), 1, 3500);
+        layout.version += 1;
+        let mut changed = card("a", "processes.cpu:2:value");
+        changed["widget"]["layers"][0]["source"] = json!("processes.cpu:2:name");
+        layout.dashboards.portrait.pages.truncate(1);
+        layout.dashboards.portrait.pages[0].cards =
+            serde_json::from_value(json!([changed])).unwrap();
+        assert!(layout.valid());
+        let pending = grace.plan(&layout, Screen::Waiting, 1, 3600);
+        assert_eq!(ids(&pending), ["processes.cpu"]);
+        assert!(schedule.due(&pending, 3600).is_empty());
+        let resumed = grace.plan(&layout, Screen::Panel(&view), 1, 3700);
+        assert!(schedule.due(&resumed, 3700).is_empty());
+        assert_eq!(
+            schedule.due(&resumed, 6000),
             ["processes.cpu".into()].into()
         );
     }

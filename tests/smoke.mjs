@@ -101,7 +101,8 @@ try{
   const widget={id:'badge',name:'GPU',width:360,height:200,layers:[
     {id:'title',kind:'text',text:'Видеокарта',color:'#abcdef',x:10,y:10,w:140,h:24,open:['text']}
   ]};
-  const ranks=['processes.cpu','processes.ram'].flatMap(id=>[1,5].flatMap(n=>[id+':'+n+':name',id+':'+n+':value']));
+  const rankKeys=positions=>['processes.cpu','processes.ram'].flatMap(id=>positions.flatMap(n=>[id+':'+n+':name',id+':'+n+':value']));
+  const ranks=rankKeys([1,5]);
   const clock=['date','dm','time','hm'].map(format=>'pc.clock:'+format);
   const watch='process.watch:PhoneBoard.exe';
   const missing='process.watch:absent-'+randomBytes(6).toString('hex')+'.exe';
@@ -232,10 +233,9 @@ try{
     await until(()=>findSamples().length>=3);
     if(i!==0){
       const readings=(await admin('state')).metrics.values;
-      const allRanks=['processes.cpu','processes.ram'].flatMap(id=>[1,2,3,4,5].flatMap(n=>[id+':'+n+':name',id+':'+n+':value']));
       assert.deepEqual(Object.keys(readings).sort(),[
         ...sensors.map(d=>d.id==='process.watch'?'process.watch:phoneboard.exe':d.id),
-        'process.watch:phoneboard.exe:ram',...clock,...allRanks,
+        'process.watch:phoneboard.exe:ram',...clock,...rankKeys([1,2,3,4,5]),
       ].sort());
       assert.ok(readings['ram.total'].value>0);
       assert.equal(typeof readings['gpu.model'].unit,'string');

@@ -1,4 +1,4 @@
-import { editCards, isColor, isId, isProcessName, type Card, type Draft, type Rect, type MetricReading, type SeriesPoint } from './model.ts';
+import { editCards, isColor, isId, isProcessName, type Card, type Draft, type Rect, type MetricReading, type Metrics, type SeriesPoint } from './model.ts';
 
 export const kinds = {
   text: 'Подпись', value: 'Значение', bar: 'Полоса', vertical: 'Вертикальная полоса',
@@ -70,18 +70,37 @@ export function parameters(kind: Kind): Parameter[] {
   return ['color'];
 }
 
+export function watchSource(exe = 'phoneboard.exe', part = 'cpu') {
+  return 'process.watch:' + exe + (part === 'ram' ? ':ram' : '');
+}
+
+export function rankSource(id: string, rank: string | number = 1, part = 'value') {
+  return [id, rank, part].join(':');
+}
+
+export function isRanking(id: string) {
+  return id === 'processes.cpu' || id === 'processes.ram';
+}
+
+export function sourceParts(source = '') {
+  const [id, argument, part] = source.split(':');
+  const ranked = isRanking(id);
+  return { id, argument, part, ranked, text: id === 'pc.clock' || (ranked && part === 'name') };
+}
+
 function validField(field: Parameter, value: unknown, kind: Kind) {
   if (field === 'color') return isColor(value);
   if (field === 'precision') return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 6;
   if (typeof value !== 'string') return false;
   if (field !== 'source') return true;
-  if (value.startsWith('pc.clock')) return kind === 'value' && /^pc\.clock:(date|time|dm|hm)$/.test(value);
-  if (/^processes\.(cpu|ram):/.test(value)) {
-    return /^processes\.(cpu|ram):[1-5]:value$/.test(value)
-      || (kind === 'value' && /^processes\.(cpu|ram):[1-5]:name$/.test(value));
+  const { id, argument, part, ranked, text } = sourceParts(value);
+  if (text && kind !== 'value') return false;
+  if (id === 'pc.clock') return /^pc\.clock:(date|time|dm|hm)$/.test(value);
+  if (id === 'process.watch') return isProcessName(argument) && value === watchSource(argument, part);
+  if (ranked && argument !== undefined) {
+    return /^[1-5]$/.test(argument) && (part === 'name' || part === 'value') && value === rankSource(id, argument, part);
   }
-  return value.startsWith('process.watch:') ? isProcessName(value.slice('process.watch:'.length).replace(/:ram$/, ''))
-    : value !== 'process.watch' && /^[a-z][a-z0-9_.]{0,47}$/.test(value);
+  return /^[a-z][a-z0-9_.]{0,47}$/.test(value);
 }
 
 export function validWidget(value: unknown, overrides?: unknown): value is Widget {
@@ -117,6 +136,14 @@ export function validWidget(value: unknown, overrides?: unknown): value is Widge
     }));
 }
 
+export function widgetReading(source: string, metrics?: Metrics | null) {
+  const values = metrics?.values;
+  if (!values) return;
+  if (Object.hasOwn(values, source)) return values[source];
+  // The editor also gets unpublished process fields under their shared sampling name.
+  if (source.startsWith('process.watch:')) return values[source.toLowerCase()];
+}
+
 export function presentation(layer: Layer, reading?: MetricReading) {
   const value = reading?.value;
   const missing = value == null;
@@ -129,16 +156,12 @@ export function presentation(layer: Layer, reading?: MetricReading) {
     }
   }
   const number = typeof value === 'number' ? value.toFixed(layer.precision ?? 1).replace('.', ',') : value;
-  const unit = isTextSource(layer.source) ? '' : layer.unit ?? reading?.unit;
+  const unit = sourceParts(layer.source).text ? '' : layer.unit ?? reading?.unit;
   const text = layer.kind === 'text' ? layer.text ?? '' : missing ? layer.fallback ?? '—'
     : (layer.prefix ?? '') + number + (unit ? ' ' + unit : '');
   const fraction = typeof value !== 'number' ? undefined :
     Math.min(1, Math.max(0, layer.max ? value / layer.max : (reading?.percent ?? value) / 100));
   return { color, text, fraction };
-}
-
-export function isTextSource(source?: string) {
-  return source?.startsWith('pc.clock:') || /^processes\.(cpu|ram):[1-5]:name$/.test(source ?? '');
 }
 
 // The agent normalizes time to 0..1000 for the common monitoring window.
@@ -168,23 +191,23 @@ export function duplicateWidget(widget: Widget): Widget {
 
 export function fromReady(option: import('./model.ts').MetricDescriptor): Widget {
   const widget = newWidget(option.label);
-  const source = option.id === 'process.watch' ? 'process.watch:phoneboard.exe' : option.id;
+  const source = option.id;
   const base = { color: option.color, x: 20, w: 320 };
   widget.layers.push({ ...base, id: 'title', kind: 'text', text: option.label, font: 20,
     y: 20, h: 36, open: ['text', 'color'] });
   if (option.id === 'process.watch') {
     widget.layers.push(
-      { ...base, id: 'cpu', kind: 'value', source, prefix: 'CPU ', font: 28, y: 62, h: 56, open: parameters('value') },
-      { ...base, id: 'ram', kind: 'value', source: source + ':ram', prefix: 'RAM ', font: 28, y: 120, h: 56, open: parameters('value') },
+      { ...base, id: 'cpu', kind: 'value', source: watchSource(), font: 28, y: 62, h: 56, open: parameters('value') },
+      { ...base, id: 'ram', kind: 'value', source: watchSource('phoneboard.exe', 'ram'), font: 28, y: 120, h: 56, open: parameters('value') },
     );
-  } else if (option.id === 'processes.cpu' || option.id === 'processes.ram') {
+  } else if (isRanking(source)) {
     widget.width = 480;
     widget.height = 240;
     for (let rank = 1; rank <= 5; rank++) {
       const row = { ...base, kind: 'value' as const, y: 56 + (rank - 1) * 34, h: 32, font: 17 };
       widget.layers.push(
-        { ...row, id: 'name' + rank, source: source + ':' + rank + ':name', w: 292, open: ['source', 'color'] },
-        { ...row, id: 'value' + rank, source: source + ':' + rank + ':value', x: 320, w: 148, open: parameters('value') },
+        { ...row, id: 'name' + rank, source: rankSource(source, rank, 'name'), w: 292, open: ['source', 'color'] },
+        { ...row, id: 'value' + rank, source: rankSource(source, rank), x: 320, w: 148, open: parameters('value') },
       );
     }
   } else if (option.intervals) {
