@@ -70,12 +70,17 @@ export function parameters(kind: Kind): Parameter[] {
   return ['color'];
 }
 
-function validField(field: Parameter, value: unknown) {
+function validField(field: Parameter, value: unknown, kind: Kind) {
   if (field === 'color') return isColor(value);
   if (field === 'precision') return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 6;
   if (typeof value !== 'string') return false;
   if (field !== 'source') return true;
-  return value.startsWith('process.watch:') ? isProcessName(value.slice('process.watch:'.length))
+  if (value.startsWith('pc.clock')) return kind === 'value' && /^pc\.clock:(date|time|dm|hm)$/.test(value);
+  if (/^processes\.(cpu|ram):/.test(value)) {
+    return /^processes\.(cpu|ram):[1-5]:value$/.test(value)
+      || (kind === 'value' && /^processes\.(cpu|ram):[1-5]:name$/.test(value));
+  }
+  return value.startsWith('process.watch:') ? isProcessName(value.slice('process.watch:'.length).replace(/:ram$/, ''))
     : value !== 'process.watch' && /^[a-z][a-z0-9_.]{0,47}$/.test(value);
 }
 
@@ -86,7 +91,7 @@ export function validWidget(value: unknown, overrides?: unknown): value is Widge
   if (!widget || !isId(widget.id) || !name(widget.name) || (widget.folder !== undefined && !name(widget.folder))
     || !size(widget.width) || !size(widget.height) || !Array.isArray(widget.layers)) return false;
   const ids = new Set<string>();
-  const exposed = new Map<string, Parameter>();
+  const exposed = new Map<string, { field: Parameter; kind: Kind }>();
   for (const layer of widget.layers) {
     if (!layer || !isId(layer.id) || ids.has(layer.id) || !Object.hasOwn(kinds,layer.kind)
       || !Number.isInteger(layer.x) || !Number.isInteger(layer.y) || !size(layer.w) || !size(layer.h)
@@ -96,17 +101,20 @@ export function validWidget(value: unknown, overrides?: unknown): value is Widge
       || [layer.text, layer.prefix, layer.unit, layer.fallback].some(s => s !== undefined && typeof s !== 'string')) return false;
     ids.add(layer.id);
     const fields = parameters(layer.kind);
-    if (fields.includes('source') ? !validField('source', layer.source) : layer.source !== undefined) return false;
-    if (layer.precision !== undefined && !validField('precision', layer.precision)) return false;
+    if (fields.includes('source') ? !validField('source', layer.source, layer.kind) : layer.source !== undefined) return false;
+    if (layer.precision !== undefined && !validField('precision', layer.precision, layer.kind)) return false;
     if (layer.thresholds !== undefined && (!Array.isArray(layer.thresholds)
       || !layer.thresholds.every(t => t && Number.isFinite(t.at) && isColor(t.color)))) return false;
     for (const field of layer.open) {
       if (!fields.includes(field)) return false;
-      exposed.set(parameterKey(layer, field), field);
+      exposed.set(parameterKey(layer, field), { field, kind: layer.kind });
     }
   }
   return overrides === undefined || (!!overrides && typeof overrides === 'object' && !Array.isArray(overrides)
-    && Object.entries(overrides).every(([key, field]) => exposed.has(key) && validField(exposed.get(key)!, field)));
+    && Object.entries(overrides).every(([key, value]) => {
+      const parameter = exposed.get(key);
+      return parameter && validField(parameter.field, value, parameter.kind);
+    }));
 }
 
 export function presentation(layer: Layer, reading?: MetricReading) {
@@ -121,12 +129,16 @@ export function presentation(layer: Layer, reading?: MetricReading) {
     }
   }
   const number = typeof value === 'number' ? value.toFixed(layer.precision ?? 1).replace('.', ',') : value;
-  const unit = layer.unit ?? reading?.unit;
+  const unit = isTextSource(layer.source) ? '' : layer.unit ?? reading?.unit;
   const text = layer.kind === 'text' ? layer.text ?? '' : missing ? layer.fallback ?? '—'
     : (layer.prefix ?? '') + number + (unit ? ' ' + unit : '');
   const fraction = typeof value !== 'number' ? undefined :
     Math.min(1, Math.max(0, layer.max ? value / layer.max : (reading?.percent ?? value) / 100));
   return { color, text, fraction };
+}
+
+export function isTextSource(source?: string) {
+  return source?.startsWith('pc.clock:') || /^processes\.(cpu|ram):[1-5]:name$/.test(source ?? '');
 }
 
 // The agent normalizes time to 0..1000 for the common monitoring window.
@@ -160,7 +172,22 @@ export function fromReady(option: import('./model.ts').MetricDescriptor): Widget
   const base = { color: option.color, x: 20, w: 320 };
   widget.layers.push({ ...base, id: 'title', kind: 'text', text: option.label, font: 20,
     y: 20, h: 36, open: ['text', 'color'] });
-  if (option.intervals) {
+  if (option.id === 'process.watch') {
+    widget.layers.push(
+      { ...base, id: 'cpu', kind: 'value', source, prefix: 'CPU ', font: 28, y: 62, h: 56, open: parameters('value') },
+      { ...base, id: 'ram', kind: 'value', source: source + ':ram', prefix: 'RAM ', font: 28, y: 120, h: 56, open: parameters('value') },
+    );
+  } else if (option.id === 'processes.cpu' || option.id === 'processes.ram') {
+    widget.width = 480;
+    widget.height = 240;
+    for (let rank = 1; rank <= 5; rank++) {
+      const row = { ...base, kind: 'value' as const, y: 56 + (rank - 1) * 34, h: 32, font: 17 };
+      widget.layers.push(
+        { ...row, id: 'name' + rank, source: source + ':' + rank + ':name', w: 292, open: ['source', 'color'] },
+        { ...row, id: 'value' + rank, source: source + ':' + rank + ':value', x: 320, w: 148, open: parameters('value') },
+      );
+    }
+  } else if (option.intervals) {
     widget.layers.push({ ...base, id: 'reading', kind: 'value', source, font: 38,
       y: 64, h: 70, open: parameters('value') });
     if (option.bar) widget.layers.push({ ...base, id: 'meter', kind: 'bar', source,

@@ -82,6 +82,20 @@ test('ready GPU composition can be edited and duplicated independently',()=>{
   assert.equal(gpu.color,'#abcdef');
 });
 
+test('a watched process copy has separate CPU and RAM with a real zero and a stopped app fallback',()=>{
+  const ready={id:'process.watch',label:'Выбранный процесс',color:'#abcdef',intervals:[5000,3000,1000]};
+  const copy=widgets.fromReady(ready);
+  const [cpu,ram]=copy.layers.filter(l=>l.kind==='value');
+  assert.equal(cpu.source,'process.watch:phoneboard.exe');
+  assert.equal(ram.source,'process.watch:phoneboard.exe:ram');
+  assert.ok(widgets.validWidget(copy,{[ram.id+':source']:'process.watch:Editor.exe:ram'}));
+  assert.equal(widgets.validWidget(copy,{[ram.id+':source']:'process.watch:c:/file.exe:ram'}),false);
+  assert.equal(widgets.presentation({...cpu,precision:0},{value:0,unit:'%'}).text,'CPU 0 %');
+  assert.equal(widgets.presentation({...ram,fallback:'Закрыто'},{value:null,unit:'МиБ'}).text,'Закрыто');
+  ram.source='process.watch:other.exe:ram';
+  assert.equal(widgets.fromReady(ready).layers.at(-1).source,'process.watch:phoneboard.exe:ram');
+});
+
 test('widget snapshots reject malformed content before rendering or applying overrides',()=>{
   const layout = layoutForPublication(draft());
   const card = layout.dashboards.portrait.pages[0].cards[0];
@@ -89,4 +103,32 @@ test('widget snapshots reject malformed content before rendering or applying ove
     card.widget = {...widget, layers:[{...title,...invalid}]};
     assert.equal(isLayout(layout),false,JSON.stringify(invalid));
   }
+});
+
+test('both top templates expose five independent names and values with validated rank overrides',()=>{
+  for(const id of ['processes.cpu','processes.ram']){
+    const copy=widgets.fromReady({id,label:'Топ',color:'#abcdef',intervals:[5000,3000,1000]});
+    assert.ok(widgets.validWidget(copy));
+    const rows=copy.layers.filter(l=>l.kind==='value');
+    assert.deepEqual(rows.map(l=>l.source),[1,2,3,4,5].flatMap(n=>[id+':'+n+':name',id+':'+n+':value']));
+    assert.equal(widgets.presentation({...rows[8],fallback:'Нет строки'},{value:null,unit:''}).text,'Нет строки');
+    const chart={...rows[1],kind:'chart',open:['source']};
+    const plot={...copy,layers:[chart]};
+    assert.ok(widgets.validWidget(plot));
+    for(const suffix of ['0:value','6:value','5:name','3:unknown']){
+      assert.equal(widgets.validWidget(plot,{[chart.id+':source']:id+':'+suffix}),false);
+    }
+  }
+});
+
+test('PC date and time render verbatim even on a panel with different local time',()=>{
+  const time={...title,kind:'value',source:'pc.clock:time',open:['source'],prefix:'ПК ',unit:'%',fallback:'Нет связи'};
+  const clock={...widget,layers:[time]};
+  for(const format of ['date','dm','time','hm']){
+    assert.ok(widgets.validWidget(clock,{'title:source':'pc.clock:'+format}));
+  }
+  assert.equal(widgets.presentation(time,{value:'23:59:58',unit:''}).text,'ПК 23:59:58');
+  assert.equal(widgets.presentation(time).text,'Нет связи');
+  assert.equal(widgets.validWidget(clock,{'title:source':'pc.clock:unknown'}),false);
+  assert.equal(widgets.validWidget({...widget,layers:[{...time,kind:'chart'}]}),false);
 });

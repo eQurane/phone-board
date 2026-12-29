@@ -413,12 +413,19 @@ impl Processes {
         let Some(entries) = snapshot_processes() else {
             for key in keys {
                 self.previous.remove(key);
+                if key.starts_with(WATCH_PREFIX) {
+                    values.insert(format!("{key}:ram"), json!({"value":null,"unit":"МиБ"}));
+                }
                 let unit = match key {
                     "processes.ram" => "МиБ",
                     "processes.count" => "",
                     _ => "%",
                 };
-                values.insert(key.into(), json!({"value": null, "unit": unit}));
+                if matches!(key, "processes.cpu" | "processes.ram") {
+                    process_list(values, key, &[], |_| None, unit);
+                } else {
+                    values.insert(key.into(), json!({"value": null, "unit": unit}));
+                }
             }
             return;
         };
@@ -465,16 +472,16 @@ impl Processes {
         }
         if rank_cpu {
             let previous = self.update_baseline("processes.cpu", observed.iter());
-            values.insert(
-                "processes.cpu".into(),
-                process_list(&observed, |p| p.cpu_usage(&previous, cpus), "%"),
+            process_list(
+                values,
+                "processes.cpu",
+                &observed,
+                |p| p.cpu_usage(&previous, cpus),
+                "%",
             );
         }
         if rank_ram {
-            values.insert(
-                "processes.ram".into(),
-                process_list(&observed, |p| p.ram, "МиБ"),
-            );
+            process_list(values, "processes.ram", &observed, |p| p.ram, "МиБ");
         }
         for (key, name) in watch {
             let matches = observed.iter().filter(|p| p.folded.as_ref() == Some(&name));
@@ -483,6 +490,10 @@ impl Processes {
             let cpu = process_sum(matches.clone(), |p| p.cpu_usage(&previous, cpus))
                 .map(|v| v.min(100.0));
             let ram = process_sum(matches, |p| p.ram);
+            values.insert(
+                format!("{key}:ram"),
+                json!({"value":ram.map(round),"unit":"МиБ"}),
+            );
             values.insert(
                 key.into(),
                 with_percent(
@@ -610,23 +621,40 @@ fn process_ram(handle: HANDLE) -> Option<f64> {
 }
 
 fn process_list(
+    values: &mut Values,
+    key: &str,
     processes: &[ObservedProcess],
     reading: impl Fn(&ObservedProcess) -> Option<f64>,
     unit: &str,
-) -> Value {
+) {
     let mut ranked: Vec<_> = processes
         .iter()
         .filter_map(|p| Some((p, reading(p)?)))
         .collect();
     ranked.sort_unstable_by(|(a, av), (b, bv)| bv.total_cmp(av).then(a.pid.cmp(&b.pid)));
-    let rows: Vec<_> = ranked
-        .iter()
-        .take(5)
-        .map(|(p, value)| row(&format!("{} ({})", p.name, p.pid), Some(*value), unit))
-        .collect();
+    let mut rows = Vec::new();
+    for rank in 1..=5 {
+        let entry = ranked.get(rank - 1);
+        let label = entry.map(|(p, _)| format!("{} ({})", p.name, p.pid));
+        let number = entry.map(|(_, value)| round(*value));
+        if let Some(name) = &label {
+            rows.push(row(name, number, unit));
+        }
+        values.insert(
+            format!("{key}:{rank}:name"),
+            json!({"value":label,"unit":""}),
+        );
+        values.insert(
+            format!("{key}:{rank}:value"),
+            json!({"value":number,"unit":unit}),
+        );
+    }
     let value = ranked.first().map(|(_, v)| round(*v));
     let percent = (unit == "%").then_some(value).flatten();
-    with_percent(json!({"value": value, "unit": unit, "rows": rows}), percent)
+    values.insert(
+        key.into(),
+        with_percent(json!({"value": value, "unit": unit, "rows": rows}), percent),
+    );
 }
 
 fn process_sum<'a>(
@@ -757,6 +785,31 @@ mod tests {
             None
         );
         assert_eq!(after.usage(before, 0), None);
+    }
+
+    #[test]
+    fn top_sources_follow_rank_and_clear_when_the_list_shrinks() {
+        let mut values = Values::new();
+        let apps: Vec<_> = (1..=5)
+            .map(|pid| ObservedProcess {
+                pid,
+                name: format!("app{pid}.exe"),
+                folded: None,
+                time: None,
+                ram: Some(f64::from(pid)),
+            })
+            .collect();
+        for (key, unit) in [("processes.cpu", "%"), ("processes.ram", "МиБ")] {
+            process_list(&mut values, key, &apps, |p| p.ram, unit);
+            assert_eq!(values[&format!("{key}:1:name")]["value"], "app5.exe (5)");
+            assert_eq!(values[&format!("{key}:5:value")]["value"], 1.0);
+            assert_eq!(values[&format!("{key}:5:value")]["unit"], unit);
+            process_list(&mut values, key, &apps[..1], |_| Some(0.0), unit);
+            assert_eq!(values[&format!("{key}:1:name")]["value"], "app1.exe (1)");
+            assert_eq!(values[&format!("{key}:1:value")]["value"], 0.0);
+            assert!(values[&format!("{key}:5:name")]["value"].is_null());
+            assert!(values[&format!("{key}:5:value")]["value"].is_null());
+        }
     }
 
     #[test]

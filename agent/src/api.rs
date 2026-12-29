@@ -141,9 +141,20 @@ async fn state(State(app): State<App>) -> Json<Value> {
         let _ = app.wake.try_send(());
     }
     s.last_editor = Some(Instant::now());
-    let mut metrics = app.metrics.borrow().clone();
-    if let Some(snapshot) = &mut metrics {
-        snapshot.values.extend(s.background_readings.clone());
+    let mut metrics = match app.metrics.borrow().clone() {
+        Some(mut snapshot) => {
+            snapshot.values.extend(s.background_readings.clone());
+            snapshot
+        }
+        None => crate::monitor::Sampler::snapshot(Default::default()),
+    };
+    // The editor can preview Windows time before publication or while USB is disconnected.
+    if !metrics
+        .values
+        .get("pc.clock:time")
+        .is_some_and(|v| v["value"].is_string())
+    {
+        crate::monitor::pc_clock(&mut metrics.values);
     }
     let pending = s
         .pending

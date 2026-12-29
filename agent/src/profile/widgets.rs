@@ -69,12 +69,22 @@ fn label(name: &str) -> bool {
     !name.trim().is_empty() && name.chars().count() <= 32 && !name.chars().any(char::is_control)
 }
 
-fn valid_source(key: &str, chart: bool) -> bool {
+fn valid_source(key: &str, kind: &str) -> bool {
+    if let Some(format) = key.strip_prefix("pc.clock:") {
+        return kind == "value" && matches!(format, "date" | "dm" | "time" | "hm");
+    }
     if let Some(name) = key.strip_prefix("process.watch:") {
-        return valid_process(name);
+        return valid_process(name.strip_suffix(":ram").unwrap_or(name));
+    }
+    if let Some((metric, row)) = key.split_once(':') {
+        return matches!(metric, "processes.cpu" | "processes.ram")
+            && row.split_once(':').is_some_and(|(rank, part)| {
+                matches!(rank, "1" | "2" | "3" | "4" | "5")
+                    && (part == "value" || (part == "name" && kind == "value"))
+            });
     }
     key != "process.watch"
-        && crate::catalog::sensor(key).is_some_and(|d| !chart || d.intervals()[1] > 0)
+        && crate::catalog::sensor(key).is_some_and(|d| kind != "chart" || d.intervals()[1] > 0)
 }
 
 impl Layer {
@@ -89,7 +99,7 @@ impl Layer {
             && self
                 .source
                 .as_deref()
-                .is_none_or(|key| valid_source(key, self.kind == "chart"))
+                .is_none_or(|key| valid_source(key, &self.kind))
             && self.precision.is_none_or(|n| n <= 6)
             && self.font.is_none_or(|n| (1..=8192).contains(&n))
             && self.max.is_none_or(|n| n > 0.0)
@@ -148,7 +158,7 @@ impl Widget {
                         "color" => value.as_str().is_some_and(valid_color),
                         "source" => value
                             .as_str()
-                            .is_some_and(|key| valid_source(key, layer.kind == "chart")),
+                            .is_some_and(|key| valid_source(key, &layer.kind)),
                         "precision" => value.as_u64().is_some_and(|n| n <= 6),
                         _ => value.is_string(),
                     })

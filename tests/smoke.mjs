@@ -101,7 +101,16 @@ try{
   const widget={id:'badge',name:'GPU',width:360,height:200,layers:[
     {id:'title',kind:'text',text:'Видеокарта',color:'#abcdef',x:10,y:10,w:140,h:24,open:['text']}
   ]};
-  const library={revision:0,widgets:[widget],favorites:['gpu','badge']};
+  const ranks=['processes.cpu','processes.ram'].flatMap(id=>[1,5].flatMap(n=>[id+':'+n+':name',id+':'+n+':value']));
+  const clock=['date','dm','time','hm'].map(format=>'pc.clock:'+format);
+  const watch='process.watch:PhoneBoard.exe';
+  const missing='process.watch:absent-'+randomBytes(6).toString('hex')+'.exe';
+  const extended={...widget,id:'processes',name:'Процессы',height:600,layers:[
+    watch,watch+':ram',missing,missing+':ram',...ranks,...clock,
+  ].map((source,i)=>({
+    id:'v'+i,kind:'value',x:0,y:i*30,w:340,h:30,color:'#abcdef',open:['source'],source,fallback:'Нет данных',
+  }))};
+  const library={revision:0,widgets:[widget,extended],favorites:['gpu','badge']};
   // A compact request can expand past the Android transport limit when serialized.
   const large={...widget.layers[0],text:'',thresholds:[{at:60,color:'#ffffff'}]};
   const full=wire(1,[{id:'test',metric:'widget',label:'Test',color:'#ffffff',bar:false,widget:{...widget,layers:[large]}}]);
@@ -152,6 +161,9 @@ try{
   const layout=await mobile('/layout');
   assert.equal(layout.version,1);
   const cards=cardsFrom(layout);
+  // A paired but disconnected panel pauses sampling, not the editor's PC clock.
+  await until(async()=>!(await admin('state')).connected);
+  assert.match((await admin('state')).metrics?.values['pc.clock:time']?.value,/^\d\d:\d\d:\d\d$/);
   for (const old of ['6','7']) {
     await mobile('/layout',null,426,old);
     assert.equal((await admin('state')).upgradeRequired,true);
@@ -220,7 +232,11 @@ try{
     await until(()=>findSamples().length>=3);
     if(i!==0){
       const readings=(await admin('state')).metrics.values;
-      assert.deepEqual(Object.keys(readings).sort(),sensors.map(d=>d.id==='process.watch'?'process.watch:phoneboard.exe':d.id).sort());
+      const allRanks=['processes.cpu','processes.ram'].flatMap(id=>[1,2,3,4,5].flatMap(n=>[id+':'+n+':name',id+':'+n+':value']));
+      assert.deepEqual(Object.keys(readings).sort(),[
+        ...sensors.map(d=>d.id==='process.watch'?'process.watch:phoneboard.exe':d.id),
+        'process.watch:phoneboard.exe:ram',...clock,...allRanks,
+      ].sort());
       assert.ok(readings['ram.total'].value>0);
       assert.equal(typeof readings['gpu.model'].unit,'string');
     }
@@ -259,6 +275,47 @@ try{
   await until(()=>samples.slice(first).some(s=>s.type==='metrics' && s.metrics.values.ram?.series?.length
     && layers.every(layer=>Object.hasOwn(s.metrics.values,layer.source))));
   console.log('PASS: one widget with 35 sources and a chart override over HTTPS and WSS');
+  const processCard={...combined,widget:extended,overrides:{'v1:source':watch.toLowerCase()+':ram'}};
+  for(const source of ['processes.cpu:0:value','processes.ram:6:name','pc.clock:invalid','process.watch:../test.exe:ram']){
+    await admin('publish',wire(version,[{...processCard,overrides:{'v1:source':source}}]),400);
+  }
+  for(const source of ['processes.cpu:1:name','pc.clock:time']){
+    await admin('publish',wire(version,[{...combined,overrides:{'plot:source':source}}]),400);
+  }
+  const watchRam=processCard.overrides['v1:source'];
+  for(const current of [processCard,{...processCard,overrides:{...processCard.overrides,'v0:source':watch}}]){
+    await admin('publish',wire(version,[current]));
+    version++;
+    await until(()=>samples.some(s=>s.type==='layout'&&s.version===version));
+    assert.deepEqual(cardsFrom(await mobile('/layout')),[current]);
+    const offset=samples.length;
+    visibility(version,[current]);
+    const readings=()=>samples.slice(offset).filter(s=>s.type==='metrics').at(-1)?.metrics.values;
+    await until(()=>readings()?.[watch]?.value!=null && readings()?.[watchRam]?.value>0
+      && ranks.every(key=>readings()?.[key]?.value!=null));
+    const values=readings();
+    assert.equal(values[missing].value,null);
+    assert.equal(values[missing+':ram'].value,null);
+    assert.equal(values[watchRam].unit,'МиБ');
+    assert.equal(values[watch].unit,'%');
+    assert.equal(values['processes.cpu'],undefined);
+    assert.equal(values['processes.ram:2:name'],undefined);
+    const local=(await admin('state')).metrics.values;
+    for(const id of ['processes.cpu','processes.ram']){
+      for(const n of [1,5]){
+        assert.match(values[id+':'+n+':name'].value,/ \(\d+\)$/);
+        assert.equal(typeof values[id+':'+n+':value'].value,'number');
+        assert.equal(local[id+':'+n+':name'].value,local[id].rows[n-1].label);
+      }
+    }
+    const date=values['pc.clock:date'].value, time=values['pc.clock:time'].value;
+    assert.equal(values['pc.clock:dm'].value,date.slice(0,5));
+    assert.equal(values['pc.clock:hm'].value,time.slice(0,5));
+    const [day,month,year]=date.split('.').map(Number);
+    assert.ok(Math.abs(Date.now()-new Date(year,month-1,day,...time.split(':').map(Number)))<5000);
+    await until(()=>readings()?.['pc.clock:time']?.value!==time);
+  }
+  console.log('PASS: application, rank and Windows clock sources survive library restart and republication');
   const v2Closed=once(socket,'close');
   socket.close();await v2Closed;
   const frames=[];

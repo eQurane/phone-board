@@ -4,7 +4,9 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     time::Instant,
 };
-use windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory;
+use windows_sys::Win32::System::SystemInformation::{
+    GetLocalTime, GetPhysicallyInstalledSystemMemory,
+};
 pub type Values = BTreeMap<String, serde_json::Value>;
 use windows_sys::Win32::{
     Foundation::FILETIME,
@@ -147,6 +149,24 @@ impl Memory {
         }
     }
 }
+pub fn pc_clock(values: &mut Values) {
+    let mut local = Default::default();
+    unsafe { GetLocalTime(&mut local) };
+    let date = format!("{:02}.{:02}.{:04}", local.wDay, local.wMonth, local.wYear);
+    let time = format!(
+        "{:02}:{:02}:{:02}",
+        local.wHour, local.wMinute, local.wSecond
+    );
+    for (key, text) in [
+        ("date", date.as_str()),
+        ("dm", &date[..5]),
+        ("time", time.as_str()),
+        ("hm", &time[..5]),
+    ] {
+        values.insert(format!("pc.clock:{key}"), json!({"value":text,"unit":""}));
+    }
+}
+
 #[derive(Default)]
 pub struct Sampler {
     previous: Option<Sample>,
@@ -200,6 +220,10 @@ impl Sampler {
         self.io.collect(due, active, &mut values);
         self.sensors.collect(due, active, &mut values);
         for key in due {
+            if key == "pc.clock" {
+                pc_clock(&mut values);
+                continue;
+            }
             values
                 .entry(key.clone())
                 .or_insert_with(|| json!({"value":null,"unit":"","detail":"Нет данных"}));

@@ -90,6 +90,9 @@ impl Settings {
         self.rules.get(base(key)).copied().unwrap_or_default()
     }
     fn interval(&self, key: &str) -> u64 {
+        if base(key) == "pc.clock" {
+            return 1000;
+        }
         let [eco, standard, fast] = catalog::sensor(base(key))
             .expect("validated metric")
             .intervals();
@@ -103,6 +106,29 @@ impl Settings {
 }
 fn base(key: &str) -> &str {
     key.split_once(':').map_or(key, |p| p.0)
+}
+
+// Windows matches executable names without regard to case. Preserve the spelling
+// in the layout and on the wire, but share samples and history in the store.
+fn reading_key(key: &str) -> String {
+    if key.starts_with("process.watch:") {
+        key.to_lowercase()
+    } else {
+        key.to_owned()
+    }
+}
+
+fn sampling_key(key: &str) -> String {
+    if matches!(base(key), "processes.cpu" | "processes.ram" | "pc.clock") {
+        return base(key).to_owned();
+    }
+    if let Some(name) = key.strip_prefix("process.watch:") {
+        return format!(
+            "process.watch:{}",
+            name.strip_suffix(":ram").unwrap_or(name).to_lowercase()
+        );
+    }
+    key.to_owned()
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
@@ -176,7 +202,7 @@ impl Plan {
                     plan.charts.insert(key.clone());
                 }
                 if (mode == Mode::Always && always) || (mode == Mode::Visible && on_screen) {
-                    plan.active.insert(key.clone(), cfg.interval(&key));
+                    plan.active.insert(sampling_key(&key), cfg.interval(&key));
                 }
             }
         }
@@ -204,7 +230,7 @@ impl PublicationGrace {
                     .filter(|card| view.cards.contains(&card.id))
                     .flat_map(|card| card.sources())
                     .map(|(key, _)| key)
-                    .filter(|key| plan.active.contains_key(key))
+                    .filter(|key| plan.active.contains_key(&sampling_key(key)))
                     .collect();
             }
             Screen::Waiting if self.session == session && !self.visible.is_empty() => {
@@ -215,7 +241,7 @@ impl PublicationGrace {
                 });
                 for key in &self.visible {
                     plan.active
-                        .insert(key.clone(), layout.monitoring.interval(key));
+                        .insert(sampling_key(key), layout.monitoring.interval(key));
                 }
             }
             _ => *self = Self::default(),
@@ -262,15 +288,22 @@ struct Store {
 }
 impl Store {
     fn update(&mut self, plan: &Plan, values: Values, now: u64) {
-        self.cache.retain(|key, _| plan.active.contains_key(key));
+        self.cache
+            .retain(|key, _| plan.active.contains_key(&sampling_key(key)));
         self.history.retain(|key, h| {
-            if !plan.active.contains_key(key) {
+            if !plan.active.contains_key(&sampling_key(key)) {
                 h.record(now, None);
             }
-            !key.starts_with("process.watch:") || plan.selected.contains(key)
+            !key.starts_with("process.watch:")
+                || plan
+                    .selected
+                    .iter()
+                    .any(|s| sampling_key(s) == sampling_key(key))
         });
         for (id, reading) in values {
-            if plan.active.get(&id).is_some_and(|p| *p > 0) {
+            if !reading["value"].is_string()
+                && plan.active.get(&sampling_key(&id)).is_some_and(|p| *p > 0)
+            {
                 self.history
                     .entry(id.clone())
                     .or_default()
@@ -283,7 +316,8 @@ impl Store {
         plan.selected
             .iter()
             .map(|key| {
-                let mut point = self.cache.get(key).cloned().unwrap_or_else(|| {
+                let id = reading_key(key);
+                let mut point = self.cache.get(&id).cloned().unwrap_or_else(|| {
                     let detail = if plan.disabled.contains(key) {
                         "Сбор выключен"
                     } else {
@@ -294,7 +328,7 @@ impl Store {
                 if plan.charts.contains(key) {
                     let series = self
                         .history
-                        .get_mut(key)
+                        .get_mut(&id)
                         .map(|h| h.series(now, plan.window))
                         .unwrap_or_default();
                     point["series"] = json!(series);
@@ -370,6 +404,124 @@ mod tests {
     fn ids(plan: &Plan) -> Vec<&str> {
         plan.active.keys().map(String::as_str).collect()
     }
+
+    #[test]
+    fn watched_cpu_and_ram_share_one_timer_and_keep_independent_readings() {
+        let mut layout = Layout::default();
+        let cpu = "process.watch:Player.exe";
+        let ram = "process.watch:player.exe:ram";
+        layout.dashboards.portrait.pages[0].cards = serde_json::from_value(json!([{
+            "id":"watch", "metric":"widget", "label":"Player","color":"#abcdef","bar":false,
+            "widget":{"id":"player","name":"Player","width":300,"height":100,"layers":[
+                {"id":"cpu","kind":"value","x":0,"y":0,"w":90,"h":40,"color":"#abcdef","source":cpu,"open":[]},
+                {"id":"ram","kind":"chart","x":0,"y":40,"w":90,"h":40,"color":"#abcdef","source":ram,"open":[]}
+            ]}
+        }])).unwrap();
+        assert!(layout.valid());
+        let view = Viewport {
+            visible: true,
+            cards: ["watch".into()].into(),
+        };
+        let plan = Plan::new(&layout, Screen::Panel(&view));
+        assert_eq!(ids(&plan), ["process.watch:player.exe"]);
+        let mut store = Store::default();
+        for (now, load, memory) in [(0, json!(0), json!(120)), (3000, json!(null), json!(null))] {
+            store.update(
+                &plan,
+                Values::from([
+                    (
+                        "process.watch:player.exe".into(),
+                        json!({"value":load,"unit":"%"}),
+                    ),
+                    (ram.into(), json!({"value":memory,"unit":"МиБ"})),
+                ]),
+                now,
+            );
+            let values = store.readings(&plan, now);
+            assert_eq!(values[cpu]["value"], load);
+            assert_eq!(values[ram]["value"], memory);
+            assert_eq!(values[ram]["series"][0][1], 120.0);
+        }
+    }
+    #[test]
+    fn clock_only_widget_ticks_once_a_second_while_visible() {
+        let mut layout = Layout::default();
+        let layers: Vec<_> = ["date", "time", "dm", "hm"]
+            .into_iter()
+            .map(|format| {
+                json!({
+                    "id":format,"kind":"value","x":0,"y":0,"w":90,"h":40,"color":"#abcdef",
+                    "source":format!("pc.clock:{format}"),"open":[]
+                })
+            })
+            .collect();
+        layout.dashboards.portrait.pages[0].cards = serde_json::from_value(json!([{
+            "id":"clock", "metric":"widget", "label":"PC","color":"#abcdef","bar":false,
+            "widget":{"id":"clock","name":"PC","width":300,"height":100,"layers":layers}
+        }]))
+        .unwrap();
+        assert!(layout.valid());
+        let view = Viewport {
+            visible: true,
+            cards: ["clock".into()].into(),
+        };
+        let plan = Plan::new(&layout, Screen::Panel(&view));
+        let mut schedule = Schedule::default();
+        let due = schedule.due(&plan, 0);
+        assert_eq!(due, ["pc.clock".into()].into());
+        let values = Sampler::default().measure(&due, &due);
+        let date = values["pc.clock:date"]["value"].as_str().unwrap();
+        let time = values["pc.clock:time"]["value"].as_str().unwrap();
+        assert_eq!((date.len(), time.len()), (10, 8));
+        assert_eq!(values["pc.clock:dm"]["value"], &date[..5]);
+        assert_eq!(values["pc.clock:hm"]["value"], &time[..5]);
+        assert!(schedule.due(&plan, 999).is_empty());
+        assert_eq!(schedule.due(&plan, 1000), due);
+        assert!(schedule
+            .due(&Plan::new(&layout, Screen::Disconnected), 2000)
+            .is_empty());
+    }
+
+    #[test]
+    fn ranks_share_the_top_timer_across_a_cancelled_swipe() {
+        let mut layout = Layout::default();
+        let card = |id, source| {
+            json!({
+                "id":id,"metric":"widget","label":"Top","color":"#abcdef","bar":false,
+                "widget":{"id":"top","name":"Top","width":300,"height":100,"layers":[
+                    {"id":"name","kind":"value","x":0,"y":0,"w":90,"h":40,"color":"#abcdef","source":"processes.cpu:5:name","open":[]},
+                    {"id":"plot","kind":"chart","x":0,"y":40,"w":90,"h":40,"color":"#abcdef","source":"processes.cpu:1:value","open":["source"]}
+                ]},"overrides":{"plot:source":source}
+            })
+        };
+        layout.dashboards.portrait.pages = serde_json::from_value(json!([
+            {"id":"one","name":"One","cards":[card("a","processes.cpu:5:value")]},
+            {"id":"two","name":"Two","cards":[card("b","processes.ram:1:value")]}
+        ]))
+        .unwrap();
+        assert!(layout.valid());
+        let mut schedule = Schedule::default();
+        let mut view = Viewport {
+            visible: true,
+            cards: ["a".into()].into(),
+        };
+        let plan = |v: &Viewport| Plan::new(&layout, Screen::Panel(v));
+        assert_eq!(
+            schedule.due(&plan(&view), 0),
+            ["processes.cpu".into()].into()
+        );
+        view.cards.insert("b".into());
+        assert_eq!(
+            schedule.due(&plan(&view), 500),
+            ["processes.ram".into()].into()
+        );
+        view.cards.remove("b");
+        assert_eq!(
+            schedule.due(&plan(&view), 3500),
+            ["processes.cpu".into()].into()
+        );
+    }
+
     #[test]
     fn swipe_and_cancel_resolve_all_widget_sources_once() {
         let mut layout = Layout::default();
