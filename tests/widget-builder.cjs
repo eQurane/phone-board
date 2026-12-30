@@ -3,7 +3,8 @@ const { chromium } = require('playwright-core');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
-const { mkdtemp, unlink, rmdir, readdir } = require('node:fs/promises');
+const { mkdtemp } = require('node:fs/promises');
+const { cleanProfile } = require('./test-profile.cjs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
@@ -209,6 +210,9 @@ async function check() {
     await files.setInputFiles({name:'logo.svg',mimeType:'image/svg+xml',
       buffer:Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50"><rect width="50" height="50" fill="red"/></svg>')});
     await page.getByText('logo.svg',{exact:true}).waitFor();
+    await files.setInputFiles({name:'logo.svg',mimeType:'image/svg+xml',
+      buffer:Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50"><circle r="25" fill="blue"/></svg>')});
+    await page.getByText('logo.svg',{exact:true}).nth(1).waitFor();
     for (const format of ['png','jpeg','webp']) {
       const encoded = await page.evaluate(type => {
         const bitmap = document.createElement('canvas');
@@ -230,7 +234,9 @@ async function check() {
     await button('Подпись').click();
     await page.getByRole('combobox',{name:'Шрифт',exact:true}).selectOption({label:'arial.ttf'});
     await button('Иконка').click();
-    await page.getByLabel('Файл изображения').selectOption({label:'logo.svg'});
+    const logos = page.getByLabel('Файл изображения').locator('option').filter({hasText:'logo.svg'});
+    assert.equal(new Set(await logos.allTextContents()).size,2);
+    await page.getByLabel('Файл изображения').selectOption({label:await logos.first().textContent()});
     await canvas.locator('image[href^="blob:"]').waitFor();
     await page.waitForFunction(()=>Array.from(document.fonts).some(f=>f.family.startsWith('PB') && f.status==='loaded'));
     await button('Сохранить').click();
@@ -244,6 +250,7 @@ async function check() {
     await remove.click();
     const confirm = button('Заменить и удалить');
     assert.ok(await confirm.isDisabled());
+    assert.equal(await files.count(),0);
     assert.equal(await page.getByRole('listitem').filter({hasText:'С логотипом'}).count(),2);
     await button('Отмена').click();
     await remove.click();
@@ -263,11 +270,7 @@ async function check() {
       agent.stdin.end();
       await closed;
     }
-    await unlink(join(dir,'profile.db')).catch(()=>{});
-    const folder=join(dir,'resources');
-    for (const file of await readdir(folder).catch(()=>[])) await unlink(join(folder,file));
-    await rmdir(folder).catch(()=>{});
-    await rmdir(dir);
+    await cleanProfile(dir);
   }
 }
 check().catch(e => { console.error(e); process.exitCode = 1; });

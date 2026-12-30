@@ -235,14 +235,17 @@ impl Layer {
 }
 
 impl Widget {
-    pub fn resources(&self, visible_only: bool) -> impl Iterator<Item = &str> {
-        let index = visible_only.then(|| self.layer_index());
+    pub fn all_resources(&self) -> impl Iterator<Item = &str> {
+        self.layers
+            .iter()
+            .filter_map(|layer| layer.resource.as_deref())
+    }
+
+    pub fn visible_resources(&self) -> impl Iterator<Item = &str> {
+        let index = self.layer_index();
         self.layers.iter().filter_map(move |layer| {
             let id = layer.resource.as_deref()?;
-            index
-                .as_ref()
-                .is_none_or(|layers| layer.visible(layers) == Some(true))
-                .then_some(id)
+            layer.visible(&index)?.then_some(id)
         })
     }
 
@@ -353,7 +356,7 @@ impl Library {
         self.widgets.iter().all(|widget| {
             widget.valid(None)
                 && ids.insert(&widget.id)
-                && widget.resources(false).all(|id| files.contains(id))
+                && widget.all_resources().all(|id| files.contains(id))
         })
     }
 

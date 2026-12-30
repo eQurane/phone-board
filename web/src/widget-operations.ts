@@ -1,4 +1,4 @@
-import { isContainer, kinds, layerIndex, type Layer, type Widget } from './widgets.ts';
+import { isContainer, layerIndex, type Layer, type Widget } from './widgets.ts';
 import { layoutWidget, worldLayers } from './widget-layout.ts';
 import { keepSize, layerBounds, rotate } from './widget-gestures.ts';
 import type { Metrics, Monitoring } from './model.ts';
@@ -19,9 +19,7 @@ export function roots(layers: Layer[], ids: string[]) {
   return layers.filter(layer => selected.has(layer.id) && !ancestors(layer).some(item => selected.has(item.id)));
 }
 
-export function layerName(layer: Layer) {
-  return layer.name ?? (layer.text?.trim() || kinds[layer.kind]);
-}
+export { layerName } from './widgets.ts';
 
 function branches(layers: Layer[], ids: string[]) {
   const selected = new Set(ids);

@@ -26,7 +26,7 @@ function draft() {
   }});
 }
 
-test('resources match layer types and replacing a font updates both drafts and undo without touching saved cards',()=>{
+test('resources match layer types and replacing a font updates both orientations and undo history without touching saved cards',()=>{
   const font='a'.repeat(64)+'.ttf', replacement='b'.repeat(64)+'.otf', image='c'.repeat(64)+'.svg';
   const art={...widget,layers:[{...title,resource:font},
     {...title,kind:'icon',open:[],id:'logo',resource:image}]};
@@ -37,6 +37,14 @@ test('resources match layer types and replacing a font updates both drafts and u
   const initial=draft();
   for(const dashboard of Object.values(initial.dashboards)) dashboard.pages[0].cards[0].widget=art;
   const history=recordEdit({draft:initial,past:[],future:[]},d=>editCards(d,'portrait',()=>[]));
+  const uses=widgets.resourceUses(history,font);
+  assert.equal(uses.length,2);
+  assert.match(uses[0],/Горизонтально · .*two/);
+  assert.match(uses[1],/История черновика · Вертикально · .*one/);
+  const removed=recordEdit(history,d=>editCards(d,'landscape',()=>[]));
+  assert.equal(widgets.resourceUses(removed,font).filter(place=>place.startsWith('История черновика')).length,2);
+  const undone=travelHistory(widgets.replaceResource(removed,font,replacement),'undo');
+  assert.equal(undone.draft.dashboards.landscape.pages[0].cards[0].widget.layers[0].resource,replacement);
   const updated=widgets.replaceResource(history,font,replacement);
   const restored=travelHistory(updated,'undo').draft;
   for(const dashboard of Object.values(restored.dashboards))

@@ -62,7 +62,7 @@ internal class LocalPanel(
                     val mime = PanelResources.mime(key) ?: return emptyResponse(404, "Not Found")
                     val stream = resources.open(key) ?: return emptyResponse(404, "Not Found")
                     return WebResourceResponse(mime, null, 200, "OK", mapOf(
-                        "Content-Security-Policy" to "default-src 'none'; sandbox",
+                        "Content-Security-Policy" to "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox",
                         "X-Content-Type-Options" to "nosniff", "Cache-Control" to "no-store",
                     ), stream)
                 }

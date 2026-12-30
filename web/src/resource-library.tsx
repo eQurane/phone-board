@@ -1,7 +1,6 @@
-import { useRef, useState } from 'react';
-import type { Draft } from './model';
-import { isFont, isImage, type Layer, type Library, type Resource } from './widgets';
-import { layerName } from './widget-operations';
+import { useMemo, useRef, useState } from 'react';
+import type { DraftHistory } from './model';
+import { isFont, isImage, layerName, resourceUses, type Layer, type Library, type Resource } from './widgets';
 import { useResource } from './resource-view';
 
 const images = '.png,.jpg,.jpeg,.webp,.svg';
@@ -39,6 +38,14 @@ function UploadButton({ upload, accept }: { upload: Upload; accept?: string }) {
   </>;
 }
 
+function ResourceOptions({ items }: { items: Resource[] }) {
+  const counts = new Map<string,number>();
+  for (const {name} of items) counts.set(name, (counts.get(name) ?? 0) + 1);
+  return items.map(({id,name}) => <option key={id} value={id}>
+    {counts.get(name) === 1 ? name : name + ' · ' + id.slice(0,8)}
+  </option>);
+}
+
 export function ResourceField({ layer, resources, upload, update }: {
   layer: Layer; resources: Resource[]; upload: Upload; update: (patch: Partial<Layer>) => void;
 }) {
@@ -49,7 +56,7 @@ export function ResourceField({ layer, resources, upload, update }: {
     <label>{image ? 'Файл изображения' : 'Шрифт'}
       <select value={layer.resource ?? ''} onChange={event => update({resource:event.target.value || undefined})}>
         <option value="" disabled={image}>{image ? 'Выберите файл' : 'Системный'}</option>
-        {options.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        <ResourceOptions items={options} />
       </select>
     </label>
     <UploadButton upload={upload} accept={image ? images : fonts} />
@@ -65,45 +72,37 @@ function Sample({ item }: { item: Resource }) {
   </div>;
 }
 
-function usage(library: Library, draft: Draft, id: string) {
+function usage(library: Library, history: DraftHistory, id: string) {
   const places: string[] = [];
   const describe = (layers: Layer[], name: string) => layers.forEach((layer,i) => {
     if (layer.resource === id) places.push(name + ' · ' + (i + 1) + '. ' + layerName(layer));
   });
   library.widgets.forEach((widget,i) => describe(widget.layers,
     'Виджет ' + (i + 1) + ' · ' + (widget.folder ? widget.folder + ' / ' : '') + widget.name));
-  for (const view of ['portrait','landscape'] as const) {
-    const orientation = view === 'portrait' ? 'Вертикально' : 'Горизонтально';
-    draft.dashboards[view].pages.forEach((page,p) => page.cards.forEach((card,i) => {
-      if (card.widget) describe(card.widget.layers,
-        [orientation, (p + 1) + '. ' + page.name, (i + 1) + '. ' + card.label].join(' · '));
-    }));
-  }
-  return places;
+  return places.concat(resourceUses(history,id));
 }
 
-export function ResourceLibrary({ library, draft, upload, close, remove, busy }: {
-  library: Library; draft: Draft; upload: Upload; close: () => void; busy: boolean;
+export function ResourceLibrary({ library, history, upload, close, remove, busy }: {
+  library: Library; history: DraftHistory; upload: Upload; close: () => void; busy: boolean;
   remove: (id: string, replacement?: string) => Promise<boolean>;
 }) {
   const [selected, select] = useState<Resource>();
   const [replacement, replace] = useState('');
   const items = library.resources ?? [];
+  const uses = useMemo(() => selected ? usage(library,history,selected.id) : [], [library,history,selected]);
   if (selected) {
-    const uses = usage(library,draft,selected.id);
     const options = items.filter(item => item.id !== selected.id && isFont(item.id) === isFont(selected.id));
     return <section className="widget-delete" inert={busy}>
-      <h2>Удалить «{selected.name}»?</h2>
+      <h2>Удалить «{selected.name}»? <small>{selected.id.slice(0,8)}</small></h2>
       <p>Сохранённые публикации останутся без изменений. Панель обновится после «Применить».</p>
       {!!uses.length && <>
         <strong>Места использования · {uses.length}</strong>
         <ul>{uses.map((place,i) => <li key={i}>{place}</li>)}</ul>
         <select aria-label="Заменить на" value={replacement} onChange={event => replace(event.target.value)}>
           <option value="">Выберите замену во всех виджетах</option>
-          {options.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          <ResourceOptions items={options} />
         </select>
-        {!options.length && <p>Загрузите другой файл того же типа для замены.</p>}
-        <UploadButton upload={upload} accept={isFont(selected.id) ? fonts : images} />
+        {!options.length && <p>Нажмите «Отмена» и загрузите в библиотеку другой файл того же типа.</p>}
       </>}
       <footer className="widget-toolbar">
         <button className="button" onClick={() => select(undefined)}>Отмена</button>

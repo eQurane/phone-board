@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { agentClient } from './agent';
-import { isLayout, receiveLayout, type Draft, type MetricDescriptor, type Metrics } from './model';
+import { isLayout, receiveLayout, type Draft, type DraftHistory, type MetricDescriptor, type Metrics } from './model';
 import { duplicateWidget, fromReady, newWidget, planChange, type Library, type Widget } from './widgets';
 import { WidgetView } from './widget-view';
 import { WidgetBuilder } from './widget-builder';
@@ -63,15 +63,15 @@ export function Publications({ client, onClose, commit }: Actions) {
   </dialog>;
 }
 
-export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, onChoose, onAdd, onClose, commit, planSave, replaceFile }: Actions & {
+export function WidgetLibrary({ client, history, catalog, ready, metrics, adding, onChoose, onAdd, onClose, commit, planSave, replaceFile }: Actions & {
   replaceFile: (id: string, key: string) => void;
-  draft: Draft; catalog: MetricDescriptor[]; ready: MetricDescriptor[]; metrics: Metrics | null; adding: boolean;
+  history: DraftHistory; catalog: MetricDescriptor[]; ready: MetricDescriptor[]; metrics: Metrics | null; adding: boolean;
   onChoose: (metric: MetricDescriptor) => void; onAdd: (widget: Widget) => void;
   planSave: (widget: Widget) => Losses & { apply: () => void };
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [library, setLibrary] = useState<Library>();
-  const [resources, showResources] = useState(false);
+  const [resourcesOpen, showResources] = useState(false);
   const [editing, edit] = useState<Widget>();
   const [deleting, remove] = useState<Widget>();
   const [replacement, replace] = useState('');
@@ -85,6 +85,8 @@ export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, 
     client.library().then(setLibrary).catch(e => setError(e.message));
   }, [client]);
 
+  const draft = history.draft;
+  if (!draft) return null;
   const widgets = library?.widgets ?? [];
   const folders = [...new Set(widgets.flatMap(w => w.folder ? [w.folder] : []))];
   const counts = new Map<string, number>();
@@ -94,36 +96,33 @@ export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, 
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
   }
-  async function upload(files: File[]) {
-    if (busy || !library) return;
+  async function changeLibrary(change: (current: Library) => Promise<void>) {
+    if (busy || !library) return false;
     setBusy(true);
     setError('');
-    let current = library;
     try {
+      await change(library);
+      return true;
+    } catch (e) { setError(String(e)); return false; }
+    finally { setBusy(false); }
+  }
+  function upload(files: File[]) {
+    void changeLibrary(async current => {
       for (const file of files) {
         await verifyFile(file);
         current = await client.upload(file,current.revision);
         setLibrary(current);
       }
-    } catch (e) { setError(String(e)); }
-    finally { setBusy(false); }
+    });
   }
-  async function removeFile(id: string, key?: string) {
-    if (busy || !library) return false;
-    setBusy(true);
-    setError('');
-    try {
-      setLibrary(await client.removeResource(library.revision,id,key));
+  function removeFile(id: string, key?: string) {
+    return changeLibrary(async current => {
+      setLibrary(await client.removeResource(current.revision,id,key));
       if (key) replaceFile(id,key);
-      return true;
-    } catch (e) { setError(String(e)); return false; }
-    finally { setBusy(false); }
+    });
   }
-  async function write(next: Library, apply?: () => void) {
-    if (busy) return;
-    setBusy(true);
-    setError('');
-    try {
+  function write(next: Library, apply?: () => void) {
+    return changeLibrary(async () => {
       setLibrary(await client.saveLibrary(next));
       if (apply) {
         apply();
@@ -132,8 +131,7 @@ export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, 
         setFilter('mine');
         search('');
       }
-    } catch (e) { setError(String(e)); }
-    finally { setBusy(false); }
+    });
   }
   function save(widget: Widget) {
     if (!library) return;
@@ -170,12 +168,12 @@ export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, 
   return <dialog ref={ref} className={'widget-dialog' + (editing ? ' fullscreen' : '')} aria-label="Библиотека виджетов"
     onClose={e => { if (e.target === e.currentTarget) onClose(); }} onCancel={e => {
       if (e.target !== e.currentTarget) return;
-      if (editing || deleting || resources || busy) e.preventDefault();
-      if (!busy && resources) showResources(false);
+      if (editing || deleting || resourcesOpen || busy) e.preventDefault();
+      if (!busy && resourcesOpen) showResources(false);
       if (!busy && deleting) remove(undefined);
     }}>
     {error && <div className="notice error-notice" role="alert">{error}</div>}
-    {resources && library ? <ResourceLibrary {...{library,draft,upload,busy}} remove={removeFile} close={() => showResources(false)} />
+    {resourcesOpen && library ? <ResourceLibrary {...{library,history,upload,busy}} remove={removeFile} close={() => showResources(false)} />
     : editing ? <WidgetBuilder initial={editing} catalog={catalog} metrics={metrics} monitoring={draft.monitoring}
       resources={library?.resources ?? []} upload={upload}
       count={counts.get(editing.id) ?? 0} folders={folders} onSave={save} busy={busy} onBack={() => { edit(undefined); setError(''); }} />

@@ -330,7 +330,7 @@ async fn publish(State(app): State<App>, Json(mut layout): Json<Layout>) -> Repl
     }
     layout.version += 1;
     if layout
-        .resources(false)
+        .all_resources()
         .collect::<std::collections::HashSet<_>>()
         .iter()
         .any(|id| !app.resources.join(id).is_file())
@@ -544,7 +544,7 @@ async fn panel_resource(
     {
         let mut s = app.data.lock().await;
         check_panel(&mut s, &hash, &headers)?;
-        if !s.layout.resources(true).any(|key| key == id) {
+        if !s.layout.visible_resources().any(|key| key == id) {
             return Err(MISSING);
         }
     }

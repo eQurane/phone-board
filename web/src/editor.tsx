@@ -550,7 +550,7 @@ function Editor() {
       links={countPageLinks(pages, deletingPage.id)} onRemove={confirmRemovePage} onClose={() => setRemovePageId(undefined)} />}
     {copyingPage && <CopyPageDialog page={copyingPage} target={copyTarget} destinationPages={copyDestinationPages}
       onCopy={confirmCopyPage} onClose={() => setCopyPageId(undefined)} />}
-    {draft && (picker?.mode === 'add' || picker?.mode === 'library') && <WidgetLibrary client={client} draft={draft}
+    {draft && (picker?.mode === 'add' || picker?.mode === 'library') && <WidgetLibrary client={client} history={history}
       replaceFile={(id,key) => setHistory(current => replaceResource(current,id,key))}
       planSave={widget => {
         const plan = planWidgetSave(history,widget);

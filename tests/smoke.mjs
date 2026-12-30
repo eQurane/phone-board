@@ -3,7 +3,8 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash, randomBytes } from 'node:crypto';
 import { request } from 'node:https';
-import { mkdtemp, unlink, rmdir, readdir, readFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile } from 'node:fs/promises';
+import { cleanProfile } from './test-profile.cjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -806,9 +807,5 @@ try{
 }finally{
   socket?.terminate();
   await stop();
-  const folder=join(dir,'resources');
-  for(const file of await readdir(folder).catch(()=>[])) await unlink(join(folder,file));
-  await rmdir(folder).catch(()=>{});
-  await unlink(join(dir,'profile.db')).catch(()=>{});
-  await rmdir(dir).catch(()=>{});
+  await cleanProfile(dir);
 }

@@ -6,11 +6,17 @@ use std::{fs, io, path::Path};
 
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 
-impl super::Layout {
-    pub fn resources(&self, visible_only: bool) -> impl Iterator<Item = &str> {
+impl Layout {
+    pub fn all_resources(&self) -> impl Iterator<Item = &str> {
         self.all_cards()
             .filter_map(|card| card.widget.as_ref())
-            .flat_map(move |widget| widget.resources(visible_only))
+            .flat_map(|widget| widget.all_resources())
+    }
+
+    pub fn visible_resources(&self) -> impl Iterator<Item = &str> {
+        self.all_cards()
+            .filter_map(|card| card.widget.as_ref())
+            .flat_map(|widget| widget.visible_resources())
     }
 }
 
@@ -97,7 +103,7 @@ pub fn collect(db: &Connection, folder: &Path) -> anyhow::Result<()> {
     let mut rows = query.query([])?;
     while let Some(row) = rows.next()? {
         let snapshot = Layout::from_storage(row.get_ref(0)?.as_str()?)?;
-        for key in snapshot.resources(false) {
+        for key in snapshot.all_resources() {
             candidates.remove(key);
         }
         if candidates.is_empty() {

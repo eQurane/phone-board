@@ -36,11 +36,54 @@ export function isImage(kind: Kind) {
   return kind === 'image' || kind === 'icon';
 }
 
-export function replaceResource(history: DraftHistory, id: string, replacement: string): DraftHistory {
+// Keep page undo/redo in sync without modifying the saved publications.
+function mapDraftHistory(history: DraftHistory, update: (draft: Draft) => Draft): DraftHistory {
   const revised = new Map<Draft, Draft>();
   function sync(draft: Draft) {
     const known = revised.get(draft);
     if (known) return known;
+    const updated = update(draft);
+    revised.set(draft,updated);
+    return updated;
+  }
+  const edit = (entry: DraftHistory['past'][number]) =>
+    ({ ...entry, before:sync(entry.before), after:sync(entry.after) });
+  return { ...history, draft:history.draft && sync(history.draft), past:history.past.map(edit), future:history.future.map(edit) };
+}
+
+export function layerName(layer: Layer) {
+  return layer.name ?? (layer.text?.trim() || kinds[layer.kind]);
+}
+
+export function resourceUses(history: DraftHistory, id: string) {
+  const places = new Map<string,string>();
+  const seen = new Set<Draft>();
+  function visit(draft: Draft) {
+    if (seen.has(draft)) return;
+    seen.add(draft);
+    const prefix = draft === history.draft ? '' : 'История черновика · ';
+    for (const view of ['portrait','landscape'] as const) {
+      const orientation = view === 'portrait' ? 'Вертикально' : 'Горизонтально';
+      draft.dashboards[view].pages.forEach((page,p) => page.cards.forEach((card,i) => {
+        card.widget?.layers.forEach((layer,j) => {
+          const key = card.id + ':' + layer.id;
+          if (layer.resource !== id || places.has(key)) return;
+          places.set(key, prefix + [orientation, (p + 1) + '. ' + page.name, (i + 1) + '. ' + card.label,
+            'слой ' + (j + 1) + ' · ' + layerName(layer)].join(' · '));
+        });
+      }));
+    }
+  }
+  if (history.draft) visit(history.draft);
+  for (const entry of [...history.past,...history.future]) {
+    visit(entry.before);
+    visit(entry.after);
+  }
+  return [...places.values()];
+}
+
+export function replaceResource(history: DraftHistory, id: string, replacement: string): DraftHistory {
+  return mapDraftHistory(history, draft => {
     let updated = draft;
     for (const view of ['portrait','landscape'] as const) {
       for (const page of draft.dashboards[view].pages) {
@@ -52,12 +95,8 @@ export function replaceResource(history: DraftHistory, id: string, replacement: 
         }), page.id);
       }
     }
-    revised.set(draft,updated);
     return updated;
-  }
-  const edit = (entry: DraftHistory['past'][number]) =>
-    ({ ...entry, before:sync(entry.before), after:sync(entry.after) });
-  return { ...history, draft:history.draft && sync(history.draft), past:history.past.map(edit), future:history.future.map(edit) };
+  });
 }
 
 // A lock protects its descendants, and also the containers that could transform
@@ -145,25 +184,18 @@ export function planChange(initial: Draft, id: string, widget?: Widget) {
 // A page undo can restore an entire page. Keep linked cards current on both sides
 // of the edit, without adding a page action or modifying its saved publication.
 export function planWidgetSave(history: DraftHistory, widget: Widget) {
-  const updated = new Map<Draft, Draft>();
   const removed: ReturnType<typeof planChange>['removed'] = [];
   const seen = new Set<string>();
   const sync = (draft: Draft) => {
-    const known = updated.get(draft);
-    if (known) return known;
     const plan = planChange(draft,widget.id,widget);
     for (const loss of plan.removed) {
       if (seen.has(loss.id)) continue;
       seen.add(loss.id);
       removed.push(draft === history.draft ? loss : {...loss, place:'История черновика · ' + loss.place});
     }
-    updated.set(draft,plan.draft);
     return plan.draft;
   };
-  const edit = (entry: DraftHistory['past'][number]) =>
-    ({ ...entry, before:sync(entry.before), after:sync(entry.after) });
-  return { removed, history:{ ...history, draft:history.draft && sync(history.draft),
-    past:history.past.map(edit), future:history.future.map(edit) } };
+  return { removed, history:mapDraftHistory(history,sync) };
 }
 
 export function parameters(kind: Kind): Parameter[] {
