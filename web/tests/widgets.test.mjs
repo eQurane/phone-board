@@ -31,7 +31,8 @@ test('saving in both orientations removes only withdrawn overrides and leaves pu
   const updated={...widget,layers:[{...title,color:'#123456',open:['text']}]};
   const change=widgets.planChange(initial,widget.id,updated);
   assert.equal(change.uses.length,2);
-  assert.deepEqual(change.removed,[{place:'Вертикально · one · 1. Датчик',layer:1,field:'color'}]);
+  const cardId = initial.dashboards.portrait.pages[0].cards[0].id;
+  assert.deepEqual(change.removed,[{id:cardId + ':title:color',place:'Вертикально · one · 1. Датчик',layer:1,field:'color'}]);
   const next=recordEdit({draft:initial,past:[],future:[]},()=>change.draft).draft;
   assert.ok(isDirty(next));
   const layout=layoutForPublication(next);
@@ -41,6 +42,23 @@ test('saving in both orientations removes only withdrawn overrides and leaves pu
   assert.equal(widgets.resolveLayer(card.widget.layers[0],card.overrides).text,'Мой GPU');
   assert.equal(layout.dashboards.landscape.pages[0].cards[0].widget.layers[0].color,'#123456');
   assert.equal(initial.saved.dashboards.portrait.pages[0].cards[0].widget.layers[0].color,'#eeeeee');
+});
+
+test('override warnings distinguish cards on identically named pages and deduplicate page history', () => {
+  const initial = draft();
+  const pages = initial.dashboards.portrait.pages;
+  const other = { ...widgets.widgetCard(widget), overrides: { 'title:color': '#0000ff' } };
+  pages.push({ ...page('another', [other]), name: pages[0].name });
+  assert.ok(isLayout(layoutForPublication(initial)));
+  const history = recordEdit({ draft: initial, past: [], future: [] }, current =>
+    editCards(current, 'portrait', cards => cards.map(card => ({ ...card, label: 'Renamed' })), 'one'));
+  const updated = { ...widget, layers: [{ ...title, open: ['text'] }] };
+  const plan = widgets.planWidgetSave(history, updated);
+  assert.equal(plan.removed.length, 2);
+  assert.ok(plan.removed.every(loss => !loss.place.includes('История')));
+  assert.equal(new Set(plan.removed.map(loss => loss.place)).size, 2);
+  const current = widgets.planWidgetSave({ draft: initial, past: [], future: [] }, updated);
+  assert.equal(new Set(current.removed.map(loss => loss.place)).size, 2);
 });
 
 test('withdrawing a parameter warns about overrides recoverable only through page undo',()=>{

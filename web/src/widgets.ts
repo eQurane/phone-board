@@ -81,13 +81,16 @@ export function resolveLayer(layer: Layer, overrides?: Overrides): Layer {
 export function planChange(initial: Draft, id: string, widget?: Widget) {
   const exposed = new Set(widget?.layers.flatMap(layer => layer.open.map(key => parameterKey(layer, key))));
   const uses: string[] = [];
-  const removed: { place: string; layer: number; field: Parameter }[] = [];
+  const removed: { id: string; place: string; layer: number; field: Parameter }[] = [];
   let draft = initial;
   for (const view of ['portrait', 'landscape'] as const) {
-    for (const page of initial.dashboards[view].pages) {
+    const pages = initial.dashboards[view].pages;
+    for (const [pageIndex, page] of pages.entries()) {
+      const pageName = pages.some(other => other !== page && other.name === page.name)
+        ? page.name + ' (стр. ' + (pageIndex + 1) + ')' : page.name;
       draft = editCards(draft, view, cards => cards.flatMap((card, index) => {
         if (card.widget?.id !== id) return card;
-        const place = [view === 'portrait' ? 'Вертикально' : 'Горизонтально', page.name, (index + 1) + '. ' + card.label].join(' · ');
+        const place = [view === 'portrait' ? 'Вертикально' : 'Горизонтально', pageName, (index + 1) + '. ' + card.label].join(' · ');
         uses.push(place);
         if (!widget) return [];
         const overrides = { ...card.overrides };
@@ -95,7 +98,7 @@ export function planChange(initial: Draft, id: string, widget?: Widget) {
           for (const field of layer.open) {
             const key = parameterKey(layer, field);
             if (Object.hasOwn(overrides, key) && !exposed.has(key)) {
-              removed.push({ place, layer: i + 1, field });
+              removed.push({ id: card.id + ':' + key, place, layer: i + 1, field });
               delete overrides[key];
             }
           }
@@ -118,9 +121,8 @@ export function planWidgetSave(history: DraftHistory, widget: Widget) {
     if (known) return known;
     const plan = planChange(draft,widget.id,widget);
     for (const loss of plan.removed) {
-      const key = JSON.stringify(loss);
-      if (seen.has(key)) continue;
-      seen.add(key);
+      if (seen.has(loss.id)) continue;
+      seen.add(loss.id);
       removed.push(draft === history.draft ? loss : {...loss, place:'История черновика · ' + loss.place});
     }
     updated.set(draft,plan.draft);

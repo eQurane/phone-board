@@ -129,19 +129,31 @@ export function layoutWidget(widget: Widget, width?: number, height?: number, me
         return share === undefined ? node : place(layer, row ? share : across, row ? across : share);
       });
     }
-    const lines = wrapLines(natural, main, gap, wrapAt, limit !== undefined).map(line => sizeLine(line));
-    const thickness = crossSize === undefined
-      ? lines.map(line => line.reduce((largest, { layer }) => Math.max(largest, layer[cross]), 0))
-      : lines.length === 1 ? [crossSize]
-      : distribute(lines.map(line => crossLimits(line, cross)), crossSize - gaps(gap, lines.length));
+    let groups = wrapLines(natural, main, gap, wrapAt, limit !== undefined);
+    let lines: LayoutNode[][];
+    let thickness: number[];
+    while (true) {
+      lines = groups.map(line => sizeLine(line));
+      thickness = crossSize === undefined
+        ? lines.map(line => line.reduce((largest, { layer }) => Math.max(largest, layer[cross]), 0))
+        : lines.length === 1 ? [crossSize]
+        : distribute(lines.map(line => crossLimits(line, cross)), crossSize - gaps(gap, lines.length));
+      if (crossSize === undefined) break;
+      lines = lines.map((line, index) => line.some(node => sizeMode(node.layer, cross) === 'fill')
+        ? sizeLine(line, thickness[index]) : line);
+      if (wrapAt === undefined) break;
+      // A nested wrap can increase a child's main size once its cross size is known.
+      // Split overflowing lines only. Each retry adds a break, so it must terminate.
+      const split = lines.flatMap(line => wrapLines(line, main, gap, wrapAt, limit !== undefined));
+      if (split.length === groups.length) break;
+      groups = split;
+    }
     const crossSlack = crossSize === undefined ? 0
       : crossSize - thickness.reduce((sum, size) => sum + size, gaps(gap, lines.length));
     const lineSpacing = spacing(crossAlign, gap, crossSlack, lines.length);
     let crossStart = align(crossAlign, crossSlack);
-    return lines.flatMap((line, index) => {
+    return lines.flatMap((nodes, index) => {
       const size = thickness[index];
-      const nodes = crossSize !== undefined && line.some(node => sizeMode(node.layer,cross) === 'fill')
-        ? sizeLine(line,size) : line;
       const occupied = nodes.reduce((sum, { layer }) => sum + layer[main], gaps(gap, nodes.length));
       const slack = limit === undefined ? 0 : limit - occupied;
       const itemSpacing = spacing(mainAlign, gap, slack, nodes.length);

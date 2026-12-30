@@ -1,6 +1,6 @@
 import { isContainer, kinds, layerIndex, type Layer, type Widget } from './widgets.ts';
 import { layoutWidget, worldLayers } from './widget-layout.ts';
-import { layerBounds, rotate } from './widget-gestures.ts';
+import { keepSize, layerBounds, rotate } from './widget-gestures.ts';
 import type { Metrics, Monitoring } from './model.ts';
 
 export const arrangementMinimum = {
@@ -76,16 +76,6 @@ function positions(widget: Widget, { metrics, monitoring }: Data = {}) {
   if (visible.length === widget.layers.length) return new Map(visible.map(layer => [layer.id, layer]));
   const withoutHiding = { ...widget, layers: widget.layers.map(layer => layer.hidden ? { ...layer, hidden: false } : layer) };
   return new Map([...layout(withoutHiding), ...visible].map(layer => [layer.id, layer]));
-}
-
-// A free layer fills from its offset to the far edge. When changing the
-// reference frame, keep the measured size instead of stretching it again.
-function keepSize(layer: Layer, rendered: Layer, width = true, height = true): Layer {
-  const dimension = (n: number) => Math.max(1, Math.min(8192, Math.round(n)));
-  return { ...layer,
-    ...(width && layer.widthMode === 'fill' && { widthMode:'fixed' as const, w:dimension(rendered.w) }),
-    ...(height && layer.heightMode === 'fill' && { heightMode:'fixed' as const, h:dimension(rendered.h) }),
-  };
 }
 
 function relativeTo(layer: Layer, rendered: Layer, parent?: Layer): Layer {

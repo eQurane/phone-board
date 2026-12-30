@@ -32,6 +32,29 @@ test('a nested row wraps at the assigned width before a column shares the remain
   assert.deepEqual(geometry(layoutWidget(design)).at(-1),['rest',0,40,40,60]);
 });
 
+test('a wrapping parent starts a new column after a nested row grows taller', () => {
+  const design = widget([
+    layer('col', { kind: 'column', w: 140, h: 60, wrap: true, clip: true }),
+    layer('row', { kind: 'row', parent: 'col', widthMode: 'fill', heightMode: 'hug', wrap: true }),
+    layer('a', { parent: 'row', w: 75 }), layer('b', { parent: 'row', w: 75 }),
+    layer('footer', { parent: 'col', w: 60, h: 40 }),
+  ]);
+  assert.deepEqual(geometry(layoutWidget(design)), [
+    ['col', 0, 0, 140, 60], ['row', 0, 0, 80, 40],
+    ['a', 0, 0, 75, 20], ['b', 0, 20, 75, 20], ['footer', 80, 0, 60, 40],
+  ]);
+});
+
+test('a wrapping row remeasures nested columns after each split', () => {
+  const design = widget([
+    layer('row', { kind: 'row', w: 60, h: 140, wrap: true }),
+    layer('col', { kind: 'column', parent: 'row', heightMode: 'fill', widthMode: 'hug', wrap: true, h: 140 }),
+    layer('a', { parent: 'col', w: 20, h: 75 }), layer('b', { parent: 'col', w: 20, h: 75 }),
+    layer('end', { parent: 'row', w: 40, h: 60 }),
+  ]);
+  assert.deepEqual(geometry(layoutWidget(design)).at(-1), ['end', 0, 80, 40, 60]);
+});
+
 test('Fit and Stretch scale the same composition while Responsive lays out within the card', () => {
   const design = widget([layer('frame', { kind: 'group', x: 10, y: 5, widthMode: 'fill', heightMode: 'fill' })]);
   const wide = { ...design, mode: 'stretch' };

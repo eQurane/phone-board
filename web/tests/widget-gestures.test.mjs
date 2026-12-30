@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as gestures from '../src/widget-gestures.ts';
+import { layoutWidget, worldLayers } from '../src/widget-layout.ts';
 
 const { canvasPoint, zoomAt } = gestures;
 const layer = (id, x, y, w, h, extra = {}) => ({ id, kind: 'rect', color: '#87e9c7', open: [], x, y, w, h, ...extra });
@@ -54,6 +55,21 @@ test('rotating two selected elements turns their centers around the common pivot
   assert.deepEqual(next.layers, [
     { ...left, x: 30, y: -10, rotation: 90 }, { ...right, x: 30, y: 30, rotation: 90 },
   ]);
+});
+
+test('group rotation preserves measured dimensions and spacing of fill layers', () => {
+  const initial = { ...widget(
+    layer('top', 100, 60, 30, 20, { widthMode: 'fill' }),
+    layer('bottom', 100, 120, 100, 20),
+  ), width: 200 };
+  const layout = layoutWidget(initial);
+  const rotated = gestures.transformLayers(initial, layout, worldLayers(layout), ['top', 'bottom'], {
+    type: 'rotate', pivot: { x: 150, y: 100 }, angle: 90,
+  });
+  const [top, bottom] = layoutWidget(rotated);
+  assert.deepEqual([top.w, bottom.w], [100, 100]);
+  assert.deepEqual(gestures.center(top), { x: 180, y: 100 });
+  assert.deepEqual(gestures.center(bottom), { x: 120, y: 100 });
 });
 
 test('dragging snaps to matching centers and to the hidden grid independently', () => {

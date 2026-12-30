@@ -53,6 +53,16 @@ function constrain(value: number, min: number, max: number) {
   return Math.max(min, Math.min(value, max));
 }
 
+// A free layer fills from its offset to the far edge. Preserve the measured
+// size on axes whose offset changes during a rigid transform.
+export function keepSize(layer: Layer, rendered: Layer, width = true, height = true): Layer {
+  const dimension = (n: number) => constrain(Math.round(n), 1, 8192);
+  return { ...layer,
+    ...(width && layer.widthMode === 'fill' && { widthMode: 'fixed' as const, w: dimension(rendered.w) }),
+    ...(height && layer.heightMode === 'fill' && { heightMode: 'fixed' as const, h: dimension(rendered.h) }),
+  };
+}
+
 function scaledSize(layer: Layer, w: number, h: number, sx: number, sy: number, rotation: number) {
   const width = rotate({ x: 1, y: 0 }, rotation);
   const height = rotate({ x: 0, y: 1 }, rotation);
@@ -179,8 +189,9 @@ export function transformLayers(widget: Widget, layout: Layer[], world: Layer[],
     const delta = rotate(movement, -parentAngle);
     const x = flows ? layer.x : layer.x + Math.round(delta.x);
     const y = flows ? layer.y : layer.y + Math.round(delta.y);
-    return x === layer.x && y === layer.y && rotation === layer.rotation ? layer :
-      { ...layer, x, y, ...(rotation !== layer.rotation && { rotation }) };
+    if (x === layer.x && y === layer.y && rotation === layer.rotation) return layer;
+    const sized = transform.type === 'rotate' ? keepSize(layer, actual, x !== layer.x, y !== layer.y) : layer;
+    return { ...sized, x, y, ...(rotation !== layer.rotation && { rotation }) };
   });
   if (transform.type === 'resize') layers = scaleGroupContents(layers, widget.layers, calculated);
   return layers.every((layer, index) => layer === widget.layers[index]) ? widget : { ...widget, layers };
