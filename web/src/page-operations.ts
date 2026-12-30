@@ -42,6 +42,9 @@ export function clonePage(source: Page, id: string, cardId: (card: Card) => stri
     const nextCardId = cardId(card);
     copiedIds.set(card.id, nextCardId);
     card.id = nextCardId;
+    for (const layer of card.widget?.layers ?? []) {
+      if (layer.targetPageId === source.id) layer.targetPageId = id;
+    }
     if (card.navigation?.action === 'page' && card.navigation.targetPageId === source.id) {
       card.navigation.targetPageId = id;
     }
@@ -97,13 +100,14 @@ export function addPage(draft: Draft, view: ViewOrientation, id: string): Draft 
 
 export type PageLinkResolution = { type: 'delete' } | { type: 'redirect'; targetPageId: string };
 
-function linksToPage(card: Card, id: string): boolean {
-  return card.navigation?.action === 'page' && card.navigation.targetPageId === id;
+function linksToPage(card: Card, id: string): number {
+  return Number(card.navigation?.targetPageId === id)
+    + (card.widget?.layers.filter(layer=>layer.targetPageId === id).length ?? 0);
 }
 
 export function countPageLinks(pages: readonly Page[], targetPageId: string): number {
   return pages.reduce((total, page) => page.id === targetPageId ? total
-    : total + page.cards.filter(card => linksToPage(card, targetPageId)).length, 0);
+    : total + page.cards.reduce((sum,card)=>sum + linksToPage(card,targetPageId),0), 0);
 }
 
 export function removePage(draft: Draft, view: ViewOrientation, id: string, resolution?: PageLinkResolution): Draft {
@@ -115,12 +119,19 @@ export function removePage(draft: Draft, view: ViewOrientation, id: string, reso
 
   return editDashboard(draft, view, remaining.map(page => {
     if (!page.cards.some(card => linksToPage(card, id))) return page;
-    if (resolution.type === 'redirect') {
-      const cards = page.cards.map(card => card.navigation && linksToPage(card, id)
-        ? { ...card, navigation: { ...card.navigation, targetPageId: resolution.targetPageId } } : card);
-      return { ...page, cards };
-    }
-    const cards = page.cards.filter(card => !linksToPage(card, id));
+    const cards = page.cards.flatMap((card): Card[] => {
+      if (!linksToPage(card,id)) return [card];
+      if (!card.widget) return resolution.type === 'delete' ? []
+        : [{...card,navigation:{...card.navigation!,targetPageId:resolution.targetPageId}}];
+      const overrides = {...card.overrides};
+      const layers = card.widget.layers.flatMap(layer => {
+        if (layer.targetPageId !== id) return [layer];
+        if (resolution.type === 'redirect') return [{...layer,targetPageId:resolution.targetPageId}];
+        for (const field of layer.open) delete overrides[layer.id + ':' + field];
+        return [];
+      });
+      return [{...card,widget:{...card.widget,layers},overrides:Object.keys(overrides).length ? overrides : undefined}];
+    });
     const responsiveOrder = page.responsiveOrder?.filter(cardId => cards.some(card => card.id === cardId));
     return { ...page, cards, ...(responsiveOrder && { responsiveOrder }) };
   }));

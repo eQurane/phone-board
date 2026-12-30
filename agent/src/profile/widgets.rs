@@ -182,10 +182,12 @@ impl Layer {
             self.target_page_id.is_none()
         }) && self.step.is_none_or(|step| {
             matches!(action, Some("volumeUp" | "volumeDown")) && (1..=100).contains(&step)
-        }) && self
-            .app
-            .as_deref()
-            .is_none_or(|name| self.mixer() && valid_process(name))
+        }) && self.app.as_deref().is_none_or(|name| {
+            self.mixer()
+                && valid_process(name)
+                && name.len() > 4
+                && name.to_ascii_lowercase().ends_with(".exe")
+        })
     }
 
     pub fn mixer(&self) -> bool {
@@ -206,8 +208,8 @@ impl Layer {
         )
     }
 
-    pub fn cover(&self) -> bool {
-        self.kind == "cover"
+    pub fn kind(&self) -> &str {
+        &self.kind
     }
 
     pub fn discord(&self) -> Option<&'static str> {
@@ -315,6 +317,13 @@ impl Layer {
 }
 
 impl Widget {
+    pub fn valid_pages(&self, pages: &[super::Page]) -> bool {
+        self.layers
+            .iter()
+            .filter_map(|layer| layer.target_page_id.as_ref())
+            .all(|id| pages.iter().any(|page| page.id == *id))
+    }
+
     pub fn visible_layers(&self) -> impl Iterator<Item = &Layer> {
         let index = self.layer_index();
         self.layers

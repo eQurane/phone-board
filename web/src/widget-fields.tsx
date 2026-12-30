@@ -1,7 +1,7 @@
 import type { Card, MetricDescriptor } from './model';
 import { useContext } from 'react';
 import { WidgetContext } from './widget-controls';
-import { actions, audioLayer, isContainer, isRanking, kinds, parameterKey, parameters, rankSource, resolveLayer, sourceParts, watchSource,
+import { actions, audioApp, audioLayer, isContainer, isRanking, kinds, parameterKey, parameters, rankSource, resolveLayer, sourceParts, watchSource,
   type Layer, type Overrides, type Parameter } from './widgets';
 
 export const names = { text: 'Заголовок', color: 'Цвет', source: 'Источник', precision: 'Точность', unit: 'Единицы' };
@@ -101,7 +101,7 @@ export function LayerProperties({ layer, catalog, update, inFlow, pages }: {
 }) {
   const thresholds = layer.thresholds ?? [];
   const {media} = useContext(WidgetContext);
-  const apps = [...new Set(media?.mixer?.apps.map(app => app.label))];
+  const apps = [...new Set(media?.mixer?.apps.map(app => app.label).filter(audioApp))];
   const {action} = layer;
   const numeric = !sourceParts(layer.source).text;
   const container = isContainer(layer.kind);
@@ -121,7 +121,7 @@ export function LayerProperties({ layer, catalog, update, inFlow, pages }: {
           {!pages.some(p=>p.id === layer.targetPageId) && <option value={layer.targetPageId}>Страница удалена</option>}
           {pages.map(page=><option key={page.id} value={page.id}>{page.name}</option>)}
         </select></label>
-        <small>Переход доступен в ориентации выбранной страницы.</small>
+        <small>В другой ориентации кнопка откроет следующую страницу.</small>
       </>}
       <label>Текст кнопки<input value={layer.text ?? ''} placeholder={actions[action!]}
         onChange={e=>update({text:e.target.value || undefined})} /></label>
@@ -135,6 +135,7 @@ export function LayerProperties({ layer, catalog, update, inFlow, pages }: {
         <label>Имя EXE<input list="mixer-apps" value={layer.app} maxLength={80} placeholder="Player.exe"
           onChange={e => update({app:e.target.value})} /></label>
         <datalist id="mixer-apps">{apps.map(name => <option key={name} value={name} />)}</datalist>
+        {!audioApp(layer.app) && <small>Введите имя файла с расширением .exe</small>}
         <small>Для управления нужен один сеанс приложения на текущем выходе.</small>
       </>}
       {(action === 'volumeUp' || action === 'volumeDown') &&

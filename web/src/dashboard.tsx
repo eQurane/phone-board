@@ -10,7 +10,7 @@ import { MediaCard, type MediaControls } from './media-cards';
 import { isDiscordMetric, type DiscordPanelCommand, type DiscordPanelState } from './discord';
 import { DiscordCard } from './discord-widget';
 import {
-  defaultMonitoring, formatMetricNumber, isMediaMetric, legacyCatalog, metricKey, monitoringRule, readingFor, sameRect,
+  defaultMonitoring, formatMetricNumber, isMediaMetric, usesDiscord, legacyCatalog, metricKey, monitoringRule, readingFor, sameRect,
   type Card, type MediaState, type MetricDescriptor, type Metrics, type Monitoring, type Rect,
 } from './model';
 import { defaultWorkspace, pageBackgroundCss, type DashboardWorkspace, type PageAppearance } from './page-appearance';
@@ -60,7 +60,7 @@ export function Dashboard({ cards, metrics, media = null, mediaControls, selecte
   } as CSSProperties;
   const publishedKeys = published && new Set(published.map(metricKey));
   const publishedCharts = published && new Set(published.filter(card => card.chart).map(metricKey));
-  const hasDiscord = cards.some(card => isDiscordMetric(card.metric));
+  const hasDiscord = cards.some(usesDiscord);
   const live = !!(metrics || media || (hasDiscord && !discordDemo && discord));
   const positioned = cards.length > 0 && cards.every((card): card is Card & { rect: Rect } => !!card.rect);
   const responsive = canvas.mode === 'responsive';

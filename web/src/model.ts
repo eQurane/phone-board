@@ -11,7 +11,7 @@ import {
 import { defaultDashboardTransition, isDashboardTransition, type DashboardTransition } from './transition-settings.ts';
 import { isDiscordMetric, isDiscordPanelState, validDiscordParts, type DiscordPanelCommand, type DiscordPanelState, type DiscordPart } from './discord.ts';
 
-import { validWidget, type Widget, type Overrides } from './widgets.ts';
+import { audioLayer, playerLayer, validWidget, type Widget, type Overrides } from './widgets.ts';
 
 export type Metric = string;
 export const watchedProcessMetric = 'process.watch';
@@ -105,6 +105,7 @@ export type Metrics = {
   values?: Record<string, MetricReading>;
 };
 export type MediaPlayer = {
+  playbackKnown?: boolean;
   cover?: string | null;
   id: string;
   title: string;
@@ -114,7 +115,7 @@ export type MediaPlayer = {
   durationMs: number;
   controls: string[];
 };
-export type MixerChannel = { id: string; label: string; volume: number; muted: boolean };
+export type MixerChannel = { id: string; label: string; volume: number; muted: boolean; ambiguous?:boolean };
 export type MediaState = { player: MediaPlayer | null; mixer: { master: MixerChannel; apps: MixerChannel[] } | null };
 export type MediaAction = 'play' | 'pause' | 'previous' | 'next' | 'seek' | 'volume' | 'mute';
 export type MediaCommand = { action: MediaAction | 'volumeUp' | 'volumeDown' | 'unmute'; target: string; value?: number; button?: string };
@@ -177,6 +178,10 @@ export const legacyCatalog: MetricDescriptor[] = [
 
 export function isMediaMetric(metric: Metric): metric is MediaMetric {
   return mediaMetrics.some(item => item === metric);
+}
+
+export function usesMedia(card:Card) {
+  return isMediaMetric(card.metric) || !!card.widget?.layers.some(l => playerLayer(l) || audioLayer(l));
 }
 
 export function isMonitoredMetric(metric: Metric): boolean {
@@ -368,7 +373,7 @@ function isCardList(cards: unknown, ids: Set<string>, pageIds?: ReadonlySet<stri
     if (!isObject(card) || !isId(card.id) || ids.has(card.id)) return false;
     if (!isLabel(card.label, 32)) return false;
     if (!isMetric(card.metric) || !isColor(card.color) || typeof card.bar !== 'boolean') return false;
-    if (card.metric === 'widget' ? card.bar || card.chart || !validWidget(card.widget, card.overrides)
+    if (card.metric === 'widget' ? card.bar || card.chart || !validWidget(card.widget, card.overrides,pageIds)
       : card.widget !== undefined || card.overrides !== undefined) return false;
     if (card.metric.startsWith('media.') && !isMediaMetric(card.metric)) return false;
     if (card.metric.startsWith('discord.') && !isDiscordMetric(card.metric)) return false;

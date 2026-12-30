@@ -280,6 +280,33 @@ fn panel_snapshot_tracks_controls_separately_from_speech_and_latency() {
 }
 
 #[test]
+fn widget_voice_requires_a_fresh_toggle_and_a_channel_to_leave() {
+    let mut voice = widget_voice();
+    voice.mute = Some(false);
+    voice.deaf = Some(true);
+    for (action, value, allowed) in [
+        ("mute", 1, true),
+        ("mute", 0, false),
+        ("deaf", 0, true),
+        ("deaf", 1, false),
+        ("disconnect", 0, true),
+    ] {
+        let cmd = discord_panel::PanelCommand {
+            session: 1,
+            version: 1,
+            card: "call".into(),
+            button: Some("control".into()),
+            revision: 7,
+            action: action.into(),
+            value,
+            target: String::new(),
+        };
+        assert_eq!(voice.panel_action(&cmd).is_some(), allowed);
+        assert!(Voice::default().panel_action(&cmd).is_none());
+    }
+}
+
+#[test]
 fn panel_limits_roster_and_requires_another_current_member() {
     let mut voice = widget_voice();
     let mut channel = voice_channel("20");

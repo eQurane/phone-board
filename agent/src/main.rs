@@ -56,6 +56,7 @@ struct Data {
     background_readings: monitor::Values,
     page_commands: Option<tokio::sync::mpsc::Sender<api::OpenPage>>,
     last_editor: Option<Instant>,
+    media_preview: Option<Instant>,
 }
 impl Data {
     // APK 0.6 retries /layout with exponential backoff up to eight seconds.
@@ -140,6 +141,7 @@ async fn run(headless: bool) -> Result<()> {
             background_readings: Default::default(),
             page_commands: None,
             last_editor: None,
+            media_preview: None,
             adb: if manual {
                 "ADB отключён"
             } else {

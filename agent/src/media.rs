@@ -52,6 +52,13 @@ impl Drop for Apartment {
     }
 }
 
+#[derive(Default)]
+pub struct Sources {
+    pub player: bool,
+    pub mixer: bool,
+    pub cover: bool,
+}
+
 pub struct Media {
     manager: Option<SessionManager>,
     session: Option<(IUnknown, String)>,
@@ -76,25 +83,39 @@ impl Media {
         }
     }
 
-    pub fn snapshot(&mut self, player: bool, mixer: bool, cover: bool) -> Value {
-        let player = player.then(|| self.player_snapshot(cover)).flatten();
-        let mixer = mixer.then(|| self.mixer_snapshot()).flatten();
+    pub fn snapshot(&mut self, sources: Sources) -> Value {
+        let player = sources
+            .player
+            .then(|| self.player_snapshot(sources.cover))
+            .flatten();
+        let mixer = sources.mixer.then(|| self.mixer_snapshot()).flatten();
         json!({"player": player, "mixer": mixer})
     }
 
     pub fn execute(&mut self, action: &str, target: &str, value: Option<u64>) -> bool {
         if PLAYER_ACTIONS.contains(&action) {
-            self.execute_player(action, target, value).unwrap_or(false)
+            self.execute_player(action, target, value, false)
+                .unwrap_or(false)
         } else {
-            self.execute_mixer(action, target, value).unwrap_or(false)
+            self.execute_mixer(action, target, value, None)
+                .unwrap_or(false)
         }
     }
 
-    pub fn execute_button(&mut self, action: &str, target: &str, step: Option<u64>) -> bool {
-        match action {
-            "mute" | "unmute" => self.execute("mute", target, Some(u64::from(action == "mute"))),
-            _ => self.execute(action, target, step),
-        }
+    pub fn execute_button(
+        &mut self,
+        action: &str,
+        target: &str,
+        step: u8,
+        app: Option<&str>,
+    ) -> bool {
+        let (action, value) = match action {
+            "mute" | "unmute" => ("mute", u64::from(action == "mute")),
+            "volumeUp" | "volumeDown" => (action, u64::from(step)),
+            _ => return false,
+        };
+        self.execute_mixer(action, target, Some(value), app)
+            .unwrap_or(false)
     }
 
     fn next_id(&mut self, kind: &str) -> String {
@@ -142,10 +163,10 @@ impl Media {
             None
         };
         let playback = session.GetPlaybackInfo().ok();
-        let playing = playback
+        let status = playback
             .as_ref()
-            .and_then(|info| info.PlaybackStatus().ok())
-            == Some(PlaybackStatus::Playing);
+            .and_then(|info| info.PlaybackStatus().ok());
+        let playing = status == Some(PlaybackStatus::Playing);
         let rate = playback
             .as_ref()
             .and_then(|info| info.PlaybackRate().ok())
@@ -178,6 +199,7 @@ impl Media {
             "title": title.map(|text| bounded_text(&text.to_string_lossy(), 256)).unwrap_or_default(),
             "artist": artist.map(|text| bounded_text(&text.to_string_lossy(), 256)).unwrap_or_default(),
             "playing": playing,
+            "playbackKnown": status.is_some(),
             "cover": cover,
             "positionMs": position.unwrap_or(0),
             "durationMs": timeline.as_ref().map_or(0, Timeline::duration_ms),
@@ -185,12 +207,23 @@ impl Media {
         }))
     }
 
-    fn execute_player(&mut self, action: &str, target: &str, value: Option<u64>) -> Option<bool> {
+    pub fn execute_player(
+        &mut self,
+        action: &str,
+        target: &str,
+        value: Option<u64>,
+        toggle: bool,
+    ) -> Option<bool> {
         if self.session.as_ref()?.1 != target {
             return None;
         }
         let (session, id) = self.current_session()?;
-        if id != target || !supports(&session.GetPlaybackInfo().ok()?.Controls().ok()?, action) {
+        let info = session.GetPlaybackInfo().ok()?;
+        if toggle && (info.PlaybackStatus().ok()? == PlaybackStatus::Playing) != (action == "pause")
+        {
+            return None;
+        }
+        if id != target || !supports(&info.Controls().ok()?, action) {
             return None;
         }
         let operation = match action {
@@ -237,27 +270,36 @@ impl Media {
             "muted": unsafe { master.GetMute().ok()?.as_bool() },
         });
         let mut apps = Vec::new();
+        let mut counts = std::collections::HashMap::new();
         if let Some(sessions) = audio_sessions(&device) {
             let count = unsafe { sessions.GetCount().unwrap_or_default() };
             for index in 0..count {
                 if let Some((id, session, volume)) = audio_session(&sessions, index, &master_id) {
+                    let label = audio_session_label(&session);
+                    *counts.entry(label.to_lowercase()).or_insert(0) += 1;
                     if let Some((percent, muted)) = session_volume(&volume) {
-                        apps.push((audio_session_label(&session), id, percent, muted));
+                        apps.push((label, id, percent, muted));
                     }
                 }
             }
         }
         apps.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         let apps: Vec<_> = apps.into_iter().take(MAX_MIXER_APPS).map(|(label, id, volume, muted)| {
-            json!({"id": id, "label": label, "volume": volume, "muted": muted})
+            json!({"id": id, "label": label, "volume": volume, "muted": muted, "ambiguous":counts[&label.to_lowercase()]>1})
         }).collect();
         Some(json!({"master": master, "apps": apps}))
     }
 
-    fn execute_mixer(&mut self, action: &str, target: &str, value: Option<u64>) -> Option<bool> {
+    fn execute_mixer(
+        &mut self,
+        action: &str,
+        target: &str,
+        value: Option<u64>,
+        app: Option<&str>,
+    ) -> Option<bool> {
         let value = value?;
         let (device, master_id) = self.current_endpoint()?;
-        if target == master_id {
+        if target == master_id && app.is_none() {
             let master: IAudioEndpointVolume = unsafe { device.Activate(CLSCTX_ALL, None).ok()? };
             let change = MixerChange::from_current(action, value, || unsafe {
                 master.GetMasterVolumeLevelScalar().ok().map(volume_percent)
@@ -276,26 +318,40 @@ impl Media {
         }
         let sessions = audio_sessions(&device)?;
         let count = unsafe { sessions.GetCount().ok()? };
+        let mut selected = None;
+        // Enumerate again just before writing. The snapshot may be stale or truncated.
+        let name = app.map(str::to_lowercase);
         for index in 0..count {
-            let Some((id, _, volume)) = audio_session(&sessions, index, &master_id) else {
+            let Some((id, session, volume)) = audio_session(&sessions, index, &master_id) else {
                 continue;
             };
+            if let Some(name) = &name {
+                if audio_session_label(&session).to_lowercase() != *name {
+                    continue;
+                }
+                if id != target {
+                    return None;
+                }
+            }
             if id == target {
-                let change = MixerChange::from_current(action, value, || {
-                    session_volume(&volume).map(|v| v.0)
-                })?;
-                return Some(
-                    unsafe {
-                        match change {
-                            MixerChange::Volume(level) => volume.SetMasterVolume(level, null()),
-                            MixerChange::Mute(muted) => volume.SetMute(muted, null()),
-                        }
-                    }
-                    .is_ok(),
-                );
+                selected = Some(volume);
+                if name.is_none() {
+                    break;
+                }
             }
         }
-        None
+        let volume = selected?;
+        let change =
+            MixerChange::from_current(action, value, || session_volume(&volume).map(|v| v.0))?;
+        Some(
+            unsafe {
+                match change {
+                    MixerChange::Volume(level) => volume.SetMasterVolume(level, null()),
+                    MixerChange::Mute(muted) => volume.SetMute(muted, null()),
+                }
+            }
+            .is_ok(),
+        )
     }
 }
 
@@ -600,7 +656,10 @@ mod tests {
             (instance, volume, client)
         };
         let id = audio_session_id(&master_id, &instance_id);
-        let snapshot = media.snapshot(false, true, false);
+        let snapshot = media.snapshot(Sources {
+            mixer: true,
+            ..Default::default()
+        });
         assert!(snapshot["mixer"]["apps"]
             .as_array()
             .unwrap()
@@ -611,6 +670,11 @@ mod tests {
         assert_eq!(session_volume(&volume), Some((37, true)));
         assert!(media.execute("mute", &id, Some(0)));
         assert_eq!(session_volume(&volume), Some((37, false)));
+        let exe = process_label(std::process::id()).unwrap();
+        assert!(!media.execute_button("mute", &id, 5, Some("unrelated.exe")));
+        assert_eq!(session_volume(&volume), Some((37, false)));
+        assert!(media.execute_button("mute", &id, 5, Some(&exe)));
+        assert!(media.execute_button("unmute", &id, 5, Some(&exe)));
         for (action, step, expected) in [
             ("volumeUp", 1, 38),
             ("volumeDown", 5, 33),
@@ -619,11 +683,26 @@ mod tests {
             ("volumeDown", 100, 0),
             ("volumeDown", 1, 0),
         ] {
-            assert!(media.execute_button(action, &id, Some(step)));
+            assert!(media.execute_button(action, &id, step, Some(&exe)));
             assert_eq!(session_volume(&volume), Some((expected, false)));
         }
-        assert!(!media.execute_button("volumeUp", "gone", Some(5)));
+        assert!(!media.execute_button("volumeUp", "gone", 5, Some(&exe)));
         assert_eq!(session_volume(&volume), Some((0, false)));
+    }
+
+    #[test]
+    fn relative_volume_uses_current_level_and_caps_both_ends() {
+        for (action, step, level, expected) in [
+            ("volumeUp", 1, 0, 0.01),
+            ("volumeDown", 5, 34, 0.29),
+            ("volumeUp", 100, 80, 1.0),
+            ("volumeDown", 100, 80, 0.0),
+        ] {
+            assert!(
+                matches!(MixerChange::from_current(action,step,||Some(level)),Some(MixerChange::Volume(v)) if v == expected)
+            );
+        }
+        assert!(MixerChange::from_current("volumeUp", 5, || None).is_none());
     }
 
     #[test]

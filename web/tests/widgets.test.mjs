@@ -8,7 +8,7 @@ const widget = { id:'gpu-kit', name:'Датчик', width:320,height:180, layers
 test('only volume steps accept 1..100, and only audio layers select an executable', () => {
   const valid = patch => widgets.validWidget({...widget,layers:[{...title,open:[],kind:'button',action:'volumeUp',...patch}]});
   for (const step of [undefined,1,5,100]) assert.ok(valid({step,app:'Player.exe'}));
-  for (const patch of [{step:0},{step:101},{step:1.5},{app:''},{action:'play',app:'x.exe'},
+  for (const patch of [{step:0},{step:101},{step:1.5},{app:''},{app:'Приложение'},{action:'play',app:'x.exe'},
     {action:'disconnect',step:5},{action:'page'},{action:'run'},{kind:'track'}]) assert.equal(valid(patch),false);
   assert.ok(valid({action:'page',targetPageId:'page-2'}));
 });

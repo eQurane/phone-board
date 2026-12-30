@@ -143,12 +143,15 @@ async fn assets(uri: Uri) -> Response {
       (header::CONTENT_SECURITY_POLICY,"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'"),
       (header::REFERRER_POLICY,"no-referrer")],file.contents()).into_response()
 }
-async fn state(State(app): State<App>) -> Json<Value> {
+async fn state(State(app): State<App>, uri: Uri) -> Json<Value> {
     let mut s = app.data.lock().await;
     if s.paired.is_none() && !s.active() {
         let _ = app.wake.try_send(());
     }
     s.last_editor = Some(Instant::now());
+    if uri.query() == Some("media=1") {
+        s.media_preview = s.last_editor;
+    }
     let mut metrics = match app.metrics.borrow().clone() {
         Some(mut snapshot) => {
             snapshot.values.extend(s.background_readings.clone());
@@ -559,6 +562,7 @@ async fn layout(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoR
         [
             ("cache-control", "no-store".to_string()),
             (PROTOCOL_HEADER, PANEL_PROTOCOL.to_string()),
+            ("x-phoneboard-controls", "1".to_string()),
             (LEGACY_PROTOCOL_HEADER, PANEL_PROTOCOL.to_string()),
         ],
         Json(json!(s.layout)),

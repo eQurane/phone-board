@@ -78,6 +78,7 @@ async function check() {
       btn('toggle','playPause',0,44), {...btn('up','volumeUp',180,44),app:'player.exe'},
       btn('mic','discordMute',0,88),btn('pin','togglePin',180,88),
       {...btn('goto','page',0,132),targetPageId:'third'},
+      btn('leave','disconnect',180,132),
     ];
     pages.push({id:'third',name:'Third',cards:[{id:'back',label:'Back',metric:'widget',bar:false,color:'#ffffff',
       widget:{...card.widget,id:'back',layers:[btn('prev','previous',0,0)]}}]});
@@ -92,20 +93,37 @@ async function check() {
     await page.getByText('Test track',{exact:true}).waitFor();
     await page.getByText('0 %',{exact:true}).waitFor();
     await page.getByText('♪',{exact:true}).waitFor();
+    const cover = await page.evaluate(()=>document.createElement('canvas').toDataURL());
+    await emit({type:'media',version,media:{player:{...player,cover},mixer}});
+    await page.locator('image[href^="data:image/png"]').waitFor();
+    await emit({type:'media',version,media:{player:{...player,cover:'data:image/png;base64,AAAA'},mixer}});
+    await page.getByText('♪',{exact:true}).waitFor();
+    await emit({type:'media',version:version-1,media:{player:null,mixer:null}});
     await button('Пауза').click();
     await emit({type:'media',version,media:{player:{...player,playing:false},mixer}});
     await button('Слушать').click();
     await button('Громче').click();
+    await emit({type:'media',version,media:{player,mixer:{master,apps:[...mixer.apps,{...mixer.apps[0],id:'other'}]}}});
+    await page.waitForFunction(()=>!document.body.textContent.includes('0 %'));
+    assert.ok(await button('Громче').isDisabled());
     await emit({type:'media',version,media:{player:null,mixer:{master,apps:[]}}});
     await page.waitForFunction(()=>!document.body.textContent.includes('Test track'));
     assert.ok(await button('Громче').isDisabled());
     await emit({type:'discord',version,discord:{status:'connected',revision:4,mute:false,deaf:null,
       channel:null,username:null,guild:null,volume:null,ping:null,averagePing:null,elapsed:null,pings:[],members:[],memberCount:0}});
     await button('Discord · Микрофон').click();
+    await emit({type:'ack',id:4,ok:true});
+    await emit({type:'discord',version,discord:{status:'connected',revision:5,mute:true,deaf:null,
+      channel:'Test',username:null,guild:null,volume:null,ping:null,averagePing:null,elapsed:null,pings:[],members:[],memberCount:0}});
+    await button('Discord · Выйти из канала').click();
+    await button('Выйти из канала?').waitFor();
+    assert.equal(await page.evaluate(()=>window.sent.filter(m=>m.action==='disconnect').length),0);
+    await button('Выйти из канала?').click();
     assert.deepEqual(await page.evaluate(()=>window.sent.filter(m=>m.action).map(m=>
       [m.card,m.button,m.action,m.target,m.version,m.value??null,m.revision??null])),[
       [card.id,'toggle','pause','song',version,null,null],[card.id,'toggle','play','song',version,null,null],
       [card.id,'up','volumeUp','app',version,null,null],[card.id,'mic','mute','',version,1,4],
+      [card.id,'leave','disconnect','',version,0,5],
     ]);
     await button('Закрепить').click();
     await button('Открепить').waitFor();
@@ -113,6 +131,7 @@ async function check() {
     await button('Предыдущая страница').click();
     await button('Закрепить').waitFor();
     assert.deepEqual(errors,[]);
+    console.log('PASS: widget media, unavailable targets, voice commands, pinning and page links');
     console.log('PASS: square and wide widgets across nine panel/page scaling combinations');
   } finally { await browser.close(); }
 }

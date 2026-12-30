@@ -294,6 +294,7 @@ async function check() {
     await original.getByText('Создать на основе').click();
     assert.equal(await layers.count(),8);
     assert.deepEqual(errors,[]);
+    console.log('PASS: editable player copy and read-only widget controls in three preview modes');
   } finally {
     await browser?.close();
     if (agent.exitCode === null && agent.pid) {

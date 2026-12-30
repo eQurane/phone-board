@@ -56,8 +56,8 @@ export function agentClient(token: string) {
   }
 
   return {
-    async state(signal: AbortSignal): Promise<AgentState> {
-      const value: unknown = await request('state', { signal });
+    async state(signal: AbortSignal, media = false): Promise<AgentState> {
+      const value: unknown = await request(media ? 'state?media=1' : 'state', { signal });
       if (!isAgentState(value)) throw new Error('Агент вернул неожиданный ответ.');
       return value;
     },

@@ -19,6 +19,27 @@ const layout = {
   },
 };
 
+test('widget page links follow deletion and copying without removing sibling controls', () => {
+  const sample = structuredClone(layout);
+  const pages = sample.dashboards.portrait.pages;
+  const layer = {id:'jump',kind:'button',action:'page',targetPageId:'network',color:'#ffffff',x:0,y:0,w:80,h:30,open:['color']};
+  const {navigation,...base} = button;
+  pages[0].cards = [{...base,metric:'widget',overrides:{'jump:color':'#aaaaaa'},
+    widget:{id:'remote',name:'Remote',width:200,height:100,layers:[layer,{...layer,id:'stop',action:'pause',targetPageId:undefined}]}}];
+  assert.ok(isLayout(sample));
+  assert.equal(countPageLinks(pages,'network'),1);
+  const draft = receiveLayout(null,sample);
+  const after = resolution => removePage(draft,'portrait','network',resolution).dashboards.portrait.pages[0].cards[0];
+  const removed = after({type:'delete'});
+  assert.deepEqual(removed.widget.layers.map(l=>l.id),['stop']);
+  assert.ok(!removed.overrides?.['jump:color']);
+  assert.equal(after({type:'redirect',targetPageId:'overview'}).widget.layers[0].targetPageId,'overview');
+  assert.equal(adaptNavigationForPageCopy(pages[0],[]).cards[0].widget.layers[0].action,'next');
+  assert.equal(layer.targetPageId,'network');
+  pages.pop();
+  assert.ok(!isLayout(sample));
+});
+
 test('validates navigation cards within their dashboard and leaves them out of visibility reports', () => {
   assert.ok(isLayout(layout));
   assert.deepEqual(panelVisibility(layout, true, new Set([button.id])).cards, []);

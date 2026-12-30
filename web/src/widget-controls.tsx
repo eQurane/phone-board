@@ -1,8 +1,9 @@
-import { createContext, useContext, useState } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import type { MediaCommand, MediaState } from './model';
 import type { DiscordPanelCommand, DiscordVoiceState } from './discord';
 import type { NavigationButton } from './navigation-cards';
 import { actions, audioLayer, type Layer } from './widgets';
+import { widgetTextWidth } from './widget-layout';
 
 export type WidgetData = { media?: MediaState | null; discord?: DiscordVoiceState | null };
 export type WidgetControls = WidgetData & {
@@ -17,7 +18,7 @@ export const WidgetContext = createContext<WidgetControls>({});
 function channel({ mixer }: MediaState, app?: string) {
   if (!app) return mixer?.master;
   const matches = mixer?.apps.filter(ch => ch.label.toLowerCase() === app.toLowerCase());
-  return matches?.length === 1 ? matches[0] : undefined;
+  return matches?.length === 1 && !matches[0].ambiguous ? matches[0] : undefined;
 }
 
 function command(layer: Layer, controls: WidgetControls) {
@@ -40,7 +41,7 @@ function command(layer: Layer, controls: WidgetControls) {
     }
     case 'previousTrack': case 'nextTrack': case 'playPause': case 'play': case 'pause': {
       const player = media?.player;
-      if (!send || !player) return;
+      if (!send || !player || (action === 'playPause' && player.playbackKnown === false)) return;
       const op = action === 'previousTrack' ? 'previous' : action === 'nextTrack' ? 'next'
         : action === 'playPause' ? player.playing ? 'pause' : 'play' : action;
       if (player.controls.includes(op)) return () => send({button,action:op,target:player.id});
@@ -55,12 +56,12 @@ function label(layer: Layer, {media,pinned}: WidgetControls) {
   switch (layer.kind) {
     case 'track': return player?.title || fallback;
     case 'artist': return player?.artist || fallback;
-    case 'playback': return player ? player.playing ? 'Играет' : 'Пауза' : fallback;
+    case 'playback': return player && player.playbackKnown !== false ? player.playing ? 'Играет' : 'Пауза' : fallback;
     case 'volume': return audio ? audio.volume + ' %' : fallback;
     case 'sound': return audio ? audio.muted ? 'Звук выключен' : 'Звук включён' : fallback;
     case 'button':
       if (layer.text) return layer.text;
-      if (layer.action === 'playPause' && player) return player.playing ? actions.pause : actions.play;
+      if (layer.action === 'playPause' && player && player.playbackKnown !== false) return player.playing ? actions.pause : actions.play;
       if (layer.action === 'togglePin' && pinned) return 'Открепить';
       return actions[layer.action!];
   }
@@ -69,6 +70,12 @@ function label(layer: Layer, {media,pinned}: WidgetControls) {
 export function ControlShape({ layer, fontSize }: {layer:Layer; fontSize:number}) {
   const controls = useContext(WidgetContext);
   const [failed, fail] = useState<string>();
+  const [confirmation,confirm] = useState<number>();
+  useEffect(()=>{
+    if (confirmation === undefined) return;
+    const timer = setTimeout(()=>confirm(undefined),4000);
+    return () => clearTimeout(timer);
+  },[confirmation]);
   const {w,h,color,kind,action} = layer;
   if (kind === 'cover') {
     const src = controls.media?.player?.cover;
@@ -77,9 +84,16 @@ export function ControlShape({ layer, fontSize }: {layer:Layer; fontSize:number}
     return <g><rect width={w} height={h} fill={color} opacity=".12" />
       <text x={w/2} y={h/2} dominantBaseline="central" textAnchor="middle" fill={color} fontSize={Math.min(w,h)*.5}>♪</text></g>;
   }
-  const text = label(layer,controls);
+  const leaving = action === 'disconnect' && confirmation !== undefined && confirmation === controls.discord?.revision;
+  const text = leaving ? 'Выйти из канала?' : label(layer,controls);
   if (kind !== 'button') return <text y={h/2} dominantBaseline="central" fill={color} fontSize={fontSize}>{text}</text>;
-  const run = command(layer,controls);
+  const execute = command(layer,controls);
+  const run = execute && (() => {
+    if (action === 'disconnect' && !leaving) return confirm(controls.discord?.revision);
+    confirm(undefined);
+    execute();
+  });
+  const fitted = Math.min(fontSize, fontSize * w * .9 / Math.max(1,widgetTextWidth(text ?? '',fontSize)), h * .8);
   const interactive = !!(controls.navigate || controls.send || controls.voice);
   const pressed = action === 'togglePin' ? controls.pinned : action === 'discordMute' ? controls.discord?.mute
     : action === 'discordDeaf' ? controls.discord?.deaf : undefined;
@@ -89,7 +103,7 @@ export function ControlShape({ layer, fontSize }: {layer:Layer; fontSize:number}
       if (!e.repeat && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); run(); }
     })}>
     <rect width={w} height={h} rx={layer.radius} fill={color} fillOpacity={pressed ? .4 : layer.background ? 0 : .13} />
-    <text x={w/2} y={h/2} textAnchor="middle" dominantBaseline="central" fill={color} fontSize={fontSize}
+    <text x={w/2} y={h/2} textAnchor="middle" dominantBaseline="central" fill={color} fontSize={fitted}
       fontWeight={600}>{text}</text>
   </g>;
 }

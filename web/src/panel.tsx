@@ -9,7 +9,7 @@ import { mediaCommands, type CommandError } from './media-commands';
 import { createPageRotation } from './page-rotation';
 import { observePageInteraction } from './page-interaction';
 import {
-  cardsForView, hasDiscordCards, isMediaMetric, usesDiscord, pageForView, panelVisibility, parsePanelUpdate,
+  cardsForView, hasDiscordCards, isMediaMetric, usesMedia, usesDiscord, pageForView, panelVisibility, parsePanelUpdate,
   type Card, type Layout, type MediaCommand, type MediaState, type Metrics, type PanelRequest, type ViewOrientation,
 } from './model';
 import type { PanelScreen } from './panel-screen';
@@ -158,14 +158,15 @@ function syncVisibility() {
       || previous.cards.length !== message.cards.length || previous.cards.some((id, index) => id !== message.cards[index])) {
       if (post(message)) {
         const reported = new Set(message.cards);
-        const discordCards = new Set(pages.flatMap(id => cardsForView(layout, view, id))
-          .filter(card => usesDiscord(card) && reported.has(card.id)).map(card => card.id));
+        const visible = pages.flatMap(id => cardsForView(layout, view, id)).filter(card => reported.has(card.id));
+        const discordCards = new Set(visible.filter(usesDiscord).map(card => card.id));
         const changed = discordCards.size !== visibleDiscordCards.size
           || [...discordCards].some(id => !visibleDiscordCards.has(id));
         visibleDiscordCards = discordCards;
         lastVisibility = message;
-        if (changed && snapshot.discord) {
-          snapshot = { ...snapshot, discord: null };
+        const media = visible.some(usesMedia) ? snapshot.media : null;
+        if ((changed && snapshot.discord) || media !== snapshot.media) {
+          snapshot = { ...snapshot, media, discord:changed ? null : snapshot.discord };
           notify();
         }
       }

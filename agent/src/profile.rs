@@ -328,6 +328,13 @@ impl Card {
     }
 
     fn valid_navigation(&self, pages: &[Page]) -> bool {
+        if self
+            .widget
+            .as_ref()
+            .is_some_and(|widget| !widget.valid_pages(pages))
+        {
+            return false;
+        }
         match &self.navigation {
             Some(button) => self.is_navigation() && !self.bar && button.valid(pages),
             None => !self.is_navigation(),

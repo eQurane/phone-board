@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { AgentError, agentClient, getEditorToken } from './agent';
 import { PagedDashboard } from './paged-dashboard';
 import { NavigationCardFields, RemoveLinkedPageDialog, navigationOption } from './editor-navigation-cards';
-import { defaultNavigationButton, navigationMetric } from './navigation-cards';
+import { adaptWidgetLinks, defaultNavigationButton, navigationMetric } from './navigation-cards';
 import { PageAppearanceSettings, WorkspaceSettings } from './editor-appearance';
 import { PageCanvasSettings } from './editor-page-canvas';
 import { CopyPageDialog, PageList } from './editor-page-list';
@@ -32,7 +32,7 @@ import {
   cardLimit, colors, confirmPublication, defaultMonitoring, descriptorLabel, editCards,
   editDashboardNavigation, editDashboardRotation, editDashboardTransition, editDashboardWorkspace,
   editPageAppearance, editPageCanvas, editPageRotation, initialView,
-  hasDiscordCards, isDirty, isLayout, isProcessName, layoutForPublication, legacyCatalog, mergeMonitoring, metricGroupLabel,
+  hasDiscordCards, usesMedia, isDirty, isLayout, isProcessName, layoutForPublication, legacyCatalog, mergeMonitoring, metricGroupLabel,
   moveCard, orientations, pageForView, pageLimit, panelProtocol, receiveLayout, recordEdit, travelHistory, watchedProcessMetric,
   type AgentState, type Card, type Draft, type DraftHistory, type Layout, type MetricDescriptor,
   type Orientation, type Page, type Rect, type ViewOrientation,
@@ -73,6 +73,8 @@ function Editor() {
   const focusProcess = useRef(false);
   const publishRequest = useRef<{ latest?: Layout } | null>(null);
   const editGroup = useRef<{ count: number; active?: number }>({ count: 0 });
+  const previewMedia = picker?.mode === 'library' || picker?.mode === 'add'
+    || draft?.dashboards[view].pages.some(p => p.cards.some(usesMedia));
 
   useEffect(() => {
     if (!token) return;
@@ -81,7 +83,7 @@ function Editor() {
 
     async function poll() {
       try {
-        const next = await client.state(controller.signal);
+        const next = await client.state(controller.signal,previewMedia && !document.hidden);
         if (controller.signal.aborted) return;
         setAgent(next);
         const pending = publishRequest.current;
@@ -106,7 +108,7 @@ function Editor() {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [client]);
+  }, [client,previewMedia]);
 
   const pages = draft?.dashboards[view].pages ?? [];
   const page = draft ? pageForView(draft, view, pageSelection[view]) : undefined;
@@ -561,7 +563,7 @@ function Editor() {
           current === history ? plan.history : planWidgetSave(current,widget).history) };
       }}
       catalog={catalog} ready={[navigationOption, ...quickAdd]} metrics={agent?.metrics ?? null} adding={picker.mode === 'add'}
-      commit={commit} onAdd={widget => addCard(widgetCard(widget))} onChoose={chooseMetric} onClose={() => setPicker(undefined)} />
+      commit={commit} onAdd={widget => addCard(widgetCard(adaptWidgetLinks(widget,pages)))} onChoose={chooseMetric} onClose={() => setPicker(undefined)} />
     </WidgetContext.Provider>}
     {picker?.mode === 'history' && <Publications client={client} commit={commit} onClose={() => setPicker(undefined)} />}
     {picker?.mode === 'change' && <MetricPicker catalog={quickAdd} selected={pickerCard?.metric} add={false}

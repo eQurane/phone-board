@@ -436,8 +436,16 @@ async function smoke(){
   await until(()=>samples.some(s=>s.type==='discord'&&s.version===version+1));
   await until(()=>samples.some(s=>s.type==='media'&&s.version===version+1));
   const {player,mixer}=samples.find(s=>s.type==='media'&&s.version===version+1).media;
-  if(player)assert.ok(Array.isArray(player.controls)&&player.id.length>0);
-  if(mixer)assert.ok(mixer.master.volume>=0 && mixer.master.volume<=100 && Array.isArray(mixer.apps));
+  if(player){
+    assert.ok(Array.isArray(player.controls)&&player.id.length>0);
+    assert.equal(player.title,'');
+    assert.equal(player.artist,'');
+    assert.ok(!player.cover);
+  }
+  if(mixer){
+    assert.ok(mixer.master.volume>=0 && mixer.master.volume<=100);
+    assert.deepEqual(mixer.apps,[]);
+  }
   // Never perform a real media action on a developer's machine.
   socket.send(JSON.stringify({...command,id:2,card:'remote',button:'cmd-1',version:version+1}));
   await until(()=>samples.some(s=>s.type==='ack'&&s.id===2&&!s.ok));

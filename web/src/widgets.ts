@@ -1,5 +1,7 @@
 import { editCards, isColor, isId, isProcessName, type Card, type Draft, type DraftHistory, type Rect, type MetricReading, type Metrics, type SeriesPoint } from './model.ts';
 
+import { adaptWidgetLinks } from './navigation-cards.ts';
+
 export const kinds = {
   button: 'Кнопка', cover: 'Обложка', track: 'Название трека', artist: 'Исполнитель', playback: 'Воспроизведение',
   volume: 'Громкость', sound: 'Состояние звука',
@@ -19,7 +21,14 @@ export function audioLayer(layer: Layer) {
   return layer.kind === 'volume' || layer.kind === 'sound'
     || ['volumeUp','volumeDown','mute','unmute'].includes(layer.action ?? '');
 }
+export function audioApp(name: unknown): name is string {
+  return isProcessName(name) && /.+\.exe$/i.test(name);
+}
 export type Action = keyof typeof actions;
+export function playerLayer(layer:Layer) {
+  return ['track','artist','cover','playback'].includes(layer.kind)
+    || ['play','pause','playPause','nextTrack','previousTrack'].includes(layer.action ?? '');
+}
 export function isContainer(kind: Kind) {
   return kind === 'group' || kind === 'row' || kind === 'column';
 }
@@ -188,7 +197,7 @@ export function planChange(initial: Draft, id: string, widget?: Widget) {
             }
           }
         });
-        return { ...card, label: widget.name, widget, overrides: Object.keys(overrides).length ? overrides : undefined };
+        return { ...card, label: widget.name, widget:adaptWidgetLinks(widget,pages), overrides: Object.keys(overrides).length ? overrides : undefined };
       }), page.id);
     }
   }
@@ -253,7 +262,7 @@ function validField(field: Parameter, value: unknown, kind: Kind) {
   return /^[a-z][a-z0-9_.]{0,47}$/.test(value);
 }
 
-export function validWidget(value: unknown, overrides?: unknown): value is Widget {
+export function validWidget(value: unknown, overrides?: unknown, pages?:ReadonlySet<string>): value is Widget {
   const widget = value as Widget;
   const size = (n: number) => Number.isInteger(n) && n > 0 && n <= 8192;
   const name = (s: string) => typeof s === 'string' && !!s.trim() && [...s].length <= 32 && !/\p{Cc}/u.test(s);
@@ -287,7 +296,8 @@ export function validWidget(value: unknown, overrides?: unknown): value is Widge
     ids.set(layer.id,layer);
     if (layer.kind === 'button' ? !layer.action || !Object.hasOwn(actions,layer.action) : layer.action !== undefined) return false;
     if (layer.action === 'page' ? !isId(layer.targetPageId) : layer.targetPageId !== undefined) return false;
-    if (layer.app !== undefined && (!audioLayer(layer) || !isProcessName(layer.app))) return false;
+    if (layer.targetPageId && pages && !pages.has(layer.targetPageId)) return false;
+    if (layer.app !== undefined && (!audioLayer(layer) || !audioApp(layer.app))) return false;
     if (layer.step !== undefined && (!(layer.action === 'volumeUp' || layer.action === 'volumeDown')
       || !Number.isInteger(layer.step) || layer.step < 1 || layer.step > 100)) return false;
     const fields = parameters(layer.kind);

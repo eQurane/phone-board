@@ -1,7 +1,7 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { WidgetContext, type WidgetData } from './widget-controls';
 import type { Metrics, MetricDescriptor, Monitoring } from './model';
-import { audioLayer, type Widget } from './widgets';
+import { audioLayer, playerLayer, type Widget } from './widgets';
 import { WidgetView } from './widget-view';
 import { testMetrics } from './widget-preview-data';
 
@@ -16,8 +16,7 @@ export function WidgetPreview({ widget, metrics, catalog, monitoring, close }: {
   const [playing,setPlaying] = useState(true);
   const [volume,setVolume] = useState(50);
   const [muted,setMuted] = useState(false);
-  const player = widget.layers.some(l => ['track','artist','cover','playback'].includes(l.kind)
-    || ['play','pause','playPause','nextTrack','previousTrack'].includes(l.action ?? ''));
+  const player = widget.layers.some(playerLayer);
   const audio = widget.layers.some(audioLayer);
   const master = {id:'master',label:'Общий выход',volume,muted};
   const data: WidgetData = mode === 'live' ? {media:live.media,discord:live.discord} : mode === 'none' ? {} : {

@@ -71,7 +71,8 @@ internal fun probeLeaf(port: Int = PORT): ByteArray {
 internal class PanelTransport(private val pairing: Pairing, private val resources: PanelResources, private val port: Int = PORT) {
     private var eventProtocol = PANEL_PROTOCOL
     val supportsDiscord: Boolean get() = eventProtocol >= DISCORD_PROTOCOL
-    val supportsWidgets: Boolean get() = eventProtocol >= PANEL_PROTOCOL
+    var supportsWidgets: Boolean = false
+        private set
     private val trust = LeafTrust { certificate ->
         if (!MessageDigest.isEqual(certificate.encoded, pairing.leaf)) {
             throw ChangedCertificateException()
@@ -134,6 +135,7 @@ internal class PanelTransport(private val pairing: Pairing, private val resource
                 }
             }
             eventProtocol = protocol
+            supportsWidgets = protocol >= PANEL_PROTOCOL && response.header("X-PhoneBoard-Controls") == "1"
             LayoutResponse(response.code, layout)
         }
     }
