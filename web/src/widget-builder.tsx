@@ -7,6 +7,8 @@ import { LayerActions, WidgetTree } from './widget-tree';
 import { copyLayers, editable, layerName, nudge, runAction, type LayerAction } from './widget-operations';
 import { editWidget, startSession, travelWidget } from './widget-session';
 import { Dimension, LayerProperties } from './widget-fields';
+import { ResourceField, type Upload } from './resource-library';
+import type { Resource } from './widgets';
 
 function makeLayer(widget: Widget, kind: Kind): Layer {
   if (isContainer(kind)) return {
@@ -14,7 +16,7 @@ function makeLayer(widget: Widget, kind: Kind): Layer {
     widthMode:'fill', heightMode:'fill', gap:8,
   };
   const background = kind === 'background';
-  const square = ['ring', 'circle', 'arc'].includes(kind);
+  const square = ['ring', 'circle', 'arc', 'icon'].includes(kind);
   const width = Math.max(1, Math.round(widget.width * .56));
   const height = Math.max(1, Math.round(widget.height * .2));
   const side = Math.min(width, height * 2);
@@ -29,7 +31,8 @@ function makeLayer(widget: Widget, kind: Kind): Layer {
   };
 }
 
-export function WidgetBuilder({ initial, catalog, metrics, monitoring, folders, count, busy, onSave, onBack }: {
+export function WidgetBuilder({ initial, catalog, metrics, monitoring, folders, count, busy, onSave, onBack, resources, upload }: {
+  resources: Resource[]; upload: Upload;
   initial: Widget; catalog: MetricDescriptor[]; metrics: Metrics | null; monitoring?: Monitoring;
   folders: string[]; count: number; busy: boolean; onSave: (widget: Widget) => void; onBack: () => void;
 }) {
@@ -130,7 +133,7 @@ export function WidgetBuilder({ initial, catalog, metrics, monitoring, folders, 
       <button className="icon-button" title="Отменить (Ctrl+Z)" disabled={!past.length} onClick={() => travel('undo')}>↶</button>
       <button className="icon-button" title="Повторить (Ctrl+Y)" disabled={!future.length} onClick={() => travel('redo')}>↷</button>
       <span className="widget-spacer" />
-      <span>{valid ? 'Затронуто карточек · ' + count : 'Проверьте название, размеры и источники'}</span>
+      <span>{valid ? 'Затронуто карточек · ' + count : 'Проверьте название, размеры, источники и файлы'}</span>
       <button className="button" onClick={() => showPreview(true)}>Предпросмотр</button>
       <button className="button primary-button" disabled={!valid} onClick={save}>Сохранить</button>
     </header>
@@ -180,6 +183,7 @@ export function WidgetBuilder({ initial, catalog, metrics, monitoring, folders, 
               <button className="icon-button" title="Ниже" onClick={() => command('down')}>↓</button>
               <button className="button" onClick={() => command('delete')}>Удалить слой</button>
             </div>
+            <ResourceField {...{layer,resources,upload,update}} />
             <LayerProperties layer={layer} catalog={catalog} update={update}
               inFlow={widget.layers.some(p => p.id === layer.parent && p.kind !== 'group')} />
           </> : <small>Редактирование недоступно. Проверьте блокировки в дереве слоёв.</small>}

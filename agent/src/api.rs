@@ -2,6 +2,7 @@ use crate::{
     controller::{Input, Request as MediaRequest},
     monitor::Metrics,
     panel_screen::Orientation,
+    profile::resources::{self, Resource},
     profile::widgets::Library,
     profile::{self, Layout, MAX_LAYOUT_BYTES},
     App, Data,
@@ -54,6 +55,12 @@ pub fn editor(app: App) -> Router {
         .route("/api/history", get(history))
         .route("/api/history/{version}", get(snapshot))
         .route(
+            "/api/resources",
+            post(upload).layer(DefaultBodyLimit::max(resources::MAX_BYTES)),
+        )
+        .route("/api/resources/{id}", get(editor_resource))
+        .route("/api/resources/remove", post(remove_resource))
+        .route(
             "/api/library",
             get(library)
                 .post(save_library)
@@ -84,6 +91,7 @@ pub fn phone(app: App) -> Router {
     Router::new()
         .route("/pair", post(pair))
         .route("/layout", get(layout))
+        .route("/resources/{id}", get(panel_resource))
         .route("/events", get(events))
         .layer(DefaultBodyLimit::max(2048))
         .with_state(app)
@@ -132,7 +140,7 @@ async fn assets(uri: Uri) -> Response {
         _ => "text/html; charset=utf-8",
     };
     ([(header::CONTENT_TYPE,mime),(header::CACHE_CONTROL,"no-store"),(header::X_CONTENT_TYPE_OPTIONS,"nosniff"),
-      (header::CONTENT_SECURITY_POLICY,"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'"),
+      (header::CONTENT_SECURITY_POLICY,"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'"),
       (header::REFERRER_POLICY,"no-referrer")],file.contents()).into_response()
 }
 async fn state(State(app): State<App>) -> Json<Value> {
@@ -192,15 +200,111 @@ async fn library(State(app): State<App>) -> Reply {
     )))
 }
 
+const STALE: Error = (
+    StatusCode::CONFLICT,
+    "Библиотека изменена в другой вкладке. Откройте её заново",
+);
+const MISSING: Error = (StatusCode::NOT_FOUND, "Ресурс не найден");
+
+#[derive(Deserialize)]
+struct Upload {
+    revision: u64,
+    name: String,
+}
+
+async fn upload(
+    State(app): State<App>,
+    axum::extract::Query(query): axum::extract::Query<Upload>,
+    bytes: axum::body::Bytes,
+) -> Reply {
+    let item = Resource::identify(query.name, &bytes)
+        .ok_or((StatusCode::BAD_REQUEST, "Проверьте имя и формат файла"))?;
+    let s = app.data.lock().await;
+    let mut library = Library::read(&s.db).map_err(|_| STORAGE)?;
+    if library.revision != query.revision {
+        return Err(STALE);
+    }
+    resources::store(&app.resources, &item.id, &bytes).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Не удалось записать файл ресурса",
+        )
+    })?;
+    if !library.resources.iter().any(|r| r.id == item.id) {
+        library.resources.push(item);
+        if !library.save(&s.db).map_err(|_| STORAGE)? {
+            return Err(STALE);
+        }
+    }
+    Ok(Json(json!(library)))
+}
+
+async fn editor_resource(
+    State(app): State<App>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Response, Error> {
+    resource(&app, &id).await
+}
+
+async fn resource(app: &App, id: &str) -> Result<Response, Error> {
+    let mime = resources::mime(id).ok_or(MISSING)?;
+    let bytes = tokio::fs::read(app.resources.join(id))
+        .await
+        .map_err(|_| MISSING)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CACHE_CONTROL, "no-store"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; sandbox",
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct Removal {
+    revision: u64,
+    id: String,
+    replacement: Option<String>,
+}
+
+async fn remove_resource(State(app): State<App>, Json(change): Json<Removal>) -> Reply {
+    let s = app.data.lock().await;
+    let mut library = Library::read(&s.db).map_err(|_| STORAGE)?;
+    if library.revision != change.revision {
+        return Err(STALE);
+    }
+    if !library.remove_resource(&change.id, change.replacement.as_deref())
+        || change
+            .replacement
+            .is_some_and(|key| !app.resources.join(key).is_file())
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Выберите доступную замену того же типа",
+        ));
+    }
+    if !library.save(&s.db).map_err(|_| STORAGE)? {
+        return Err(STALE);
+    }
+    let _ = resources::collect(&s.db, &app.resources);
+    Ok(Json(json!(library)))
+}
+
 async fn save_library(State(app): State<App>, Json(mut value): Json<Library>) -> Reply {
     if !value.valid() {
         return Err((StatusCode::BAD_REQUEST, "Проверьте настройки виджета"));
     }
-    if !value.save(&app.data.lock().await.db).map_err(|_| STORAGE)? {
-        return Err((
-            StatusCode::CONFLICT,
-            "Библиотека изменена в другой вкладке. Откройте её заново",
-        ));
+    let s = app.data.lock().await;
+    if Library::read(&s.db).map_err(|_| STORAGE)?.resources != value.resources
+        || !value.save(&s.db).map_err(|_| STORAGE)?
+    {
+        return Err(STALE);
     }
     Ok(Json(json!(value)))
 }
@@ -225,6 +329,17 @@ async fn publish(State(app): State<App>, Json(mut layout): Json<Layout>) -> Repl
         return Err(UPGRADE);
     }
     layout.version += 1;
+    if layout
+        .resources(false)
+        .collect::<std::collections::HashSet<_>>()
+        .iter()
+        .any(|id| !app.resources.join(id).is_file())
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Ресурс недоступен. Загрузите файл повторно",
+        ));
+    }
     // JSON normalization (notably integer thresholds stored as f64) may grow
     // a request that fit the body limit beyond the panel's download limit.
     if serde_json::to_vec(&layout).map_err(|_| STORAGE)?.len() > MAX_LAYOUT_BYTES {
@@ -234,6 +349,7 @@ async fn publish(State(app): State<App>, Json(mut layout): Json<Layout>) -> Repl
         ));
     }
     profile::publish(&mut s.db, &layout).map_err(|_| STORAGE)?;
+    let _ = resources::collect(&s.db, &app.resources);
     s.background_readings.clear();
     app.metrics.send_replace(None);
     app.controller.state.send_replace(None);
@@ -417,6 +533,22 @@ fn check_panel(s: &mut Data, hash: &str, headers: &HeaderMap) -> Result<(), Erro
     }
     s.incompatible_panel = None;
     Ok(())
+}
+
+async fn panel_resource(
+    State(app): State<App>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Response, Error> {
+    let hash = phone_hash(&headers)?;
+    {
+        let mut s = app.data.lock().await;
+        check_panel(&mut s, &hash, &headers)?;
+        if !s.layout.resources(true).any(|key| key == id) {
+            return Err(MISSING);
+        }
+    }
+    resource(&app, &id).await
 }
 
 async fn layout(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoResponse, Error> {

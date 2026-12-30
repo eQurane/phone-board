@@ -19,7 +19,8 @@ import { Icon, metricIcon } from './icons';
 import { MonitoringDialog } from './monitoring-dialog';
 import { WidgetLibrary, Publications } from './widget-library';
 import { CardParameters } from './widget-fields';
-import { planWidgetSave, widgetCard } from './widgets';
+import { planWidgetSave, replaceResource, widgetCard } from './widgets';
+import { ResourceLoader } from './resource-view';
 import { cardsInResponsiveOrder } from './responsive-layout';
 import {
   addPage, clonePage, copyPageToOrientation, countPageLinks, insertPage, movePage, moveResponsiveCard, removePage, renamePage,
@@ -38,9 +39,9 @@ import {
 import './editor.css';
 
 const token = getEditorToken();
+const client = agentClient(token);
 
 function Editor() {
-  const client = useMemo(() => agentClient(token), []);
   const [agent, setAgent] = useState<AgentState | null>(null);
   const [connection, setConnection] = useState<'loading' | 'ready' | 'offline' | 'denied'>(token ? 'loading' : 'denied');
   const [history, setHistory] = useState<DraftHistory>({ draft: null, past: [], future: [] });
@@ -550,6 +551,7 @@ function Editor() {
     {copyingPage && <CopyPageDialog page={copyingPage} target={copyTarget} destinationPages={copyDestinationPages}
       onCopy={confirmCopyPage} onClose={() => setCopyPageId(undefined)} />}
     {draft && (picker?.mode === 'add' || picker?.mode === 'library') && <WidgetLibrary client={client} draft={draft}
+      replaceFile={(id,key) => setHistory(current => replaceResource(current,id,key))}
       planSave={widget => {
         const plan = planWidgetSave(history,widget);
         return { removed:plan.removed, apply:() => setHistory(current =>
@@ -843,4 +845,4 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
   </dialog>;
 }
 
-createRoot(document.getElementById('root')!).render(<Editor />);
+createRoot(document.getElementById('root')!).render(<ResourceLoader.Provider value={client.resource}><Editor /></ResourceLoader.Provider>);

@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
-internal data class PanelLayout(val version: Long, val json: JSONObject) {
+internal data class PanelLayout(val version: Long, val json: JSONObject, val resources: Set<String> = emptySet()) {
     fun firstPageCards(landscape: Boolean): JSONArray {
         val orientation = if (landscape) "landscape" else "portrait"
         if (json.has("dashboards")) {
@@ -60,6 +60,7 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
             }
             if (version !in 1L..9_007_199_254_740_991L) throw JSONException("Invalid publication version")
             val cardIds = mutableSetOf<String>()
+            val resources = mutableSetOf<String>()
             if (paged) {
                 val dashboards = json.getJSONObject("dashboards")
                 if (dashboards.length() != 2 || json.has("cards") || json.has("landscape")) {
@@ -112,7 +113,8 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
                             }
                         }
                         val cards = page.getJSONArray("cards")
-                        checkCards(cards, cardIds, allowEmpty = true, pageIds = dashboardPageIds, supportsDiscord = supportsDiscord)
+                        checkCards(cards, cardIds, allowEmpty = true, pageIds = dashboardPageIds,
+                            supportsDiscord = supportsDiscord, resources = resources)
                         checkPlacement(cards, if (page.has("canvas")) 1 else 150)
                         checkResponsiveOrder(page, cards)
                     }
@@ -122,7 +124,7 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
                 checkCards(json.getJSONArray("cards"), cardIds, allowEmpty = false)
                 if (json.has("landscape")) checkCards(json.getJSONArray("landscape"), cardIds, allowEmpty = false)
             }
-            return PanelLayout(version, json)
+            return PanelLayout(version, json, resources)
         }
 
         private fun checkId(item: JSONObject, seen: MutableSet<String>): String {
@@ -149,7 +151,7 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
             }
         }
 
-        private fun checkWidget(widget: JSONObject) {
+        private fun checkWidget(widget: JSONObject, resources: MutableSet<String>) {
             checkId(widget, mutableSetOf())
             if (widget.getInt("width") !in 1..8192 || widget.getInt("height") !in 1..8192 ||
                 widget.getString("name").isBlank() || widget.opt("mode") !in setOf(null, "fit", "stretch", "responsive")
@@ -158,6 +160,8 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
             val ids = mutableSetOf<String>()
             val containers = mutableSetOf<String>()
             val parents = mutableMapOf<String, String>()
+            val hidden = mutableSetOf<String>()
+            val files = mutableMapOf<String, String>()
             for (i in 0 until layers.length()) {
                 val layer = layers.getJSONObject(i)
                 val id = checkId(layer, ids)
@@ -167,20 +171,35 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
                 ) throw JSONException("Invalid widget layer")
                 if (layer.getString("kind") in setOf("group", "row", "column")) containers.add(id)
                 if (layer.has("parent")) parents[id] = layer.getString("parent")
+                if (layer.optBoolean("hidden")) hidden.add(id)
+                val kind = layer.getString("kind")
+                val image = kind == "image" || kind == "icon"
+                if (image || layer.has("resource")) {
+                    val key = layer.getString("resource")
+                    val mime = PanelResources.mime(key) ?: throw JSONException("Invalid resource")
+                    if (image != mime.startsWith("image/") || !image && kind != "text" && kind != "value") {
+                        throw JSONException("Incompatible resource")
+                    }
+                    files[id] = key
+                }
             }
-            for (id in parents.keys) {
+            for (id in ids) {
+                var visible = id !in hidden
                 var depth = 0
                 var parent = parents[id]
                 while (parent != null) {
                     if (parent !in containers || ++depth > 64) throw JSONException("Invalid widget tree")
+                    if (parent in hidden) visible = false
                     parent = parents[parent]
                 }
+                if (visible) files[id]?.let(resources::add)
             }
         }
 
         private fun checkCards(
             cards: JSONArray, seen: MutableSet<String>, allowEmpty: Boolean,
             pageIds: Set<String>? = null, supportsDiscord: Boolean = false,
+            resources: MutableSet<String> = mutableSetOf(),
         ) {
             if (cards.length() > 12 || (!allowEmpty && cards.length() == 0)) throw JSONException("Invalid card count")
             for (index in 0 until cards.length()) {
@@ -190,7 +209,7 @@ internal data class PanelLayout(val version: Long, val json: JSONObject) {
                     card.opt("color") !is String || card.opt("bar") !is Boolean) throw JSONException("Invalid card")
                 if (card.getString("metric") == "widget") {
                     if (pageIds == null) throw JSONException("Missing pages for widget")
-                    checkWidget(card.getJSONObject("widget"))
+                    checkWidget(card.getJSONObject("widget"), resources)
                 } else if (card.getString("metric") !in readyCards || card.has("widget") || card.has("overrides")) {
                     throw JSONException("Unsupported card")
                 }

@@ -45,7 +45,8 @@ class PanelTransportTest {
             }
             val port = editor.query.substringAfter("testPort=").toInt()
             val pair = Pairing.create(probeLeaf(port))
-            val transport = PanelTransport(pair, port)
+            val files = PanelResources(File(dir, "panel-resources"))
+            val transport = PanelTransport(pair, files, port)
             client = transport
             assertEquals(403, transport.fetchLayout().code)
             assertEquals(202, transport.requestPairing("Kotlin integration"))
@@ -204,7 +205,32 @@ class PanelTransportTest {
             assertFalse(PanelMediaProtocol.validOpenPage(JSONObject(openPage.toString()).put("orientation", "landscape"), full))
             assertEquals(full.version, transport.fetchLayout().layout?.version)
             verifyScreenReports(transport, ws) { admin("state") }
-            val wrong = PanelTransport(Pairing(pair.token, byteArrayOf(0)), port)
+            val logo = """<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>"""
+            fun upload(name: String, revision: Int, data: String): String {
+                val request = Request.Builder().url(editor.resolve("/api/resources?name=$name&revision=$revision").toString())
+                    .header("Authorization", "Bearer " + editor.fragment)
+                    .post(data.toRequestBody("image/svg+xml".toMediaType())).build()
+                return editorClient.newCall(request).execute().use {
+                    assertEquals(200, it.code)
+                    JSONObject(requireNotNull(it.body).string()).getJSONArray("resources")
+                        .getJSONObject(revision).getString("id")
+                }
+            }
+            val key = upload("logo.svg", 0, logo)
+            val hidden = upload("hidden.svg", 1, logo.replace("16", "32"))
+            val art = JSONObject("""{"id":"art","width":50,"height":50,"name":"Art","layers":[
+                {"id":"logo","kind":"icon","w":50,"h":50,"x":0,"y":0,"color":"#FFFFFF","open":[],"resource":"$key"},
+                {"id":"hide","kind":"group","w":50,"h":50,"x":0,"y":0,"color":"#FFFFFF","open":[],"hidden":true},
+                {"id":"asset","kind":"image","w":50,"h":50,"x":0,"y":0,"color":"#FFFFFF","open":[],"parent":"hide","resource":"$hidden"}
+            ]}""")
+            full.firstPageCards(true).getJSONObject(0).put("metric","widget").put("bar",false).put("widget",art)
+            admin("publish", full.json)
+            val downloaded = requireNotNull(transport.fetchLayout().layout)
+            assertEquals(6L, downloaded.version)
+            val cache = File(dir, "panel-resources")
+            assertEquals(listOf(key), cache.list()?.toList())
+            assertEquals(logo, File(cache, key).readText())
+            val wrong = PanelTransport(Pairing(pair.token, byteArrayOf(0)), files, port)
             try {
                 assertThrows(IOException::class.java) { wrong.fetchLayout() }
             } finally { wrong.close() }
@@ -221,6 +247,11 @@ class PanelTransportTest {
             }
             assertEquals(0, agent.exitValue())
             File(dir, "profile.db").delete()
+            for (name in listOf("panel-resources", "resources")) {
+                val folder = File(dir, name)
+                folder.listFiles()?.forEach { it.delete() }
+                folder.delete()
+            }
             dir.delete()
         }
     }

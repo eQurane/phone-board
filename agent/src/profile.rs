@@ -29,6 +29,7 @@ mod navigation;
 mod navigation_cards;
 mod page_appearance;
 mod page_canvas;
+pub mod resources;
 pub mod widgets;
 use navigation::DashboardNavigation;
 use navigation_cards::{NavigationButton, NAVIGATION_METRIC};
@@ -682,6 +683,7 @@ impl Profile {
             }
             tx.commit()?;
         }
+        let _ = resources::collect(&db, &folder.join("resources"));
         let migration_notice = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM kv WHERE name='migrationNotice')",
             [],

@@ -3,7 +3,7 @@ import { editCards, isColor, isId, isProcessName, type Card, type Draft, type Dr
 export const kinds = {
   text: 'Подпись', value: 'Значение', bar: 'Полоса', vertical: 'Вертикальная полоса',
   ring: 'Кольцо', arc: 'Дуга', scale: 'Шкала', chart: 'График истории',
-  background: 'Фон', line: 'Линия', circle: 'Круг', rect: 'Прямоугольник',
+  background: 'Фон', image: 'Изображение', icon: 'Иконка', line: 'Линия', circle: 'Круг', rect: 'Прямоугольник',
   group: 'Группа', row: 'Горизонтальный контейнер', column: 'Вертикальный контейнер',
 };
 export type Kind = keyof typeof kinds;
@@ -15,7 +15,7 @@ export type Alignment = 'start' | 'center' | 'end' | 'between';
 export type Parameter = 'text' | 'color' | 'unit' | 'source' | 'precision';
 export type Overrides = Record<string, string | number>;
 export type Layer = Rect & {
-  id: string; kind: Kind; color: string; text?: string; open: Parameter[];
+  id: string; kind: Kind; color: string; text?: string; open: Parameter[]; resource?: string;
   source?: string; font?: number; precision?: number; unit?: string; prefix?: string; fallback?: string;
   max?: number; thresholds?: { at: number; color: string }[];
   parent?: string; name?: string; hidden?: boolean; locked?: boolean;
@@ -26,7 +26,39 @@ export type Layer = Rect & {
 };
 export type Widget = { id: string; name: string; width: number; height: number; folder?: string; layers: Layer[];
   mode?: 'fit' | 'stretch' | 'responsive' };
-export type Library = { revision: number; widgets: Widget[]; favorites: string[] };
+export type Resource = { id: string; name: string };
+export type Library = { revision: number; widgets: Widget[]; favorites: string[]; resources?: Resource[] };
+export function isFont(id: string) {
+  return /^[0-9a-f]{64}\.(ttf|otf)$/.test(id);
+}
+
+export function isImage(kind: Kind) {
+  return kind === 'image' || kind === 'icon';
+}
+
+export function replaceResource(history: DraftHistory, id: string, replacement: string): DraftHistory {
+  const revised = new Map<Draft, Draft>();
+  function sync(draft: Draft) {
+    const known = revised.get(draft);
+    if (known) return known;
+    let updated = draft;
+    for (const view of ['portrait','landscape'] as const) {
+      for (const page of draft.dashboards[view].pages) {
+        updated = editCards(updated, view, cards => cards.map(card => {
+          const widget = card.widget;
+          if (!widget?.layers.some(l => l.resource === id)) return card;
+          const layers = widget.layers.map(l => l.resource === id ? {...l,resource:replacement} : l);
+          return {...card, widget:{...widget,layers}};
+        }), page.id);
+      }
+    }
+    revised.set(draft,updated);
+    return updated;
+  }
+  const edit = (entry: DraftHistory['past'][number]) =>
+    ({ ...entry, before:sync(entry.before), after:sync(entry.after) });
+  return { ...history, draft:history.draft && sync(history.draft), past:history.past.map(edit), future:history.future.map(edit) };
+}
 
 // A lock protects its descendants, and also the containers that could transform
 // or remove it. Siblings remain editable.
@@ -135,7 +167,7 @@ export function planWidgetSave(history: DraftHistory, widget: Widget) {
 }
 
 export function parameters(kind: Kind): Parameter[] {
-  if (isContainer(kind)) return [];
+  if (isContainer(kind) || isImage(kind)) return [];
   if (kind === 'text') return ['text', 'color'];
   if (kind === 'value') return ['source', 'color', 'unit', 'precision'];
   if (['bar', 'vertical', 'ring', 'arc', 'scale', 'chart'].includes(kind)) return ['source', 'color'];
@@ -202,6 +234,10 @@ export function validWidget(value: unknown, overrides?: unknown): value is Widge
         .some(n => n !== undefined && n !== 0 && !size(n))
       || [layer.minW,layer.maxW,layer.minH,layer.maxH].some(n => n !== undefined && !size(n))
       || (layer.minW ?? 1) > (layer.maxW ?? 8192) || (layer.minH ?? 1) > (layer.maxH ?? 8192)) return false;
+    if (isImage(layer.kind)) {
+      if (typeof layer.resource !== 'string' || !/^[0-9a-f]{64}\.(png|jpg|svg|webp)$/.test(layer.resource)) return false;
+    } else if (layer.resource !== undefined &&
+      (typeof layer.resource !== 'string' || !isFont(layer.resource) || !['text','value'].includes(layer.kind))) return false;
     ids.set(layer.id,layer);
     const fields = parameters(layer.kind);
     if (fields.includes('source') ? !validField('source', layer.source, layer.kind) : layer.source !== undefined) return false;

@@ -26,6 +26,25 @@ function draft() {
   }});
 }
 
+test('resources match layer types and replacing a font updates both drafts and undo without touching saved cards',()=>{
+  const font='a'.repeat(64)+'.ttf', replacement='b'.repeat(64)+'.otf', image='c'.repeat(64)+'.svg';
+  const art={...widget,layers:[{...title,resource:font},
+    {...title,kind:'icon',open:[],id:'logo',resource:image}]};
+  assert.ok(widgets.validWidget(art));
+  for(const invalid of [{...title,resource:image},{...art.layers[1],resource:font},
+    {...art.layers[1],resource:'../image.png'},{...art.layers[1],resource:undefined}])
+    assert.equal(widgets.validWidget({...widget,layers:[invalid]}),false);
+  const initial=draft();
+  for(const dashboard of Object.values(initial.dashboards)) dashboard.pages[0].cards[0].widget=art;
+  const history=recordEdit({draft:initial,past:[],future:[]},d=>editCards(d,'portrait',()=>[]));
+  const updated=widgets.replaceResource(history,font,replacement);
+  const restored=travelHistory(updated,'undo').draft;
+  for(const dashboard of Object.values(restored.dashboards))
+    assert.deepEqual(dashboard.pages[0].cards[0].widget.layers.map(l=>l.resource),[replacement,image]);
+  assert.equal(restored.saved.dashboards.portrait.pages[0].cards[0].widget.layers[0].resource,font);
+  assert.equal(restored.dashboards.portrait.pages[0].cards[0].overrides['title:text'],'Мой GPU');
+});
+
 test('saving in both orientations removes only withdrawn overrides and leaves publication intact',()=>{
   const initial=draft();
   const updated={...widget,layers:[{...title,color:'#123456',open:['text']}]};

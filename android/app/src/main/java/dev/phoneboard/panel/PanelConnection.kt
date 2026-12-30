@@ -112,7 +112,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
             val candidate = Pairing.create(probeLeaf())
             if (stopped) return
             offer = candidate
-            replaceTransport(PanelTransport(candidate))
+            replaceTransport(PanelTransport(candidate, store.resources))
             show(PanelStatus.Offer(candidate.verificationCode))
         } catch (_: IOException) {
             reconnect("Подключите телефон к компьютеру по USB и запустите Phone Board Agent.")
@@ -177,7 +177,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
 
     private fun connect() {
         val saved = pairing ?: return
-        val client = transport ?: PanelTransport(saved).also(::replaceTransport)
+        val client = transport ?: PanelTransport(saved, store.resources).also(::replaceTransport)
         val layout = fetchLayout(client) ?: return
         publishLayout(layout)
         openEvents(client)

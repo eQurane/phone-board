@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash, randomBytes } from 'node:crypto';
 import { request } from 'node:https';
-import { mkdtemp, unlink, rmdir } from 'node:fs/promises';
+import { mkdtemp, unlink, rmdir, readdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -70,8 +70,14 @@ async function mobile(path,body,expected=200,protocol='8'){
         assert.equal(cert.subjectaltname,'IP Address:127.0.0.1');
         leaf={raw:cert.raw,pem:'-----BEGIN CERTIFICATE-----\n'+cert.raw.toString('base64')+'\n-----END CERTIFICATE-----'};
       }else assert.deepEqual(cert.raw,leaf.raw);
-      let data='';res.setEncoding('utf8');res.on('data',s=>data+=s);
+      const chunks=[];res.on('data',s=>chunks.push(s));
       res.on('end',()=>{try{
+        const bytes=Buffer.concat(chunks);
+        if(path.startsWith('/resources/') && expected===200){
+          assert.equal(res.statusCode,200);
+          return resolve(bytes);
+        }
+        const data=bytes.toString();
         assert.equal(res.statusCode,expected,path+' '+data);
         if(path==='/layout' && expected===200){
           assert.equal(res.headers[protocolHeader],String(protocol));
@@ -96,7 +102,89 @@ async function until(check,attempts=100){
   for(let i=0;i<attempts;i++){if(await check())return;await delay(80)}
   throw new Error('Timeout: '+check);
 }
-try{
+async function resources(){
+  const upload=async(name,body,status=200)=>{
+    const {revision}=await admin('library');
+    const response=await fetch(editor+'/api/resources?'+new URLSearchParams({name,revision}),{
+      method:'POST',headers:auth(token),body
+    });
+    assert.equal(response.status,status,name);
+    if(status===200) return (await response.json()).resources.find(r=>r.id.startsWith(createHash('sha256').update(body).digest('hex')));
+  };
+  const svg='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle r="8"/></svg>';
+  await upload('bad.png','wrong data',400);
+  const image=await upload('Знак.svg',svg);
+  assert.deepEqual(await upload('copy.svg',svg),image);
+  await stop();
+  await start();
+  assert.deepEqual((await admin('library')).resources,[image]);
+  assert.equal(image.name,'Знак.svg');
+  assert.deepEqual(await readdir(join(dir,'resources')),[image.id]);
+  assert.equal(await (await fetch(editor+'/api/resources/'+image.id,{headers:auth(token)})).text(),svg);
+  assert.equal((await fetch(editor+'/api/resources/'+image.id)).status,403);
+  console.log('PASS: resource upload, deduplication and editor restart');
+  await mobile('/layout',null,403);
+  await mobile('/resources/'+image.id,null,403);
+  await mobile('/pair',{name:'Resource panel',token:credential},202);
+  await admin('approve',{code:(await admin('state')).pending.code});
+  const fontBytes=await readFile(join(process.env.WINDIR,'Fonts','arial.ttf'));
+  const font=await upload('Arial.ttf',fontBytes);
+  const other=await upload('Mono.ttf',await readFile(join(process.env.WINDIR,'Fonts','consola.ttf')));
+  const wide=await upload('wide.svg',svg.replace('16','17'));
+  const unused=await upload('unused.svg',svg.replace('16','18'));
+  const layer={x:0,y:0,w:80,h:40,color:'#ffffff',open:[]};
+  const makeWidget=(id,kind)=>({id,name:id,width:240,height:120,layers:[
+    {...layer,id:'title',kind:'text',text:'GPU',resource:font.id},
+    {...layer,id:'logo',kind,resource:image.id},
+  ]});
+  const widgets=[makeWidget('one','icon'),makeWidget('two','image')];
+  widgets[1].layers.push({...layer,id:'extra',kind:'image',resource:wide.id},
+    {...layer,id:'group',kind:'group',hidden:true},
+    {...layer,id:'hidden',kind:'image',parent:'group',resource:unused.id});
+  const library=await admin('library',{...await admin('library'),widgets});
+  const card=widget=>({id:widget.id,metric:'widget',widget,bar:false,label:widget.name,color:'#ffffff'});
+  const publish=async items=>(await admin('publish',wire((await mobile('/layout')).version,
+    items.slice(0,1).map(card),items.slice(1).map(card)))).version;
+  await mobile('/resources/'+font.id,null,404);
+  const original=await publish(widgets);
+  assert.deepEqual(await mobile('/resources/'+font.id),fontBytes);
+  assert.equal((await mobile('/resources/'+image.id)).toString(),svg);
+  assert.equal((await mobile('/resources/'+wide.id)).toString(),svg.replace('16','17'));
+  await mobile('/resources/'+unused.id,null,404);
+  await mobile('/resources/'+other.id,null,404);
+  const invalid=structuredClone(widgets[0]);
+  invalid.layers[0].resource=image.id;
+  await admin('publish',wire(original,[card(invalid)]),400);
+  invalid.layers[0].resource='0'.repeat(64)+'.ttf';
+  await admin('publish',wire(original,[card(invalid)]),400);
+  console.log('PASS: only visible resources of both published dashboards are available to the panel');
+  const remove={revision:library.revision,id:font.id};
+  await admin('resources/remove',remove,400);
+  await admin('resources/remove',{...remove,replacement:image.id},400);
+  await admin('resources/remove',{...remove,replacement:other.id,revision:0},409);
+  assert.deepEqual(await admin('library'),library);
+  const updated=await admin('resources/remove',{...remove,replacement:other.id});
+  assert.deepEqual(updated.widgets.map(w=>w.layers[0].resource),[other.id,other.id]);
+  assert.ok(!updated.resources.some(r=>r.id===font.id));
+  assert.deepEqual(await mobile('/resources/'+font.id),fontBytes);
+  const changed=await publish(updated.widgets);
+  await mobile('/resources/'+font.id,null,404);
+  const deleted=await admin('library',{...updated,widgets:[]});
+  const old=await admin('history/'+original);
+  assert.deepEqual(cardsFrom(old)[0].widget,widgets[0]);
+  assert.deepEqual(await admin('library'),deleted);
+  assert.equal((await mobile('/layout')).version,changed);
+  assert.deepEqual(Buffer.from(await (await fetch(editor+'/api/resources/'+font.id,{headers:auth(token)})).arrayBuffer()),fontBytes);
+  await admin('publish',{...old,version:changed});
+  assert.deepEqual(await mobile('/resources/'+font.id),fontBytes);
+  for(let i=0;i<9;i++) await publish([]);
+  await admin('history/'+original,null,404);
+  assert.ok((await readdir(join(dir,'resources'))).includes(font.id));
+  await publish([]);
+  assert.deepEqual((await readdir(join(dir,'resources'))).sort(),deleted.resources.map(r=>r.id).sort());
+  console.log('PASS: replacement, snapshot restoration and retention until the last reference expires');
+}
+async function smoke(){
   await start();
   const widget={id:'badge',name:'GPU',width:360,height:200,layers:[
     {id:'title',kind:'text',text:'Видеокарта',color:'#abcdef',x:10,y:10,w:140,h:24,open:['text']}
@@ -710,9 +798,17 @@ try{
   assert.deepEqual(cardsFrom((await admin('state')).layout),[single]);
   await admin('history/'+firstVersion,null,404);
   console.log('PASS: widget snapshots and ten dated publications survive library deletion');
+}
+try{
+  if(process.argv.includes('--resources')) await start();
+  else await smoke();
+  await resources();
 }finally{
   socket?.terminate();
   await stop();
+  const folder=join(dir,'resources');
+  for(const file of await readdir(folder).catch(()=>[])) await unlink(join(folder,file));
+  await rmdir(folder).catch(()=>{});
   await unlink(join(dir,'profile.db')).catch(()=>{});
   await rmdir(dir).catch(()=>{});
 }

@@ -4,6 +4,7 @@ import { isLayout, receiveLayout, type Draft, type MetricDescriptor, type Metric
 import { duplicateWidget, fromReady, newWidget, planChange, type Library, type Widget } from './widgets';
 import { WidgetView } from './widget-view';
 import { WidgetBuilder } from './widget-builder';
+import { ResourceLibrary, verifyFile } from './resource-library';
 import { names } from './widget-fields';
 import { Icon, metricIcon } from './icons';
 import './widget-library.css';
@@ -62,13 +63,15 @@ export function Publications({ client, onClose, commit }: Actions) {
   </dialog>;
 }
 
-export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, onChoose, onAdd, onClose, commit, planSave }: Actions & {
+export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, onChoose, onAdd, onClose, commit, planSave, replaceFile }: Actions & {
+  replaceFile: (id: string, key: string) => void;
   draft: Draft; catalog: MetricDescriptor[]; ready: MetricDescriptor[]; metrics: Metrics | null; adding: boolean;
   onChoose: (metric: MetricDescriptor) => void; onAdd: (widget: Widget) => void;
   planSave: (widget: Widget) => Losses & { apply: () => void };
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [library, setLibrary] = useState<Library>();
+  const [resources, showResources] = useState(false);
   const [editing, edit] = useState<Widget>();
   const [deleting, remove] = useState<Widget>();
   const [replacement, replace] = useState('');
@@ -90,6 +93,31 @@ export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, 
       const key = card.widget?.id ?? card.metric;
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
+  }
+  async function upload(files: File[]) {
+    if (busy || !library) return;
+    setBusy(true);
+    setError('');
+    let current = library;
+    try {
+      for (const file of files) {
+        await verifyFile(file);
+        current = await client.upload(file,current.revision);
+        setLibrary(current);
+      }
+    } catch (e) { setError(String(e)); }
+    finally { setBusy(false); }
+  }
+  async function removeFile(id: string, key?: string) {
+    if (busy || !library) return false;
+    setBusy(true);
+    setError('');
+    try {
+      setLibrary(await client.removeResource(library.revision,id,key));
+      if (key) replaceFile(id,key);
+      return true;
+    } catch (e) { setError(String(e)); return false; }
+    finally { setBusy(false); }
   }
   async function write(next: Library, apply?: () => void) {
     if (busy) return;
@@ -142,11 +170,14 @@ export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, 
   return <dialog ref={ref} className={'widget-dialog' + (editing ? ' fullscreen' : '')} aria-label="Библиотека виджетов"
     onClose={e => { if (e.target === e.currentTarget) onClose(); }} onCancel={e => {
       if (e.target !== e.currentTarget) return;
-      if (editing || deleting || busy) e.preventDefault();
+      if (editing || deleting || resources || busy) e.preventDefault();
+      if (!busy && resources) showResources(false);
       if (!busy && deleting) remove(undefined);
     }}>
     {error && <div className="notice error-notice" role="alert">{error}</div>}
-    {editing ? <WidgetBuilder initial={editing} catalog={catalog} metrics={metrics} monitoring={draft.monitoring}
+    {resources && library ? <ResourceLibrary {...{library,draft,upload,busy}} remove={removeFile} close={() => showResources(false)} />
+    : editing ? <WidgetBuilder initial={editing} catalog={catalog} metrics={metrics} monitoring={draft.monitoring}
+      resources={library?.resources ?? []} upload={upload}
       count={counts.get(editing.id) ?? 0} folders={folders} onSave={save} busy={busy} onBack={() => { edit(undefined); setError(''); }} />
     : deleting && removal ? <section className="widget-delete" inert={busy}>
       <h2>Удалить «{deleting.name}»?</h2>
@@ -166,6 +197,7 @@ export function WidgetLibrary({ client, draft, catalog, ready, metrics, adding, 
     </section> : <>
       <header className="widget-toolbar">
         <h2>{adding ? 'Добавить карточку' : 'Библиотека виджетов'}</h2>
+        <button className="button" disabled={!library || busy} onClick={() => showResources(true)}>Ресурсы</button>
         <button className="button primary-button" disabled={!library || busy} onClick={() => edit(newWidget())}>+ Создать виджет</button>
         <button className="icon-button" onClick={onClose} disabled={busy} aria-label="Закрыть">×</button>
       </header>

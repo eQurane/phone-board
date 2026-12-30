@@ -34,7 +34,8 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureWindow()
-        panel = LocalPanel(this, ::pageChanged, ::bridgeMessage)
+        val store = PanelStore(applicationContext)
+        panel = LocalPanel(this, store.resources, ::pageChanged, ::bridgeMessage)
         waiting = WaitingScreen(this) {
             if (status == PanelStatus.Connected && panel.hasError) {
                 panel.load()
@@ -61,7 +62,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
         setContentView(root)
         updateView()
         panel.load()
-        connection = PanelConnection(PanelStore(applicationContext), this)
+        connection = PanelConnection(store, this)
         connection.start()
     }
 

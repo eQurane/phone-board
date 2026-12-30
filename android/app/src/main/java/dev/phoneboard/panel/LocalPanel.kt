@@ -16,6 +16,7 @@ import java.io.ByteArrayInputStream
 
 internal class LocalPanel(
     activity: Activity,
+    resources: PanelResources,
     private val pageChanged: () -> Unit,
     private val bridgeMessage: (String) -> Unit,
 ) {
@@ -55,6 +56,16 @@ internal class LocalPanel(
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
                 val uri = request.url
+                if (isLocalOrigin(uri) && request.method == "GET" && !request.isForMainFrame &&
+                    uri.path?.startsWith("/resources/") == true) {
+                    val key = uri.path!!.removePrefix("/resources/")
+                    val mime = PanelResources.mime(key) ?: return emptyResponse(404, "Not Found")
+                    val stream = resources.open(key) ?: return emptyResponse(404, "Not Found")
+                    return WebResourceResponse(mime, null, 200, "OK", mapOf(
+                        "Content-Security-Policy" to "default-src 'none'; sandbox",
+                        "X-Content-Type-Options" to "nosniff", "Cache-Control" to "no-store",
+                    ), stream)
+                }
                 if (!isPanelAsset(uri) || request.method != "GET") return emptyResponse(403, "Forbidden")
                 val resource = assets.shouldInterceptRequest(uri) ?: return emptyResponse(404, "Not Found")
                 if (resource.data == null) return emptyResponse(404, "Not Found")

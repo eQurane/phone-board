@@ -165,7 +165,7 @@ export function LayerProperties({ layer, catalog, update, inFlow }: {
       <input type="checkbox" title={'Настраивать в карточке · ' + names[field]} checked={layer.open.includes(field)}
         onChange={e => update({ open: e.target.checked ? [...layer.open, field] : layer.open.filter(k => k !== field) })} />
     </div>)}
-    {!container && <small>Отметьте параметры, доступные в карточке.</small>}
+    {!!parameters(layer.kind).length && <small>Отметьте параметры, доступные в карточке.</small>}
     {['text','value'].includes(layer.kind) && <Dimension name="Размер шрифта" value={layer.font ?? 24} onChange={font => update({ font })} />}
     {layer.kind === 'value' && <label>Префикс<input value={layer.prefix ?? ''} onChange={e => update({ prefix: e.target.value })} /></label>}
     {layer.source !== undefined && <>

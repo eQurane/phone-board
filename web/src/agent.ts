@@ -23,14 +23,18 @@ export class AgentError extends Error {
 }
 
 export function agentClient(token: string) {
-  async function request(path: string, init: RequestInit = {}) {
+  async function fetchResponse(path: string, init: RequestInit = {}) {
     const response = await fetch(`/api/${path}`, {
       ...init,
       cache: 'no-store',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': init.body instanceof Blob ? 'application/octet-stream' : 'application/json' },
     });
     if (!response.ok) throw new AgentError(response.status, (await response.text()).trim());
-    return response.json();
+    return response;
+  }
+
+  async function request(path: string, init?: RequestInit) {
+    return (await fetchResponse(path,init)).json();
   }
 
   function post(path: string, body: object) {
@@ -62,6 +66,11 @@ export function agentClient(token: string) {
     revoke: () => post('revoke', {}),
     publish: (layout: Layout) => post('publish', layout),
     library: (): Promise<Library> => request('library'),
+    resource: async (key: string) => (await fetchResponse('resources/' + key)).blob(),
+    upload: (file: File, revision: number): Promise<Library> =>
+      request('resources?' + new URLSearchParams({name:file.name,revision:String(revision)}), {method:'POST',body:file}),
+    removeResource: (revision: number, id: string, replacement?: string): Promise<Library> =>
+      post('resources/remove', { revision, id, replacement }),
     saveLibrary: (value: Library): Promise<Library> => post('library', value),
     history: (): Promise<{ version: number; publishedAt: number | null }[]> => request('history'),
     snapshot: (version: number, signal: AbortSignal): Promise<Layout> => request('history/' + version, { signal }),

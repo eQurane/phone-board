@@ -38,6 +38,7 @@ struct Agent {
     session: watch::Sender<u64>,
     host: String,
     admin: String,
+    resources: PathBuf,
     cert: Vec<u8>,
 }
 struct Data {
@@ -120,6 +121,7 @@ async fn run(headless: bool) -> Result<()> {
         controller,
         host,
         admin: random()?,
+        resources: dir.join("resources"),
         cert: p.cert,
         metrics: watch::channel(None).0,
         version: watch::channel(p.layout.version).0,

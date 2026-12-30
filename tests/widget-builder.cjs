@@ -3,7 +3,7 @@ const { chromium } = require('playwright-core');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
-const { mkdtemp, unlink, rmdir } = require('node:fs/promises');
+const { mkdtemp, unlink, rmdir, readdir } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
@@ -200,6 +200,62 @@ async function check() {
     assert.equal(await layers.count(),2);
     assert.deepEqual(errors, []);
     console.log('PASS: widget constructor');
+    await button('← Назад').click();
+    await button('Ресурсы').click();
+    const fonts = join(process.env.WINDIR,'Fonts');
+    const files = page.getByLabel('Загрузить ресурсы');
+    await files.setInputFiles([join(fonts,'arial.ttf'),join(fonts,'consola.ttf')]);
+    await page.getByText('consola.ttf',{exact:true}).waitFor();
+    await files.setInputFiles({name:'logo.svg',mimeType:'image/svg+xml',
+      buffer:Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50"><rect width="50" height="50" fill="red"/></svg>')});
+    await page.getByText('logo.svg',{exact:true}).waitFor();
+    for (const format of ['png','jpeg','webp']) {
+      const encoded = await page.evaluate(type => {
+        const bitmap = document.createElement('canvas');
+        bitmap.width = bitmap.height = 8;
+        bitmap.getContext('2d').fillRect(0,0,8,8);
+        return bitmap.toDataURL('image/'+type).split(',')[1];
+      },format);
+      await files.setInputFiles({name:'test.'+format,mimeType:'image/'+format,buffer:Buffer.from(encoded,'base64')});
+      await page.getByText('test.'+format,{exact:true}).waitFor();
+    }
+    if (process.env.PHONEBOARD_TEST_OTF) {
+      await files.setInputFiles(process.env.PHONEBOARD_TEST_OTF);
+      await page.getByText(/\.otf$/i).first().waitFor();
+    }
+    await page.waitForFunction(()=>Array.from(document.images).filter(img=>img.naturalWidth>0).length>=4);
+    await button('К виджетам').click();
+    await button('+ Создать виджет').click();
+    await page.getByLabel('Название виджета').fill('С логотипом');
+    await button('Подпись').click();
+    await page.getByRole('combobox',{name:'Шрифт',exact:true}).selectOption({label:'arial.ttf'});
+    await button('Иконка').click();
+    await page.getByLabel('Файл изображения').selectOption({label:'logo.svg'});
+    await canvas.locator('image[href^="blob:"]').waitFor();
+    await page.waitForFunction(()=>Array.from(document.fonts).some(f=>f.family.startsWith('PB') && f.status==='loaded'));
+    await button('Сохранить').click();
+    const art = page.getByRole('article').filter({hasText:'С логотипом'}).first();
+    await art.getByText('Дублировать').click();
+    await page.getByText('Копия · С логотипом').waitFor();
+    await page.reload();
+    await button('Виджеты').click();
+    await button('Ресурсы').click();
+    const remove = button('Удалить arial.ttf');
+    await remove.click();
+    const confirm = button('Заменить и удалить');
+    assert.ok(await confirm.isDisabled());
+    assert.equal(await page.getByRole('listitem').filter({hasText:'С логотипом'}).count(),2);
+    await button('Отмена').click();
+    await remove.click();
+    await page.getByLabel('Заменить на').selectOption({label:'consola.ttf'});
+    await confirm.click();
+    await remove.waitFor({state:'detached'});
+    await button('К виджетам').click();
+    await art.getByText('Изменить').click();
+    await page.getByRole('tree').getByText('Текст',{exact:true}).click();
+    assert.equal(await page.getByRole('combobox',{name:'Шрифт',exact:true}).locator('option:checked').textContent(),'consola.ttf');
+    assert.deepEqual(errors, []);
+    console.log('PASS: resource gallery, rendering, cancellation and replacement');
   } finally {
     await browser?.close();
     if (agent.exitCode === null && agent.pid) {
@@ -208,6 +264,9 @@ async function check() {
       await closed;
     }
     await unlink(join(dir,'profile.db')).catch(()=>{});
+    const folder=join(dir,'resources');
+    for (const file of await readdir(folder).catch(()=>[])) await unlink(join(folder,file));
+    await rmdir(folder).catch(()=>{});
     await rmdir(dir);
   }
 }

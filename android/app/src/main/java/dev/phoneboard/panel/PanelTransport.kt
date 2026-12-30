@@ -68,7 +68,7 @@ internal fun probeLeaf(port: Int = PORT): ByteArray {
     }
 }
 
-internal class PanelTransport(private val pairing: Pairing, private val port: Int = PORT) {
+internal class PanelTransport(private val pairing: Pairing, private val resources: PanelResources, private val port: Int = PORT) {
     private var eventProtocol = PANEL_PROTOCOL
     val supportsDiscord: Boolean get() = eventProtocol >= DISCORD_PROTOCOL
     private val trust = LeafTrust { certificate ->
@@ -122,6 +122,15 @@ internal class PanelTransport(private val pairing: Pairing, private val port: In
                 PanelLayout.decode(json, paged = true, supportsDiscord = true)
             } else {
                 PanelLayout.fromPreviousAgent(json, supportsDiscord = protocol >= DISCORD_PROTOCOL)
+            }
+            resources.prepare(layout.resources) { key ->
+                val download = authorized("https://$HOST:$port/resources/$key", protocol).build()
+                client.newCall(download).execute().use { file ->
+                    if (file.code != 200) throw IOException("Resource unavailable")
+                    val data = file.body?.source() ?: throw IOException("Missing resource body")
+                    if (data.request(PanelResources.MAX_BYTES + 1)) throw IOException("Resource too large")
+                    data.readByteArray()
+                }
             }
             eventProtocol = protocol
             LayoutResponse(response.code, layout)

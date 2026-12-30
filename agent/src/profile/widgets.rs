@@ -1,3 +1,4 @@
+use super::resources::{mime, Resource};
 use super::{valid_color, valid_id, valid_process};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
@@ -20,6 +21,8 @@ pub struct Library {
     pub revision: u64,
     widgets: Vec<Widget>,
     favorites: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resources: Vec<Resource>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -63,6 +66,8 @@ struct Layer {
     thresholds: Option<Vec<Threshold>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     font: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resource: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     max: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -186,7 +191,19 @@ impl Layer {
     }
 
     fn valid(&self) -> bool {
+        let image = matches!(self.kind.as_str(), "image" | "icon");
+        if let Some(id) = &self.resource {
+            let Some(format) = mime(id) else { return false };
+            if !(image && format.starts_with("image/")
+                || matches!(self.kind.as_str(), "text" | "value") && format.starts_with("font/"))
+            {
+                return false;
+            }
+        } else if image {
+            return false;
+        }
         let dynamic = match self.kind.as_str() {
+            _ if image && self.open.is_empty() => false,
             "text" | "background" | "line" | "circle" | "rect" => false,
             "value" | "bar" | "vertical" | "ring" | "arc" | "scale" | "chart" => true,
             _ if self.container() && self.open.is_empty() => false,
@@ -218,6 +235,17 @@ impl Layer {
 }
 
 impl Widget {
+    pub fn resources(&self, visible_only: bool) -> impl Iterator<Item = &str> {
+        let index = visible_only.then(|| self.layer_index());
+        self.layers.iter().filter_map(move |layer| {
+            let id = layer.resource.as_deref()?;
+            index
+                .as_ref()
+                .is_none_or(|layers| layer.visible(layers) == Some(true))
+                .then_some(id)
+        })
+    }
+
     fn layer_index(&self) -> HashMap<&str, &Layer> {
         self.layers
             .iter()
@@ -282,6 +310,33 @@ impl Widget {
 }
 
 impl Library {
+    pub fn remove_resource(&mut self, id: &str, replacement: Option<&str>) -> bool {
+        if !self.resources.iter().any(|item| item.id == id) {
+            return false;
+        }
+        if let Some(key) = replacement {
+            if key == id
+                || !self.resources.iter().any(|item| item.id == key)
+                || mime(id).map(|m| m.starts_with("font/"))
+                    != mime(key).map(|m| m.starts_with("font/"))
+            {
+                return false;
+            }
+        }
+        for layer in self
+            .widgets
+            .iter_mut()
+            .flat_map(|widget| &mut widget.layers)
+        {
+            if layer.resource.as_deref() == Some(id) {
+                let Some(key) = replacement else { return false };
+                layer.resource = Some(key.to_owned());
+            }
+        }
+        self.resources.retain(|item| item.id != id);
+        true
+    }
+
     pub fn read(db: &Connection) -> Result<Self> {
         let bytes: Option<Vec<u8>> = db
             .query_row("SELECT data FROM kv WHERE name='widgets'", [], |r| r.get(0))
@@ -294,9 +349,12 @@ impl Library {
 
     pub fn valid(&self) -> bool {
         let mut ids = HashSet::new();
-        self.widgets
-            .iter()
-            .all(|widget| widget.valid(None) && ids.insert(&widget.id))
+        let files: HashSet<_> = self.resources.iter().map(|r| r.id.as_str()).collect();
+        self.widgets.iter().all(|widget| {
+            widget.valid(None)
+                && ids.insert(&widget.id)
+                && widget.resources(false).all(|id| files.contains(id))
+        })
     }
 
     pub fn save(&mut self, db: &Connection) -> Result<bool> {

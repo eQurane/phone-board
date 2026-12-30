@@ -1,17 +1,22 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { defaultMonitoring, type MetricReading, type Metrics, type Monitoring } from './model';
 import { layerReading, layoutWidget, widgetFontSize, widgetTextWidth, widgetViewport } from './widget-layout';
+import { useResource } from './resource-view';
 import { historyPath, isContainer, presentation, resolveLayer, type Layer, type Overrides, type Widget } from './widgets';
 
 function Shape({ layer, reading, minutes, fontSize }: { layer: Layer; reading?: MetricReading; minutes: number; fontSize: number }) {
   const { kind, w, h } = layer;
+  const resource = useResource(layer.resource);
   const { color, text, fraction } = presentation(layer, reading);
   const size = Math.min(w, h);
   const textWidth = layer.widthMode === 'hug' ? widgetTextWidth(text, fontSize) : 0;
   const label = <text x={0} y={h / 2} dominantBaseline="central" fill={color}
-    fontSize={fontSize} fontWeight={kind === 'value' ? 600 : 500}
+    fontSize={fontSize} fontFamily={resource?.family} fontWeight={resource?.family ? 400 : kind === 'value' ? 600 : 500}
     textLength={textWidth || undefined} lengthAdjust={textWidth ? 'spacingAndGlyphs' : undefined}>{text}</text>;
   switch (kind) {
+    case 'image': case 'icon': return resource?.url
+      ? <image width={w} height={h} href={resource.url} preserveAspectRatio="xMidYMid meet" />
+      : <rect width={w} height={h} fill="none" stroke={color} strokeDasharray="5 4" />;
     case 'text': case 'value': return label;
     case 'background': case 'rect': return <rect width={w} height={h} rx={layer.radius} fill={color} />;
     case 'circle': return <circle cx={w / 2} cy={h / 2} r={size / 2} fill={color} />;

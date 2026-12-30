@@ -9,6 +9,7 @@ import java.io.File
 import java.io.IOException
 
 internal class PanelStore(context: Context) {
+    val resources = PanelResources(File(context.noBackupFilesDir, "resources"))
     private val pairingFile = AtomicFile(File(context.noBackupFilesDir, "pairing.json"))
     private val layoutFile = AtomicFile(File(context.noBackupFilesDir, "layout.json"))
 
@@ -47,6 +48,7 @@ internal class PanelStore(context: Context) {
     fun reset() {
         pairingFile.delete()
         layoutFile.delete()
+        resources.clear()
     }
 
     private fun AtomicFile.write(value: String) {

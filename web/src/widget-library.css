@@ -43,6 +43,14 @@
 .widget-gallery footer button[title="Удалить виджет"] { margin-left: auto; color: #f3adb0; }
 .widget-delete { display: grid; gap: 16px; }
 .widget-delete ul { max-height: 45vh; overflow-y: auto; }
+.widget-delete li { padding: 4px 0; overflow-wrap: anywhere; }
+.widget-delete h2 { overflow-wrap: anywhere; }
+.resource-field { display: flex; gap: 6px; align-items: end; min-width: 0; }
+.resource-field select { max-width: 100%; }
+.resource-field .button { font-size: 12px; padding: 7px; }
+.resource-sample { display: grid; place-items: center; height: 110px; overflow: hidden; margin-bottom: 8px;
+  border-radius: 7px; background: #13171b; font-size: 36px; }
+.resource-sample img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
 .widget-builder, .widget-studio main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .widget-builder .widget-toolbar { padding: 10px 16px; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--muted); }
 .widget-builder > header input { width: min(30vw, 340px); }
