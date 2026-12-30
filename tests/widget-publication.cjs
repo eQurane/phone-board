@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 
 // Exercise the editor and the running agent. The USB run can inspect the phone at each milestone.
-module.exports = async function checkPublication(page, inspect = async () => {}) {
+module.exports = async function checkPublication(page, inspect) {
   const button = name => page.getByRole('button', { name, exact:true });
   const click = name => button(name).click();
   const library = page.getByRole('dialog', {name:'Библиотека виджетов'});
@@ -14,7 +14,7 @@ module.exports = async function checkPublication(page, inspect = async () => {})
     assert.equal((await response).status(),200);
     await page.getByText('Есть неопубликованные изменения').waitFor({state:'hidden'});
   };
-  async function add(kind,source,x,y,w,h) {
+  async function add(kind,source,{x,y,w,h}) {
     await library.locator('.widget-palette').getByText(kind,{exact:true}).click();
     await library.getByRole('combobox',{name:'Источник'}).selectOption(source);
     for (const [name,value] of Object.entries({X:x,Y:y,Ширина:w,Высота:h})) {
@@ -26,13 +26,13 @@ module.exports = async function checkPublication(page, inspect = async () => {})
   await click('Виджеты');
   await click('+ Создать виджет');
   await page.getByLabel('Название виджета').fill('Прибор GPU');
-  await add('Значение','gpu.model',12,8,336,34);
+  await add('Значение','gpu.model',{x:12,y:8,w:336,h:34});
   await library.getByLabel('Размер шрифта').fill('15');
-  await add('Кольцо','gpu',12,54,124,124);
+  await add('Кольцо','gpu',{x:12,y:54,w:124,h:124});
   await library.getByTitle('Настраивать в карточке · Цвет').check();
-  await add('Значение','gpu.temp',154,54,198,44);
+  await add('Значение','gpu.temp',{x:154,y:54,w:198,h:44});
   await library.getByLabel('Нет данных').fill('Нет датчика');
-  await add('График истории','gpu',154,112,184,64);
+  await add('График истории','gpu',{x:154,y:112,w:184,h:64});
   await click('Сохранить');
   await instrument.waitFor();
   await click('Закрыть');
@@ -46,13 +46,16 @@ module.exports = async function checkPublication(page, inspect = async () => {})
   }
   await color.fill('#ff9900');
   await publish();
-  await inspect('original');
+  await inspect('original',display);
   await display.locator('circle[stroke="#ff9900"]').first().waitFor();
   assert.equal(await display.locator('title').textContent(),'График за 15 мин');
   await click('Сбор данных');
+  await page.getByLabel('Окно графиков, мин').fill('1');
   await page.getByLabel('Температура GPU — режим сбора').selectOption('off');
   await click('В черновик');
   await display.getByText('Нет датчика').waitFor();
+  // Live series still span the published window while the new setting is a draft.
+  assert.equal(await display.locator('title').textContent(),'График за 15 мин');
   await click('Виджеты');
   await instrument.click();
   await library.getByText('Затронуто карточек · 2').waitFor();
@@ -65,15 +68,15 @@ module.exports = async function checkPublication(page, inspect = async () => {})
   await page.getByLabel('Дашборд',{exact:true}).getByRole('button',{name:'Страница 2',exact:true}).click();
   assert.equal(await color.inputValue(),'#cc77ff');
   await publish();
-  await inspect('changed');
+  await inspect('changed',display);
   await click('История');
   const history = page.getByRole('dialog',{name:'История публикаций'});
   await history.getByRole('button',{name:'В черновик'}).nth(1).click();
   await history.waitFor({state:'hidden'});
   assert.equal(await color.inputValue(),'#87e9c7');
-  await inspect('draft');
+  await inspect('draft',display);
   await publish();
-  await inspect('restored');
+  await inspect('restored',display);
   await click('Виджеты');
   await instrument.click();
   await library.getByRole('tree').getByText('Кольцо',{exact:true}).click();

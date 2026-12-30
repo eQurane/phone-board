@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { agentClient } from './agent';
-import { isLayout, receiveLayout, type Draft, type DraftHistory, type MetricDescriptor, type Metrics } from './model';
+import { isLayout, receiveLayout, type Draft, type DraftHistory, type MetricDescriptor, type Metrics, type Monitoring } from './model';
 import { duplicateWidget, fromReady, newWidget, planChange, type Library, type Widget } from './widgets';
 import { WidgetView } from './widget-view';
 import { WidgetBuilder } from './widget-builder';
@@ -63,7 +63,8 @@ export function Publications({ client, onClose, commit }: Actions) {
   </dialog>;
 }
 
-export function WidgetLibrary({ client, history, catalog, ready, metrics, adding, onChoose, onAdd, onClose, commit, planSave, replaceFile }: Actions & {
+export function WidgetLibrary({ client, history, catalog, ready, metrics, monitoring, adding, onChoose, onAdd, onClose, commit, planSave, replaceFile }: Actions & {
+  monitoring: Monitoring;
   replaceFile: (id: string, key: string) => void;
   history: DraftHistory; catalog: MetricDescriptor[]; ready: MetricDescriptor[]; metrics: Metrics | null; adding: boolean;
   onChoose: (metric: MetricDescriptor) => void; onAdd: (widget: Widget) => void;
@@ -174,7 +175,7 @@ export function WidgetLibrary({ client, history, catalog, ready, metrics, adding
     }}>
     {error && <div className="notice error-notice" role="alert">{error}</div>}
     {resourcesOpen && library ? <ResourceLibrary {...{library,history,upload,busy}} remove={removeFile} close={() => showResources(false)} />
-    : editing ? <WidgetBuilder initial={editing} catalog={catalog} metrics={metrics} monitoring={draft.monitoring}
+    : editing ? <WidgetBuilder initial={editing} catalog={catalog} metrics={metrics} monitoring={monitoring}
       pages={(['portrait','landscape'] as const).flatMap(view => draft.dashboards[view].pages.map((page,i) =>
         ({id:page.id,name:(view === 'portrait' ? 'Вертикально' : 'Горизонтально') + ' · ' + (i+1) + '. ' + page.name})))}
       resources={library?.resources ?? []} upload={upload}
@@ -226,7 +227,7 @@ export function WidgetLibrary({ client, history, catalog, ready, metrics, adding
             }}>
               <div>{option && !option.intervals
                 ? <Icon name={metricIcon(id, option.group)} size={44} style={{ color: option.color }} />
-                : <WidgetView widget={template} metrics={metrics} monitoring={draft.monitoring} />}</div>
+                : <WidgetView widget={template} metrics={metrics} monitoring={monitoring} />}</div>
               <strong>{name}</strong>
             </button>
             <div className="widget-meta">

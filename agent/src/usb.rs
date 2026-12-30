@@ -85,19 +85,18 @@ fn missing_usb(list: &str) -> UsbDiagnostic {
         disconnected: physical == 0,
     }
 }
-fn panel_activity(packages: &str) -> Option<&'static str> {
-    if packages
-        .lines()
-        .any(|line| line == "package:dev.phoneboard.panel")
-    {
-        Some("dev.phoneboard.panel/.MainActivity")
-    } else if packages
-        .lines()
-        .any(|line| line == "package:dev.phonebox.panel")
-    {
-        Some("dev.phonebox.panel/dev.phoneboard.panel.MainActivity")
+fn panel_activities(packages: &str) -> &'static [&'static str] {
+    let installed = |name| packages.lines().any(|line| line == name);
+    if installed("package:dev.phoneboard.panel") {
+        &["dev.phoneboard.panel/.MainActivity"]
+    } else if installed("package:dev.phonebox.panel") {
+        // The old activity can still connect to the agent to receive the upgrade notice.
+        &[
+            "dev.phonebox.panel/dev.phoneboard.panel.MainActivity",
+            "dev.phonebox.panel/.MainActivity",
+        ]
     } else {
-        None
+        &[]
     }
 }
 
@@ -107,13 +106,15 @@ pub async fn launch_panel() {
         return;
     };
     let packages = adb(&path, &["shell", "pm", "list", "packages", "dev.phone"]).await;
-    let result = match packages.as_deref().and_then(panel_activity) {
-        Some(activity) => adb(&path, &["shell", "am", "start", "-n", activity]).await,
-        None => None,
-    };
-    if !result.is_some_and(|output| !output.contains("Error")) {
-        crate::desktop::error("Проверьте USB-отладку и установку APK на выбранном телефоне.");
+    for activity in panel_activities(packages.as_deref().unwrap_or_default()) {
+        if adb(&path, &["shell", "am", "start", "-n", activity])
+            .await
+            .is_some_and(|output| !output.contains("Error"))
+        {
+            return;
+        }
     }
+    crate::desktop::error("Проверьте USB-отладку и установку APK на выбранном телефоне.");
 }
 pub async fn run(app: App, mut stop: watch::Receiver<bool>) {
     let Some(path) = find() else {
@@ -178,16 +179,15 @@ pub async fn run(app: App, mut stop: watch::Receiver<bool>) {
 }
 #[test]
 fn usb_launch_supports_in_place_upgrades_and_prefers_the_current_app() {
-    let upgraded = "package:dev.phonebox.panel";
+    let phone_box = "package:dev.phonebox.panel";
+    let activities = panel_activities(phone_box);
+    assert!(activities.contains(&"dev.phonebox.panel/.MainActivity"));
+    assert!(activities.contains(&"dev.phonebox.panel/dev.phoneboard.panel.MainActivity"));
     assert_eq!(
-        panel_activity(upgraded),
-        Some("dev.phonebox.panel/dev.phoneboard.panel.MainActivity")
+        panel_activities(&format!("{phone_box}\r\npackage:dev.phoneboard.panel")),
+        &["dev.phoneboard.panel/.MainActivity"]
     );
-    assert_eq!(
-        panel_activity(&format!("{upgraded}\r\npackage:dev.phoneboard.panel")),
-        Some("dev.phoneboard.panel/.MainActivity")
-    );
-    assert_eq!(panel_activity("package:dev.phoneboard.panel.test"), None);
+    assert!(panel_activities("package:dev.phoneboard.panel.test").is_empty());
 }
 #[test]
 fn transport_diagnostics() {

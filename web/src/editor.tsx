@@ -63,6 +63,10 @@ function Editor() {
   const [publishing, setPublishing] = useState(false);
   const [interactivePreview, setInteractivePreview] = useState<{ draft: Draft; view: ViewOrientation; pageId: string }>();
   const previewing = !!interactivePreview;
+  // The agent scales every live series to the published window, even while editing a different one.
+  const draftMonitoring = (interactivePreview?.draft ?? draft)?.monitoring ?? defaultMonitoring;
+  const liveMinutes = agent?.layout.monitoring?.minutes ?? defaultMonitoring.minutes;
+  const previewMonitoring = useMemo(() => ({ ...draftMonitoring, minutes: liveMinutes }), [draftMonitoring, liveMinutes]);
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
   const [picker, setPicker] = useState<{ mode: 'add' | 'library' | 'history' } | { mode: 'change'; cardId: string }>();
   const [canvasWarnings, setCanvasWarnings] = useState<CanvasWarnings>();
@@ -524,14 +528,14 @@ function Editor() {
           <EditorPreviewScreen view={interactivePreview?.view ?? view} phone={phoneScreen}>
             {interactivePreview ? <EditorInteractivePreview initialPageId={interactivePreview.pageId} view={interactivePreview.view}
               dashboard={interactivePreview.draft.dashboards[interactivePreview.view]}
-              catalog={catalog} monitoring={interactivePreview.draft.monitoring}
+              catalog={catalog} monitoring={previewMonitoring}
               discord={demo ? demoDiscord : previewDiscord} discordDemo={demo}
               metrics={connected ? agent?.metrics ?? null : null} media={connected ? agent?.media ?? null : null} />
               : draft && page ? <PagedDashboard key={page.id} pages={pages} pageId={page.id} onPageSelect={selectPage}
               catalog={catalog} published={publishedCards} onCanvasWarnings={warnAboutCanvas}
               workspace={draft.dashboards[view].workspace} navigation={draft.dashboards[view].navigation}
               onResponsiveReorder={responsive ? reorderCard : undefined}
-              monitoring={draft.monitoring}
+              monitoring={previewMonitoring}
               discord={demo ? demoDiscord : previewDiscord} discordDemo={demo}
               metrics={connected ? agent?.metrics ?? null : null} media={connected ? agent?.media ?? null : null}
               selected={active?.id} onSelect={setSelectedId} landscape={landscape}
@@ -555,7 +559,7 @@ function Editor() {
       onCopy={confirmCopyPage} onClose={() => setCopyPageId(undefined)} />}
     {draft && (picker?.mode === 'add' || picker?.mode === 'library') && <WidgetContext.Provider
       value={{media:connected ? agent?.media : null, discord:previewDiscord}}>
-      <WidgetLibrary client={client} history={history}
+      <WidgetLibrary client={client} history={history} monitoring={previewMonitoring}
       replaceFile={(id,key) => setHistory(current => replaceResource(current,id,key))}
       planSave={widget => {
         const plan = planWidgetSave(history,widget);

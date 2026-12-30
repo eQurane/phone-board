@@ -295,19 +295,25 @@ async function check() {
     assert.equal(await layers.count(),8);
     assert.deepEqual(errors,[]);
     console.log('PASS: editable player copy and read-only widget controls in three preview modes');
-    await page.reload();
     // Keep GPU readings deterministic even on a PC without a temperature sensor.
     await page.route('**/api/state*', async route => {
       const response = await route.fetch();
       const state = await response.json();
       Object.assign(state.metrics.values, {
         'gpu.model': {value:'Test GPU',unit:''},
-        'gpu.temp': {value:56,unit:'°C'},
+        'gpu.temp': {value:state.layout.monitoring?.rules['gpu.temp']?.mode === 'off' ? null : 56,unit:'°C'},
         gpu: {value:45,unit:'%',series:[[0,20],[1000,45]]},
       });
       await route.fulfill({response,json:state});
     });
-    await require('./widget-publication.cjs')(page);
+    await page.reload();
+    await require('./widget-publication.cjs')(page, async (stage, display) => {
+      const temperature = stage === 'original' || stage === 'restored' ? '56,0 °C' : 'Нет датчика';
+      await display.getByText('Test GPU',{exact:true}).waitFor();
+      await display.getByText(temperature,{exact:true}).waitFor();
+      const minutes = stage === 'original' || stage === 'restored' ? 15 : 1;
+      await display.locator('title').filter({hasText:'График за ' + minutes + ' мин'}).waitFor({state:'attached'});
+    });
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();
