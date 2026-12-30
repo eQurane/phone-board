@@ -1,20 +1,64 @@
-import { editCards, isColor, isId, isProcessName, type Card, type Draft, type Rect, type MetricReading, type Metrics, type SeriesPoint } from './model.ts';
+import { editCards, isColor, isId, isProcessName, type Card, type Draft, type DraftHistory, type Rect, type MetricReading, type Metrics, type SeriesPoint } from './model.ts';
 
 export const kinds = {
   text: 'Подпись', value: 'Значение', bar: 'Полоса', vertical: 'Вертикальная полоса',
   ring: 'Кольцо', arc: 'Дуга', scale: 'Шкала', chart: 'График истории',
   background: 'Фон', line: 'Линия', circle: 'Круг', rect: 'Прямоугольник',
+  group: 'Группа', row: 'Горизонтальный контейнер', column: 'Вертикальный контейнер',
 };
 export type Kind = keyof typeof kinds;
+export function isContainer(kind: Kind) {
+  return kind === 'group' || kind === 'row' || kind === 'column';
+}
+export type SizeMode = 'fixed' | 'hug' | 'fill';
+export type Alignment = 'start' | 'center' | 'end' | 'between';
 export type Parameter = 'text' | 'color' | 'unit' | 'source' | 'precision';
 export type Overrides = Record<string, string | number>;
 export type Layer = Rect & {
   id: string; kind: Kind; color: string; text?: string; open: Parameter[];
   source?: string; font?: number; precision?: number; unit?: string; prefix?: string; fallback?: string;
   max?: number; thresholds?: { at: number; color: string }[];
+  parent?: string; name?: string; hidden?: boolean; locked?: boolean;
+  rotation?: number; opacity?: number; background?: string; radius?: number; clip?: boolean;
+  widthMode?: SizeMode; heightMode?: SizeMode; minW?: number; maxW?: number; minH?: number; maxH?: number;
+  paddingTop?: number; paddingRight?: number; paddingBottom?: number; paddingLeft?: number;
+  gap?: number; alignX?: Alignment; alignY?: Alignment; wrap?: boolean;
 };
-export type Widget = { id: string; name: string; width: number; height: number; folder?: string; layers: Layer[] };
+export type Widget = { id: string; name: string; width: number; height: number; folder?: string; layers: Layer[];
+  mode?: 'fit' | 'stretch' | 'responsive' };
 export type Library = { revision: number; widgets: Widget[]; favorites: string[] };
+
+// A lock protects its descendants, and also the containers that could transform
+// or remove it. Siblings remain editable.
+export function layerIndex(layers: Layer[]) {
+  const byId = new Map(layers.map(layer => [layer.id,layer]));
+  const children = new Map<string | undefined,Layer[]>();
+  const protectedIds = new Set<string>();
+  function ancestors(layer: Layer) {
+    const parents: Layer[] = [];
+    for (let parent = layer.parent; parent;) {
+      const current = byId.get(parent);
+      if (!current || parents.includes(current)) break;
+      parents.push(current);
+      parent = current.parent;
+    }
+    return parents;
+  }
+  for (const layer of layers) {
+    const siblings = children.get(layer.parent) ?? [];
+    siblings.push(layer);
+    children.set(layer.parent,siblings);
+    if (layer.locked) {
+      protectedIds.add(layer.id);
+      for (const parent of ancestors(layer)) protectedIds.add(parent.id);
+    }
+  }
+  function editable(id: string) {
+    const layer = byId.get(id);
+    return !!layer && !protectedIds.has(id) && !ancestors(layer).some(parent=>parent.locked);
+  }
+  return { byId, children, ancestors, editable };
+}
 
 export function widgetCard(widget: Widget): Card {
   return { id: crypto.randomUUID(), label: widget.name, metric: 'widget', color: '#87e9c7', bar: false, widget };
@@ -63,7 +107,33 @@ export function planChange(initial: Draft, id: string, widget?: Widget) {
   return { draft, uses, removed };
 }
 
+// A page undo can restore an entire page. Keep linked cards current on both sides
+// of the edit, without adding a page action or modifying its saved publication.
+export function planWidgetSave(history: DraftHistory, widget: Widget) {
+  const updated = new Map<Draft, Draft>();
+  const removed: ReturnType<typeof planChange>['removed'] = [];
+  const seen = new Set<string>();
+  const sync = (draft: Draft) => {
+    const known = updated.get(draft);
+    if (known) return known;
+    const plan = planChange(draft,widget.id,widget);
+    for (const loss of plan.removed) {
+      const key = JSON.stringify(loss);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      removed.push(draft === history.draft ? loss : {...loss, place:'История черновика · ' + loss.place});
+    }
+    updated.set(draft,plan.draft);
+    return plan.draft;
+  };
+  const edit = (entry: DraftHistory['past'][number]) =>
+    ({ ...entry, before:sync(entry.before), after:sync(entry.after) });
+  return { removed, history:{ ...history, draft:history.draft && sync(history.draft),
+    past:history.past.map(edit), future:history.future.map(edit) } };
+}
+
 export function parameters(kind: Kind): Parameter[] {
+  if (isContainer(kind)) return [];
   if (kind === 'text') return ['text', 'color'];
   if (kind === 'value') return ['source', 'color', 'unit', 'precision'];
   if (['bar', 'vertical', 'ring', 'arc', 'scale', 'chart'].includes(kind)) return ['source', 'color'];
@@ -108,8 +178,9 @@ export function validWidget(value: unknown, overrides?: unknown): value is Widge
   const size = (n: number) => Number.isInteger(n) && n > 0 && n <= 8192;
   const name = (s: string) => typeof s === 'string' && !!s.trim() && [...s].length <= 32 && !/\p{Cc}/u.test(s);
   if (!widget || !isId(widget.id) || !name(widget.name) || (widget.folder !== undefined && !name(widget.folder))
+    || (widget.mode !== undefined && !['fit','stretch','responsive'].includes(widget.mode))
     || !size(widget.width) || !size(widget.height) || !Array.isArray(widget.layers)) return false;
-  const ids = new Set<string>();
+  const ids = new Map<string, Layer>();
   const exposed = new Map<string, { field: Parameter; kind: Kind }>();
   for (const layer of widget.layers) {
     if (!layer || !isId(layer.id) || ids.has(layer.id) || !Object.hasOwn(kinds,layer.kind)
@@ -118,7 +189,18 @@ export function validWidget(value: unknown, overrides?: unknown): value is Widge
       || (layer.font !== undefined && !size(layer.font))
       || (layer.max !== undefined && (!Number.isFinite(layer.max) || layer.max <= 0))
       || [layer.text, layer.prefix, layer.unit, layer.fallback].some(s => s !== undefined && typeof s !== 'string')) return false;
-    ids.add(layer.id);
+    if ((layer.name !== undefined && !name(layer.name))
+      || (layer.background !== undefined && !isColor(layer.background))
+      || (layer.rotation !== undefined && !Number.isFinite(layer.rotation))
+      || (layer.opacity !== undefined && !(Number.isFinite(layer.opacity) && layer.opacity >= 0 && layer.opacity <= 1))
+      || [layer.hidden,layer.locked,layer.clip,layer.wrap].some(v => v !== undefined && typeof v !== 'boolean')
+      || [layer.widthMode,layer.heightMode].some(v => v !== undefined && !['fixed','hug','fill'].includes(v))
+      || [layer.alignX,layer.alignY].some(v => v !== undefined && !['start','center','end','between'].includes(v))
+      || [layer.radius,layer.gap,layer.paddingTop,layer.paddingRight,layer.paddingBottom,layer.paddingLeft]
+        .some(n => n !== undefined && n !== 0 && !size(n))
+      || [layer.minW,layer.maxW,layer.minH,layer.maxH].some(n => n !== undefined && !size(n))
+      || (layer.minW ?? 1) > (layer.maxW ?? 8192) || (layer.minH ?? 1) > (layer.maxH ?? 8192)) return false;
+    ids.set(layer.id,layer);
     const fields = parameters(layer.kind);
     if (fields.includes('source') ? !validField('source', layer.source, layer.kind) : layer.source !== undefined) return false;
     if (layer.precision !== undefined && !validField('precision', layer.precision, layer.kind)) return false;
@@ -127,6 +209,15 @@ export function validWidget(value: unknown, overrides?: unknown): value is Widge
     for (const field of layer.open) {
       if (!fields.includes(field)) return false;
       exposed.set(parameterKey(layer, field), { field, kind: layer.kind });
+    }
+  }
+  // Parents may follow children in the saved stacking order. Reject cycles before recursive rendering.
+  for (const layer of widget.layers) {
+    let node = layer;
+    for (let depth = 0; node.parent !== undefined; depth++) {
+      const parent = ids.get(node.parent);
+      if (!parent || !isContainer(parent.kind) || depth >= 64) return false;
+      node = parent;
     }
   }
   return overrides === undefined || (!!overrides && typeof overrides === 'object' && !Array.isArray(overrides)

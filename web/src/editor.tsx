@@ -19,7 +19,7 @@ import { Icon, metricIcon } from './icons';
 import { MonitoringDialog } from './monitoring-dialog';
 import { WidgetLibrary, Publications } from './widget-library';
 import { CardParameters } from './widget-fields';
-import { widgetCard } from './widgets';
+import { planWidgetSave, widgetCard } from './widgets';
 import { cardsInResponsiveOrder } from './responsive-layout';
 import {
   addPage, clonePage, copyPageToOrientation, countPageLinks, insertPage, movePage, moveResponsiveCard, removePage, renamePage,
@@ -550,6 +550,11 @@ function Editor() {
     {copyingPage && <CopyPageDialog page={copyingPage} target={copyTarget} destinationPages={copyDestinationPages}
       onCopy={confirmCopyPage} onClose={() => setCopyPageId(undefined)} />}
     {draft && (picker?.mode === 'add' || picker?.mode === 'library') && <WidgetLibrary client={client} draft={draft}
+      planSave={widget => {
+        const plan = planWidgetSave(history,widget);
+        return { removed:plan.removed, apply:() => setHistory(current =>
+          current === history ? plan.history : planWidgetSave(current,widget).history) };
+      }}
       catalog={catalog} ready={[navigationOption, ...quickAdd]} metrics={agent?.metrics ?? null} adding={picker.mode === 'add'}
       commit={commit} onAdd={widget => addCard(widgetCard(widget))} onChoose={chooseMetric} onClose={() => setPicker(undefined)} />}
     {picker?.mode === 'history' && <Publications client={client} commit={commit} onClose={() => setPicker(undefined)} />}

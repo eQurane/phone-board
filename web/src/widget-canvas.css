@@ -1,0 +1,115 @@
+.widget-canvas-editor {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.widget-canvas-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+  background: #171a20;
+}
+
+.widget-canvas-tool-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.widget-canvas-tool-group output {
+  min-width: 35px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.widget-canvas-tool-group label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.widget-canvas-tools .button,
+.widget-dialog .widget-canvas-tools :is(input, select) {
+  min-height: 28px;
+  border-radius: 6px;
+  padding: 3px 7px;
+  font-size: 12px;
+}
+
+.widget-canvas-tools .button[aria-pressed=true] {
+  border-color: #5da68f;
+  background-color: #254038;
+  color: var(--accent);
+}
+
+.widget-canvas-tools input { width: 52px; }
+
+.widget-canvas-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  isolation: isolate;
+  touch-action: none;
+  user-select: none;
+  background: #101318;
+}
+
+.widget-canvas-viewport:focus-visible { outline: 1px solid #5da68f; outline-offset: -1px; }
+
+.widget-canvas-sheet {
+  position: absolute;
+  inset: 0 auto auto 0;
+  transform-origin: top left;
+  outline: 1px solid #666d7a;
+  box-shadow: 0 12px 45px #0006;
+}
+
+.widget-canvas-sheet[data-backdrop=checker] {
+  background-image: repeating-conic-gradient(#2b2f36 0 25%, #22262c 0 50%);
+}
+
+.widget-canvas-sheet[data-backdrop=light] { background-color: #f0f0ef; }
+.widget-canvas-sheet[data-backdrop=dark] { background-color: #101010; }
+
+.widget-canvas-sheet [data-layer-id] { cursor: move; }
+
+.widget-canvas-viewport[data-pan=ready],
+.widget-canvas-viewport[data-pan=ready] [data-layer-id],
+.widget-canvas-viewport[data-pan=ready] .widget-canvas-handle { cursor: grab !important; }
+.widget-canvas-viewport[data-pan=active],
+.widget-canvas-viewport[data-pan=active] [data-layer-id],
+.widget-canvas-viewport[data-pan=active] .widget-canvas-handle { cursor: grabbing !important; }
+
+.widget-canvas-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.widget-canvas-grid { fill: none; stroke: #8e9da8; stroke-opacity: .35; stroke-width: 1; }
+.widget-canvas-outline { fill: none; stroke: #87e9c7; stroke-width: 1.3; }
+.widget-canvas-outline.combined { stroke-dasharray: 4 2; }
+.widget-canvas-outline.locked { stroke: #f6bd74; stroke-dasharray: 3 3; }
+.widget-canvas-handle { pointer-events: all; fill: #e2fff4; stroke: #246653; stroke-width: 1.3; }
+.widget-canvas-handle:hover { fill: #87e9c7; }
+.widget-canvas-handle.rotate { cursor: grab; }
+.widget-canvas-marquee { fill: #70dcba33; stroke: #87e9c7; stroke-width: 1; }
+.widget-canvas-guide { stroke: #ff91c4; stroke-width: 1; }
+.widget-canvas-distance {
+  fill: #ffbadd;
+  stroke: #121016;
+  paint-order: stroke;
+  stroke-linejoin: round;
+  font-weight: 650;
+}

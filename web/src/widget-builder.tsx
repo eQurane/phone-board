@@ -1,10 +1,18 @@
-import { useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { MetricDescriptor, Metrics, Monitoring } from './model';
-import { kinds, parameters, validWidget, type Kind, type Layer, type Widget } from './widgets';
-import { WidgetView } from './widget-view';
+import { isContainer, kinds, parameters, validWidget, type Kind, type Layer, type Widget } from './widgets';
+import { WidgetCanvas } from './widget-canvas';
+import { WidgetPreview } from './widget-preview';
+import { LayerActions, WidgetTree } from './widget-tree';
+import { copyLayers, editable, layerName, nudge, runAction, type LayerAction } from './widget-operations';
+import { editWidget, startSession, travelWidget } from './widget-session';
 import { Dimension, LayerProperties } from './widget-fields';
 
 function makeLayer(widget: Widget, kind: Kind): Layer {
+  if (isContainer(kind)) return {
+    id: crypto.randomUUID(), kind, open: [], color: '#87e9c7', x:0, y:0, w:widget.width, h:widget.height,
+    widthMode:'fill', heightMode:'fill', gap:8,
+  };
   const background = kind === 'background';
   const square = ['ring', 'circle', 'arc'].includes(kind);
   const width = Math.max(1, Math.round(widget.width * .56));
@@ -25,71 +33,105 @@ export function WidgetBuilder({ initial, catalog, metrics, monitoring, folders, 
   initial: Widget; catalog: MetricDescriptor[]; metrics: Metrics | null; monitoring?: Monitoring;
   folders: string[]; count: number; busy: boolean; onSave: (widget: Widget) => void; onBack: () => void;
 }) {
-  const [widget, setWidget] = useState(initial);
-  const [selection, select] = useState(initial.layers[0]?.id);
+  const [session, setSession] = useState(() => startSession(initial));
+  const { widget, ids, past, future } = session;
   const [left, toggleLeft] = useState(true);
   const [right, toggleRight] = useState(true);
-  const [past, setPast] = useState<Widget[]>([]);
-  const [future, setFuture] = useState<Widget[]>([]);
-  const layer = widget.layers.find(item => item.id === selection);
-  const drag = useRef<{ initial: Widget; layer: Layer; x: number; y: number; scale: number } | null>(null);
+  const [preview, showPreview] = useState(false);
+  const exit = useRef<HTMLDialogElement>(null);
+  const [clipboard, setClipboard] = useState<Layer[]>([]);
+  const group = useRef(0);
+  const layer = ids.length === 1 ? widget.layers.find(item => item.id === ids[0]) : undefined;
   const normalized = { ...widget, name: widget.name.trim(), folder: widget.folder?.trim() || undefined };
   const valid = validWidget(normalized);
-  const save = () => onSave(normalized);
+  const dirty = JSON.stringify(initial) !== JSON.stringify(widget);
+
+  function back() {
+    if (dirty) exit.current?.showModal();
+    else onBack();
+  }
+  function save() {
+    if (!busy && valid) {
+      exit.current?.close();
+      onSave(normalized);
+    }
+  }
+  function select(selection: string[]) {
+    setSession(current => ({ ...current, ids:selection, group:undefined }));
+  }
+  function commit(next: Widget, selection = ids) {
+    setSession(current => editWidget(current, next, selection));
+  }
   function change(patch: Partial<Widget>) {
-    setPast([...past.slice(-99), widget]);
-    setFuture([]);
-    setWidget({ ...widget, ...patch });
+    const field = document.activeElement;
+    const batch = field instanceof HTMLInputElement && field.type !== 'checkbox' ? group.current : undefined;
+    setSession(current => editWidget(current, { ...current.widget, ...patch }, current.ids, batch));
   }
   function update(patch: Partial<Layer>) {
+    if (!layer || !editable(widget.layers, layer.id)) return;
     change({ layers: widget.layers.map(item => item === layer ? { ...item, ...patch } : item) });
   }
-  function reorder(offset: number) {
-    if (!layer) return;
-    const layers = [...widget.layers];
-    const i = layers.indexOf(layer);
-    layers.splice(i, 1);
-    layers.splice(i + offset, 0, layer);
-    change({ layers });
+  function travel(direction: 'undo' | 'redo') {
+    setSession(current => travelWidget(current, direction));
   }
-  function start(e: PointerEvent<SVGGElement>, item: Layer) {
-    if (e.button !== 0) return;
-    const scale = e.currentTarget.getScreenCTM()?.a;
-    if (!scale) return;
-    select(item.id);
-    e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = { initial: widget, layer: item, x: e.clientX, y: e.clientY, scale };
-  }
-  function move(e: PointerEvent) {
-    if (!drag.current) return;
-    const { initial, layer, x, y, scale } = drag.current;
-    setWidget({ ...initial, layers: initial.layers.map(item => item !== layer ? item : {
-      ...item, x: item.x + Math.round((e.clientX - x) / scale), y: item.y + Math.round((e.clientY - y) / scale),
-    }) });
-  }
-  function end() {
-    if (drag.current && widget !== drag.current.initial) {
-      setPast([...past.slice(-99), drag.current.initial]);
-      setFuture([]);
+  function command(action: LayerAction, selection = ids) {
+    if (action === 'copy') {
+      if (selection.length) setClipboard(copyLayers(widget, selection));
+      return;
     }
-    drag.current = null;
+    if (action === 'rename') {
+      const item = widget.layers.find(item => item.id === selection[0]);
+      if (!item || selection.length !== 1 || !editable(widget.layers,item.id)) return;
+      const name = prompt('Название слоя', layerName(item))?.trim();
+      if (name) commit({ ...widget, layers: widget.layers.map(l => l === item
+        ? { ...item, name:[...name].slice(0,32).join('') } : l) }, selection);
+      return;
+    }
+    const result = runAction(widget,selection,action,clipboard,{metrics,monitoring});
+    commit(result.widget,result.ids);
   }
-  return <div className="widget-builder" inert={busy} onKeyDown={e => {
-    if ((e.ctrlKey || e.metaKey) && e.code === 'KeyS') { e.preventDefault(); if (valid) save(); }
-  }}>
+
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      if (busy || e.defaultPrevented || preview || exit.current?.open) return;
+      const ctrl = e.ctrlKey || e.metaKey;
+      const code = e.code;
+      if (code === 'Escape') { e.preventDefault(); back(); return; }
+      if (ctrl && code === 'KeyS') { e.preventDefault(); save(); return; }
+      const field = e.target instanceof HTMLElement ? e.target : null;
+      if (field?.matches('input:not([type=checkbox],[type=color]),textarea') || field?.isContentEditable) return;
+      const actions: Record<string,LayerAction> = ctrl
+        ? { KeyD:'duplicate', KeyG:e.shiftKey ? 'ungroup' : 'group', KeyC:'copy', KeyV:'paste' }
+        : { Delete:'delete', F2:'rename' };
+      if (ctrl && (code === 'KeyZ' || code === 'KeyY')) travel(code === 'KeyY' || e.shiftKey ? 'redo' : 'undo');
+      else if (field?.matches('input,select') && !ctrl) return;
+      else if (actions[code]) command(actions[code]);
+      else if (!ctrl && code.startsWith('Arrow')) {
+        const step = e.shiftKey ? 10 : 1;
+        commit(nudge(widget, ids, code === 'ArrowRight' ? step : code === 'ArrowLeft' ? -step : 0,
+          code === 'ArrowDown' ? step : code === 'ArrowUp' ? -step : 0));
+      } else return;
+      e.preventDefault();
+    }
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  });
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+
+  return <div className="widget-builder" inert={busy} onFocusCapture={() => group.current++}>
     <header className="widget-toolbar">
-      <button className="button" onClick={() => {
-        if (initial === widget || confirm('Вернуться в библиотеку и отбросить правки виджета?')) onBack();
-      }}>← Назад</button>
+      <button className="button" onClick={back}>← Назад</button>
       <input aria-label="Название виджета" maxLength={32} value={widget.name} onChange={e => change({ name: e.target.value })} />
-      <button className="icon-button" title="Отменить" disabled={!past.length} onClick={() => {
-        setWidget(past.at(-1)!); setPast(past.slice(0,-1)); setFuture([...future, widget]);
-      }}>↶</button>
-      <button className="icon-button" title="Повторить" disabled={!future.length} onClick={() => {
-        setWidget(future.at(-1)!); setFuture(future.slice(0,-1)); setPast([...past, widget]);
-      }}>↷</button>
+      <button className="icon-button" title="Отменить (Ctrl+Z)" disabled={!past.length} onClick={() => travel('undo')}>↶</button>
+      <button className="icon-button" title="Повторить (Ctrl+Y)" disabled={!future.length} onClick={() => travel('redo')}>↷</button>
       <span className="widget-spacer" />
-      <span>{valid ? 'Затронуто карточек · ' + count : 'Проверьте название и источники'}</span>
+      <span>{valid ? 'Затронуто карточек · ' + count : 'Проверьте название, размеры и источники'}</span>
+      <button className="button" onClick={() => showPreview(true)}>Предпросмотр</button>
       <button className="button primary-button" disabled={!valid} onClick={save}>Сохранить</button>
     </header>
     <div className="widget-studio">
@@ -97,30 +139,22 @@ export function WidgetBuilder({ initial, catalog, metrics, monitoring, folders, 
         <h3>Палитра</h3>
         <div className="widget-palette">{(Object.keys(kinds) as Kind[]).map(kind =>
           <button className="button" key={kind} onClick={() => {
-            const item = makeLayer(widget, kind);
-            change({ layers: kind === 'background' ? [item, ...widget.layers] : [...widget.layers, item] });
-            select(item.id);
+            const item = makeLayer(widget,kind);
+            commit({ ...widget, layers: kind === 'background' ? [item, ...widget.layers] : [...widget.layers,item] }, [item.id]);
           }}>{kinds[kind]}</button>)}</div>
-        <h3>Слои · {widget.layers.length}</h3>
-        <div role="tree" aria-label="Слои">{[...widget.layers].reverse().map((item,i) =>
-          <button role="treeitem" aria-selected={item === layer} className="widget-layer" key={item.id}
-            onClick={() => select(item.id)}>
-            <span>{widget.layers.length - i}</span>{item.text || kinds[item.kind]} {item.source && ' · ' + item.source}
-          </button>)}</div>
+        <WidgetTree {...{widget,ids,select,commit,command,metrics,monitoring}} canPaste={!!clipboard.length} />
       </aside>}
       <main>
         <div className="widget-toolbar">
           <button className="icon-button" aria-label="Палитра и слои" aria-expanded={left} onClick={() => toggleLeft(!left)}>{left ? '‹' : '›'}</button>
           <span>{widget.width} × {widget.height} px</span>
+          <select aria-label="Масштабирование виджета" value={widget.mode ?? 'fit'}
+            onChange={e => change({mode:e.target.value as Widget['mode']})}>
+            <option value="fit">Fit</option><option value="stretch">Stretch</option><option value="responsive">Responsive</option>
+          </select>
           <button className="icon-button" aria-label="Свойства" aria-expanded={right} onClick={() => toggleRight(!right)}>{right ? '›' : '‹'}</button>
         </div>
-        <div className="widget-stage">
-          <div className="widget-sheet" style={{ aspectRatio: widget.width / widget.height,
-            width: `min(92cqw, ${88 * widget.width / widget.height}cqh)` }}
-            onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end}>
-            <WidgetView widget={widget} metrics={metrics} monitoring={monitoring} selected={selection} onDrag={start} />
-          </div>
-        </div>
+        <WidgetCanvas {...{widget,ids,select,commit,metrics,monitoring}} />
       </main>
       {right && <aside className="widget-fields">
         <h3>Холст виджета</h3>
@@ -137,16 +171,30 @@ export function WidgetBuilder({ initial, catalog, metrics, monitoring, folders, 
         <label>Папка<input list="widget-folders" maxLength={32} placeholder="Без папки" value={widget.folder ?? ''}
           onChange={e => change({ folder: e.target.value })} /></label>
         <datalist id="widget-folders">{folders.map(name => <option value={name} key={name} />)}</datalist>
+        {!!ids.length && <LayerActions {...{widget,ids,command}} />}
         {layer && <>
-          <h3>{kinds[layer.kind]}</h3>
-          <div className="widget-row">
-            <button className="icon-button" title="Выше" disabled={layer === widget.layers.at(-1)} onClick={() => reorder(1)}>↑</button>
-            <button className="icon-button" title="Ниже" disabled={layer === widget.layers[0]} onClick={() => reorder(-1)}>↓</button>
-            <button className="button" onClick={() => change({ layers: widget.layers.filter(item => item !== layer) })}>Удалить слой</button>
-          </div>
-          <LayerProperties layer={layer} catalog={catalog} update={update} />
+          <h3>{layerName(layer)}</h3>
+          {editable(widget.layers,layer.id) ? <>
+            <div className="widget-row">
+              <button className="icon-button" title="Выше" onClick={() => command('up')}>↑</button>
+              <button className="icon-button" title="Ниже" onClick={() => command('down')}>↓</button>
+              <button className="button" onClick={() => command('delete')}>Удалить слой</button>
+            </div>
+            <LayerProperties layer={layer} catalog={catalog} update={update}
+              inFlow={widget.layers.some(p => p.id === layer.parent && p.kind !== 'group')} />
+          </> : <small>Редактирование недоступно. Проверьте блокировки в дереве слоёв.</small>}
         </>}
       </aside>}
     </div>
+    {preview && <WidgetPreview {...{widget,metrics,catalog,monitoring}} close={() => showPreview(false)} />}
+    <dialog ref={exit} className="widget-dialog publications" aria-label="Выход из конструктора">
+      <h2>Сохранить изменения виджета?</h2>
+      <p>Затронуто карточек в черновике · {count}</p>
+      <footer className="widget-toolbar">
+        <button className="button" onClick={() => exit.current?.close()}>Продолжить работу</button>
+        <button className="button" onClick={onBack}>Отбросить</button>
+        <button className="button primary-button" disabled={!valid} onClick={save}>Сохранить</button>
+      </footer>
+    </dialog>
   </div>;
 }

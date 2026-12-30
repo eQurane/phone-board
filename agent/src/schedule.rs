@@ -545,6 +545,28 @@ mod tests {
     }
 
     #[test]
+    fn hidden_containers_skip_sources_but_locks_do_not() {
+        let mut layout = Layout::default();
+        layout.dashboards.portrait.pages = serde_json::from_value(json!([{
+            "id":"page","name":"PC","cards":[{
+                "id":"card","label":"PC","color":"#abcdef","metric":"widget","bar":false,
+                "widget":{"id":"meter","name":"PC","width":300,"height":120,"mode":"responsive","layers":[
+                    {"id":"load","parent":"row","kind":"ring","source":"gpu","x":0,"y":0,"w":40,"h":40,"color":"#abcdef","open":[]},
+                    {"id":"row","parent":"box","kind":"row","widthMode":"fill","gap":5,"x":0,"y":0,"w":80,"h":40,"color":"#abcdef","open":[]},
+                    {"id":"box","kind":"group","hidden":true,"x":0,"y":0,"w":120,"h":60,"color":"#abcdef","open":[]},
+                    {"id":"graph","locked":true,"kind":"chart","source":"ram","x":0,"y":0,"w":90,"h":40,"color":"#abcdef","open":[]}
+                ]}
+            }]
+        }])).unwrap();
+        assert!(layout.valid());
+        let view = Viewport {
+            visible: true,
+            cards: ["card".into()].into(),
+        };
+        assert_eq!(ids(&Plan::new(&layout, Screen::Panel(&view))), ["ram"]);
+    }
+
+    #[test]
     fn swipe_and_cancel_resolve_all_widget_sources_once() {
         let mut layout = Layout::default();
         let card = |id, source| {

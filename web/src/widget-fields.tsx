@@ -1,5 +1,5 @@
 import type { Card, MetricDescriptor } from './model';
-import { isRanking, kinds, parameterKey, parameters, rankSource, resolveLayer, sourceParts, watchSource,
+import { isContainer, isRanking, kinds, parameterKey, parameters, rankSource, resolveLayer, sourceParts, watchSource,
   type Layer, type Overrides, type Parameter } from './widgets';
 
 export const names = { text: 'Заголовок', color: 'Цвет', source: 'Источник', precision: 'Точность', unit: 'Единицы' };
@@ -93,15 +93,71 @@ export function Dimension({ name, value, min = 1, onChange }: {
     onChange={event => onChange(Math.max(min, Math.min(8192, Math.round(Number(event.target.value)))))} /></label>;
 }
 
-export function LayerProperties({ layer, catalog, update }: {
-  layer: Layer; catalog: MetricDescriptor[]; update: (change: Partial<Layer>) => void;
+export function LayerProperties({ layer, catalog, update, inFlow }: {
+  layer: Layer; catalog: MetricDescriptor[]; update: (change: Partial<Layer>) => void; inFlow: boolean;
 }) {
   const thresholds = layer.thresholds ?? [];
   const numeric = !sourceParts(layer.source).text;
+  const container = isContainer(layer.kind);
+  const flow = layer.kind === 'row' || layer.kind === 'column';
   return <>
+    {inFlow && <small>Положение задаёт родительский контейнер.</small>}
     <div className="widget-geometry">{(['x','y','w','h'] as const).map(key =>
+      (!inFlow || key === 'w' || key === 'h') &&
       <Dimension key={key} name={{ x:'X', y:'Y', w:'Ширина', h:'Высота' }[key]} value={layer[key]}
         min={key === 'x' || key === 'y' ? -8192 : 1} onChange={n => update({ [key]: n })} />)}
+      <label>Поворот, °<input type="number" step="any" value={layer.rotation ?? 0}
+        onChange={e => update({rotation:Number(e.target.value)})} /></label>
+      <label>Непрозрачность, %<input type="number" min={0} max={100} value={Math.round((layer.opacity ?? 1)*100)}
+        onChange={e => update({opacity:Math.max(0, Math.min(100,Number(e.target.value))) / 100})} /></label>
+    </div>
+    <div className="widget-geometry">
+      {(['widthMode','heightMode'] as const).map(key =>
+        <label key={key}>{key === 'widthMode' ? 'По ширине' : 'По высоте'}
+          <select value={layer[key] ?? 'fixed'} onChange={e => update({[key]:e.target.value})}>
+            <option value="fixed">Фикс.</option><option value="hug">По содержимому</option><option value="fill">Заполнить</option>
+          </select>
+        </label>)}
+    </div>
+    <details className="widget-limits">
+      <summary>Ограничения размера</summary>
+      <div className="widget-geometry">{(['minW','maxW','minH','maxH'] as const).map(key =>
+        <label key={key}>{{minW:'Мин. ширина',maxW:'Макс. ширина',minH:'Мин. высота',maxH:'Макс. высота'}[key]}
+          <input type="number" min={1} max={8192} placeholder={key.startsWith('min') ? '1' : '8192'}
+            value={layer[key] ?? ''} onChange={e => update({[key]:e.target.value
+              ? Math.max(1,Math.min(8192,Math.round(Number(e.target.value)))) : undefined})} />
+        </label>)}</div>
+    </details>
+    {container && <>
+      <label>Размещение<select value={layer.kind} onChange={e => update({kind:e.target.value as Layer['kind']})}>
+        <option value="group">Свободное</option><option value="row">По горизонтали</option><option value="column">По вертикали</option>
+      </select></label>
+      {flow && <>
+        <div className="widget-geometry">{(['alignX','alignY'] as const).map(key =>
+          <label key={key}>{key === 'alignX' ? 'По горизонтали' : 'По вертикали'}
+            <select value={layer[key] ?? 'start'} onChange={e => update({[key]:e.target.value})}>
+              <option value="start">Начало</option><option value="center">Центр</option>
+              <option value="end">Конец</option><option value="between">Равномерно</option>
+            </select>
+          </label>)}</div>
+        <div className="widget-geometry">
+          <Dimension name="Интервал, px" value={layer.gap ?? 0} min={0} onChange={gap => update({gap})} />
+          <label>Перенос<input type="checkbox" checked={!!layer.wrap} onChange={e => update({wrap:e.target.checked})} /></label>
+        </div>
+      </>}
+      <div className="widget-geometry">
+        {(['paddingTop','paddingRight','paddingBottom','paddingLeft'] as const).map(key =>
+          <Dimension key={key} min={0} name={{paddingTop:'Отступ сверху',paddingRight:'Справа',paddingBottom:'Снизу',paddingLeft:'Слева'}[key]}
+            value={layer[key] ?? 0} onChange={n => update({[key]:n})} />)}
+      </div>
+    </>}
+    <div className="widget-geometry">
+      <Dimension min={0} name="Скругление" value={layer.radius ?? 0} onChange={radius => update({radius})} />
+      <label>Обрезать<input type="checkbox" checked={layer.clip ?? !container} onChange={e => update({clip:e.target.checked})} /></label>
+      <label>Фон слоя<input type="checkbox" checked={!!layer.background}
+        onChange={e => update({background:e.target.checked ? '#252c34' : undefined})} /></label>
+      {layer.background && <label>Цвет фона<input type="color" value={layer.background}
+        onChange={e => update({background:e.target.value})} /></label>}
     </div>
     {parameters(layer.kind).filter(field => numeric || !['precision','unit'].includes(field) || layer.open.includes(field))
       .map(field => <div className="widget-row" key={field}>
@@ -109,7 +165,7 @@ export function LayerProperties({ layer, catalog, update }: {
       <input type="checkbox" title={'Настраивать в карточке · ' + names[field]} checked={layer.open.includes(field)}
         onChange={e => update({ open: e.target.checked ? [...layer.open, field] : layer.open.filter(k => k !== field) })} />
     </div>)}
-    <small>Отметьте параметры, доступные в карточке.</small>
+    {!container && <small>Отметьте параметры, доступные в карточке.</small>}
     {['text','value'].includes(layer.kind) && <Dimension name="Размер шрифта" value={layer.font ?? 24} onChange={font => update({ font })} />}
     {layer.kind === 'value' && <label>Префикс<input value={layer.prefix ?? ''} onChange={e => update({ prefix: e.target.value })} /></label>}
     {layer.source !== undefined && <>

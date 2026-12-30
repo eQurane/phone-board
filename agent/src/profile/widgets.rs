@@ -3,7 +3,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub type Overrides = std::collections::BTreeMap<String, Value>;
 
@@ -31,11 +31,13 @@ pub struct Widget {
     folder: Option<String>,
     width: u16,
     height: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<String>,
     layers: Vec<Layer>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Layer {
     id: String,
     kind: String,
@@ -63,6 +65,52 @@ struct Layer {
     font: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     max: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hidden: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    locked: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rotation: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opacity: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    radius: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    background: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clip: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    width_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    height_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_w: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_w: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_h: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_h: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    padding_top: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    padding_right: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    padding_bottom: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    padding_left: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gap: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    align_x: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    align_y: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wrap: Option<bool>,
 }
 
 fn label(name: &str) -> bool {
@@ -88,13 +136,64 @@ fn valid_source(key: &str, kind: &str) -> bool {
 }
 
 impl Layer {
+    fn container(&self) -> bool {
+        matches!(self.kind.as_str(), "row" | "column" | "group")
+    }
+
+    fn valid_geometry(&self) -> bool {
+        let axis = |min: Option<u16>, max: Option<u16>| {
+            let (min, max) = (min.unwrap_or(1), max.unwrap_or(8192));
+            1 <= min && min <= max && max <= 8192
+        };
+        axis(self.min_w, self.max_w)
+            && axis(self.min_h, self.max_h)
+            && self.name.as_deref().is_none_or(label)
+            && self.background.as_deref().is_none_or(valid_color)
+            && self.opacity.is_none_or(|n| (0.0..=1.0).contains(&n))
+            && [
+                self.gap,
+                self.radius,
+                self.padding_top,
+                self.padding_right,
+                self.padding_bottom,
+                self.padding_left,
+            ]
+            .into_iter()
+            .flatten()
+            .all(|n| n <= 8192)
+            && [&self.width_mode, &self.height_mode]
+                .into_iter()
+                .flatten()
+                .all(|mode| matches!(mode.as_str(), "fixed" | "hug" | "fill"))
+            && [&self.align_x, &self.align_y]
+                .into_iter()
+                .flatten()
+                .all(|align| matches!(align.as_str(), "start" | "center" | "end" | "between"))
+    }
+
+    // Validate the entire chain even if a hidden ancestor has already been found.
+    fn visible(&self, layers: &HashMap<&str, &Layer>) -> Option<bool> {
+        let mut current = self;
+        let mut visible = self.hidden != Some(true);
+        for _ in 0..64 {
+            let Some(parent) = current.parent.as_deref() else {
+                return Some(visible);
+            };
+            current = layers.get(parent).filter(|layer| layer.container())?;
+            visible &= current.hidden != Some(true);
+        }
+        current.parent.is_none().then_some(visible)
+    }
+
     fn valid(&self) -> bool {
         let dynamic = match self.kind.as_str() {
             "text" | "background" | "line" | "circle" | "rect" => false,
             "value" | "bar" | "vertical" | "ring" | "arc" | "scale" | "chart" => true,
+            _ if self.container() && self.open.is_empty() => false,
             _ => return false,
         };
         valid_color(&self.color)
+            && self.valid_geometry()
             && self.source.is_some() == dynamic
             && self
                 .source
@@ -119,11 +218,22 @@ impl Layer {
 }
 
 impl Widget {
+    fn layer_index(&self) -> HashMap<&str, &Layer> {
+        self.layers
+            .iter()
+            .map(|layer| (layer.id.as_str(), layer))
+            .collect()
+    }
+
     pub fn sources(&self, overrides: Option<&Overrides>) -> Vec<(String, bool)> {
+        let layers = self.layer_index();
         self.layers
             .iter()
             .filter_map(|layer| {
                 let source = layer.source.as_deref()?;
+                if !layer.visible(&layers)? {
+                    return None;
+                }
                 let key = overrides
                     .and_then(|map| map.get(&format!("{}:source", layer.id)))
                     .and_then(Value::as_str)
@@ -134,16 +244,21 @@ impl Widget {
     }
 
     pub fn valid(&self, overrides: Option<&Overrides>) -> bool {
-        let mut ids = HashSet::new();
+        let layers = self.layer_index();
         let mut keys = std::collections::HashMap::new();
         valid_id(&self.id)
             && label(&self.name)
             && self.folder.as_deref().is_none_or(label)
             && (1..=8192).contains(&self.width)
             && (1..=8192).contains(&self.height)
+            && self
+                .mode
+                .as_deref()
+                .is_none_or(|m| matches!(m, "fit" | "stretch" | "responsive"))
+            && layers.len() == self.layers.len()
             && self.layers.iter().all(|layer| {
                 valid_id(&layer.id)
-                    && ids.insert(&layer.id)
+                    && layer.visible(&layers).is_some()
                     && (1..=8192).contains(&layer.w)
                     && (1..=8192).contains(&layer.h)
                     && layer.valid()
