@@ -25,6 +25,16 @@ android {
         versionName = "0.7.0"
     }
 
+    // Android keeps the pairing and WebView storage under the installed application ID.
+    flavorDimensions += "installation"
+    productFlavors {
+        create("board") { dimension = "installation" }
+        create("upgrade") {
+            dimension = "installation"
+            applicationId = "dev.phonebox.panel"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

@@ -15,7 +15,9 @@ export function panelPageSelection(storage: () => Pick<Storage, 'getItem' | 'set
 
   for (const view of orientations) {
     try {
-      pageIds[view] = storage().getItem('phoneboard.current-page.' + view) ?? undefined;
+      const local = storage();
+      pageIds[view] = local.getItem('phoneboard.current-page.' + view)
+        ?? local.getItem('phonebox.current-page.' + view) ?? undefined;
     } catch {
       // The panel can work with in-memory selection if WebView storage is unavailable.
     }

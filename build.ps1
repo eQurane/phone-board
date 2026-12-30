@@ -33,7 +33,7 @@ npm.cmd run build --prefix web
 cargo build --release --locked --target $target @options
 $env:PHONEBOARD_EXE = "$PSScriptRoot\target\$target\release\phoneboard.exe"
 $gradleTasks = @(':app:assembleDebug')
-if (!$SkipTests) { $gradleTasks += ':app:testDebugUnitTest' }
+if (!$SkipTests) { $gradleTasks += ':app:testBoardDebugUnitTest' }
 & $gradle -p android @gradleTasks @options
 if (!$SkipTests) {
     npm.cmd test --prefix web
@@ -43,9 +43,11 @@ if (!$SkipTests) {
 $out = 'out\0.7'
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 Copy-Item -LiteralPath $env:PHONEBOARD_EXE -Destination "$out\PhoneBoard.exe"
-Copy-Item -LiteralPath android\app\build\outputs\apk\debug\app-debug.apk -Destination "$out\PhoneBoard-debug.apk"
+Copy-Item -LiteralPath android\app\build\outputs\apk\board\debug\app-board-debug.apk -Destination "$out\PhoneBoard-debug.apk"
+Copy-Item -LiteralPath android\app\build\outputs\apk\upgrade\debug\app-upgrade-debug.apk -Destination "$out\PhoneBoard-PhoneBox-upgrade-debug.apk"
+if (!$SkipTests) { & .\tests\panel-apks.ps1 $out }
 Copy-Item -LiteralPath README.md -Destination "$out\README.md"
-$checksums = Get-FileHash "$out\PhoneBoard.exe","$out\PhoneBoard-debug.apk"
+$checksums = Get-FileHash "$out\PhoneBoard.exe","$out\PhoneBoard-debug.apk","$out\PhoneBoard-PhoneBox-upgrade-debug.apk"
 $checksums | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($_.Path))" } |
     Set-Content -Encoding ascii "$out\SHA256SUMS.txt"
 $checksums

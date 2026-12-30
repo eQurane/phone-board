@@ -531,7 +531,7 @@ function Editor() {
               catalog={catalog} published={publishedCards} onCanvasWarnings={warnAboutCanvas}
               workspace={draft.dashboards[view].workspace} navigation={draft.dashboards[view].navigation}
               onResponsiveReorder={responsive ? reorderCard : undefined}
-              monitoring={draft.saved.monitoring}
+              monitoring={draft.monitoring}
               discord={demo ? demoDiscord : previewDiscord} discordDemo={demo}
               metrics={connected ? agent?.metrics ?? null : null} media={connected ? agent?.media ?? null : null}
               selected={active?.id} onSelect={setSelectedId} landscape={landscape}

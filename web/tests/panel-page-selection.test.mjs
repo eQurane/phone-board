@@ -26,6 +26,20 @@ test('without the origin-scoped bridge both dashboards stay on the first page an
   assert.equal(live.dashboards.portrait.pages.length, 2);
 });
 
+test('upgrading Phone Box 0.6 preserves both current pages and respects subsequent Phone Board choices', () => {
+  const local = storage();
+  local.setItem('phonebox.current-page.portrait', 'p-mixer');
+  local.setItem('phonebox.current-page.landscape', 'l-processes');
+  const upgraded = panelPageSelection(() => local);
+  upgraded.reconcile(publication);
+  assert.deepEqual(upgraded.pageIds, { portrait: 'p-mixer', landscape: 'l-processes' });
+
+  upgraded.remember('portrait', 'p-overview');
+  const restarted = panelPageSelection(() => local);
+  restarted.reconcile(publication);
+  assert.deepEqual(restarted.pageIds, { portrait: 'p-overview', landscape: 'l-processes' });
+});
+
 test('restores the last opened page of each orientation when the panel restarts', () => {
   const local = storage();
   const first = panelPageSelection(() => local);

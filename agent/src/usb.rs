@@ -85,22 +85,32 @@ fn missing_usb(list: &str) -> UsbDiagnostic {
         disconnected: physical == 0,
     }
 }
+fn panel_activity(packages: &str) -> Option<&'static str> {
+    if packages
+        .lines()
+        .any(|line| line == "package:dev.phoneboard.panel")
+    {
+        Some("dev.phoneboard.panel/.MainActivity")
+    } else if packages
+        .lines()
+        .any(|line| line == "package:dev.phonebox.panel")
+    {
+        Some("dev.phonebox.panel/dev.phoneboard.panel.MainActivity")
+    } else {
+        None
+    }
+}
+
 pub async fn launch_panel() {
     let Some(path) = find() else {
         crate::desktop::error("ADB не найден.");
         return;
     };
-    let result = adb(
-        &path,
-        &[
-            "shell",
-            "am",
-            "start",
-            "-n",
-            "dev.phoneboard.panel/.MainActivity",
-        ],
-    )
-    .await;
+    let packages = adb(&path, &["shell", "pm", "list", "packages", "dev.phone"]).await;
+    let result = match packages.as_deref().and_then(panel_activity) {
+        Some(activity) => adb(&path, &["shell", "am", "start", "-n", activity]).await,
+        None => None,
+    };
     if !result.is_some_and(|output| !output.contains("Error")) {
         crate::desktop::error("Проверьте USB-отладку и установку APK на выбранном телефоне.");
     }
@@ -165,6 +175,19 @@ pub async fn run(app: App, mut stop: watch::Receiver<bool>) {
             }
         }
     }
+}
+#[test]
+fn usb_launch_supports_in_place_upgrades_and_prefers_the_current_app() {
+    let upgraded = "package:dev.phonebox.panel";
+    assert_eq!(
+        panel_activity(upgraded),
+        Some("dev.phonebox.panel/dev.phoneboard.panel.MainActivity")
+    );
+    assert_eq!(
+        panel_activity(&format!("{upgraded}\r\npackage:dev.phoneboard.panel")),
+        Some("dev.phoneboard.panel/.MainActivity")
+    );
+    assert_eq!(panel_activity("package:dev.phoneboard.panel.test"), None);
 }
 #[test]
 fn transport_diagnostics() {
