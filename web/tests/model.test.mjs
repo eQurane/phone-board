@@ -318,7 +318,7 @@ test('reports the layout revision and only intersecting metric cards to the agen
     { ...cpu, id: 'player', metric: 'media.player' }], { version: 9 });
   const intersecting = new Set(['watch', 'cpu-other', 'removed', 'player', 'cpu']);
   assert.deepEqual(panelVisibility(layout, true, intersecting),
-    { type: 'visibility', version: 9, visible: true, cards: ['cpu', 'cpu-other', 'watch'] });
+    { type: 'visibility', version: 9, visible: true, cards: ['cpu', 'cpu-other', 'watch','player'] });
   assert.deepEqual(panelVisibility(layout, false, intersecting), { type: 'visibility', version: 9, visible: false, cards: [] });
   assert.deepEqual(panelVisibility(layout, true, new Set()), { type: 'visibility', version: 9, visible: true, cards: [] });
   assert.deepEqual(parsePanelUpdate('{"type":"foreground"}'), { type: 'foreground' });

@@ -666,9 +666,9 @@ async fn stream(app: App, hash: String, mut socket: WebSocket) {
                 }
             },
             _=media.changed(), if visible_version==Some(*app.version.borrow())=>{
-                media.borrow_and_update().as_ref().map(|state|Message::Text(
-                    json!({"type":"media","media":state}).to_string().into()
-                ))
+                let data=app.data.lock().await;
+                crate::controller::frame(&data,media.borrow_and_update().as_ref(),visible_version)
+                    .map(|text|Message::Text(text.into()))
             },
             _=metrics.changed(), if visible_version==Some(*app.version.borrow())=>reading(metrics.borrow_and_update().clone()),
             _=ping.tick()=>{
@@ -709,10 +709,10 @@ async fn stream(app: App, hash: String, mut socket: WebSocket) {
                             }
                             None
                         }
-                        Ok(Input::Discord{id:serial,version,card,revision,action,target,value})=>{
+                        Ok(Input::Discord{id:serial,version,card,button,revision,action,target,value})=>{
                             let fresh=serial>previous && serial<=9_007_199_254_740_991;
                             if fresh {previous=serial;}
-                            let cmd=crate::discord_panel::PanelCommand{session:id,version,card,revision,action,target,value};
+                            let cmd=crate::discord_panel::PanelCommand{session:id,version,card,button,revision,action,target,value};
                             let permit=fresh && discord_visible && visible_version==Some(version)
                                 && command_time.is_none_or(|t:Instant|t.elapsed()>=Duration::from_millis(30));
                             if permit {

@@ -240,7 +240,7 @@ pub struct Card {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present"
     )]
-    widget: Option<widgets::Widget>,
+    pub(crate) widget: Option<widgets::Widget>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

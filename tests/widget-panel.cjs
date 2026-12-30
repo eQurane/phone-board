@@ -58,6 +58,60 @@ async function check() {
         }
       }
     }
+    await page.addInitScript(()=>{
+      window.sent=[];
+      window.PhoneBoard={postMessage:raw=>window.sent.push(JSON.parse(raw))};
+    });
+    await page.reload();
+    page.setDefaultTimeout(4500);
+    const layout=publication(++version,'fit','fit');
+    const pages=layout.dashboards.landscape.pages;
+    const card=pages[0].cards[0];
+    pages[0].cards=[card];
+    pages[0].responsiveOrder=[card.id];
+    card.rect={x:0,y:0,w:1000,h:1000};
+    const box={color:'#ccffff',open:[],x:0,y:0,w:160,h:40,font:15};
+    const btn=(id,action,x,y)=>({...box,id,kind:'button',action,x,y});
+    card.widget.layers=[
+      {...box,id:'art',kind:'cover',w:40},{...box,id:'track',kind:'track',x:48},
+      {...box,id:'level',kind:'volume',app:'player.exe',x:240,w:100},
+      btn('toggle','playPause',0,44), {...btn('up','volumeUp',180,44),app:'player.exe'},
+      btn('mic','discordMute',0,88),btn('pin','togglePin',180,88),
+      {...btn('goto','page',0,132),targetPageId:'third'},
+    ];
+    pages.push({id:'third',name:'Third',cards:[{id:'back',label:'Back',metric:'widget',bar:false,color:'#ffffff',
+      widget:{...card.widget,id:'back',layers:[btn('prev','previous',0,0)]}}]});
+    const emit = event=>page.evaluate(data=>window.postMessage(JSON.stringify(data),'*'),event);
+    await emit({type:'layout',layout});
+    await page.waitForFunction(()=>window.sent.some(m=>m.type==='visibility'&&m.cards.includes('card-0')));
+    const player={id:'song',title:'Test track',artist:'Artist',playing:true,controls:['play','pause'],positionMs:0,durationMs:1};
+    const master={id:'mix',label:'Master',volume:80,muted:false};
+    const mixer={master,apps:[{...master,id:'app',label:'Player.exe',volume:0}]};
+    await emit({type:'media',version,media:{player,mixer}});
+    const button = name=>page.getByRole('button',{name,exact:true});
+    await page.getByText('Test track',{exact:true}).waitFor();
+    await page.getByText('0 %',{exact:true}).waitFor();
+    await page.getByText('♪',{exact:true}).waitFor();
+    await button('Пауза').click();
+    await emit({type:'media',version,media:{player:{...player,playing:false},mixer}});
+    await button('Слушать').click();
+    await button('Громче').click();
+    await emit({type:'media',version,media:{player:null,mixer:{master,apps:[]}}});
+    await page.waitForFunction(()=>!document.body.textContent.includes('Test track'));
+    assert.ok(await button('Громче').isDisabled());
+    await emit({type:'discord',version,discord:{status:'connected',revision:4,mute:false,deaf:null,
+      channel:null,username:null,guild:null,volume:null,ping:null,averagePing:null,elapsed:null,pings:[],members:[],memberCount:0}});
+    await button('Discord · Микрофон').click();
+    assert.deepEqual(await page.evaluate(()=>window.sent.filter(m=>m.action).map(m=>
+      [m.card,m.button,m.action,m.target,m.version,m.value??null,m.revision??null])),[
+      [card.id,'toggle','pause','song',version,null,null],[card.id,'toggle','play','song',version,null,null],
+      [card.id,'up','volumeUp','app',version,null,null],[card.id,'mic','mute','',version,1,4],
+    ]);
+    await button('Закрепить').click();
+    await button('Открепить').waitFor();
+    await button('К странице').click();
+    await button('Предыдущая страница').click();
+    await button('Закрепить').waitFor();
     assert.deepEqual(errors,[]);
     console.log('PASS: square and wide widgets across nine panel/page scaling combinations');
   } finally { await browser.close(); }

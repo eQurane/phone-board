@@ -18,6 +18,7 @@ import { arrangeCards, clampRect } from './geometry';
 import { Icon, metricIcon } from './icons';
 import { MonitoringDialog } from './monitoring-dialog';
 import { WidgetLibrary, Publications } from './widget-library';
+import { WidgetContext } from './widget-controls';
 import { CardParameters } from './widget-fields';
 import { planWidgetSave, replaceResource, widgetCard } from './widgets';
 import { ResourceLoader } from './resource-view';
@@ -550,7 +551,9 @@ function Editor() {
       links={countPageLinks(pages, deletingPage.id)} onRemove={confirmRemovePage} onClose={() => setRemovePageId(undefined)} />}
     {copyingPage && <CopyPageDialog page={copyingPage} target={copyTarget} destinationPages={copyDestinationPages}
       onCopy={confirmCopyPage} onClose={() => setCopyPageId(undefined)} />}
-    {draft && (picker?.mode === 'add' || picker?.mode === 'library') && <WidgetLibrary client={client} history={history}
+    {draft && (picker?.mode === 'add' || picker?.mode === 'library') && <WidgetContext.Provider
+      value={{media:connected ? agent?.media : null, discord:previewDiscord}}>
+      <WidgetLibrary client={client} history={history}
       replaceFile={(id,key) => setHistory(current => replaceResource(current,id,key))}
       planSave={widget => {
         const plan = planWidgetSave(history,widget);
@@ -558,7 +561,8 @@ function Editor() {
           current === history ? plan.history : planWidgetSave(current,widget).history) };
       }}
       catalog={catalog} ready={[navigationOption, ...quickAdd]} metrics={agent?.metrics ?? null} adding={picker.mode === 'add'}
-      commit={commit} onAdd={widget => addCard(widgetCard(widget))} onChoose={chooseMetric} onClose={() => setPicker(undefined)} />}
+      commit={commit} onAdd={widget => addCard(widgetCard(widget))} onChoose={chooseMetric} onClose={() => setPicker(undefined)} />
+    </WidgetContext.Provider>}
     {picker?.mode === 'history' && <Publications client={client} commit={commit} onClose={() => setPicker(undefined)} />}
     {picker?.mode === 'change' && <MetricPicker catalog={quickAdd} selected={pickerCard?.metric} add={false}
       onChoose={chooseMetric} onClose={() => setPicker(undefined)} />}

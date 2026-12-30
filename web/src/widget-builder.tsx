@@ -16,7 +16,7 @@ function makeLayer(widget: Widget, kind: Kind): Layer {
     widthMode:'fill', heightMode:'fill', gap:8,
   };
   const background = kind === 'background';
-  const square = ['ring', 'circle', 'arc', 'icon'].includes(kind);
+  const square = ['ring', 'circle', 'arc', 'icon','cover'].includes(kind);
   const width = Math.max(1, Math.round(widget.width * .56));
   const height = Math.max(1, Math.round(widget.height * .2));
   const side = Math.min(width, height * 2);
@@ -27,11 +27,13 @@ function makeLayer(widget: Widget, kind: Kind): Layer {
     w: background ? widget.width : square ? side : kind === 'vertical' ? 16 : width,
     h: background ? widget.height : square || kind === 'vertical' || kind === 'chart' ? side : kind === 'line' ? 1 : height,
     ...(kind === 'text' && { text: 'Текст', font: 22 }),
+    ...(kind === 'button' && {action:'next', radius:10, font:16, background:'#263342'}),
     ...(parameters(kind).includes('source') && { source: 'cpu' }),
   };
 }
 
-export function WidgetBuilder({ initial, catalog, metrics, monitoring, folders, count, busy, onSave, onBack, resources, upload }: {
+export function WidgetBuilder({ initial, catalog, metrics, monitoring, folders, count, busy, onSave, onBack, resources, upload, pages }: {
+  pages: {id:string;name:string}[];
   resources: Resource[]; upload: Upload;
   initial: Widget; catalog: MetricDescriptor[]; metrics: Metrics | null; monitoring?: Monitoring;
   folders: string[]; count: number; busy: boolean; onSave: (widget: Widget) => void; onBack: () => void;
@@ -184,7 +186,7 @@ export function WidgetBuilder({ initial, catalog, metrics, monitoring, folders, 
               <button className="button" onClick={() => command('delete')}>Удалить слой</button>
             </div>
             <ResourceField {...{layer,resources,upload,update}} />
-            <LayerProperties layer={layer} catalog={catalog} update={update}
+            <LayerProperties layer={layer} catalog={catalog} update={update} pages={pages}
               inFlow={widget.layers.some(p => p.id === layer.parent && p.kind !== 'group')} />
           </> : <small>Редактирование недоступно. Проверьте блокировки в дереве слоёв.</small>}
         </>}

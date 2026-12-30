@@ -296,6 +296,13 @@ impl Voice {
                     .any(|member| member.state.id == target && !member.state.is_self)
         };
         let value = command.value;
+        if command.button.is_some() {
+            match command.action.as_str() {
+                "mute" if self.mute != Some(value == 0) => return None,
+                "deaf" if self.deaf != Some(value == 0) => return None,
+                _ => {}
+            }
+        }
         match (command.action.as_str(), target, value) {
             ("mute", "", 0 | 1) => Some(PanelAction::Mute(value == 1)),
             ("deaf", "", 0 | 1) => Some(PanelAction::Deaf(value == 1)),

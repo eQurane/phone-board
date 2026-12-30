@@ -1,12 +1,25 @@
 import { editCards, isColor, isId, isProcessName, type Card, type Draft, type DraftHistory, type Rect, type MetricReading, type Metrics, type SeriesPoint } from './model.ts';
 
 export const kinds = {
+  button: 'Кнопка', cover: 'Обложка', track: 'Название трека', artist: 'Исполнитель', playback: 'Воспроизведение',
+  volume: 'Громкость', sound: 'Состояние звука',
   text: 'Подпись', value: 'Значение', bar: 'Полоса', vertical: 'Вертикальная полоса',
   ring: 'Кольцо', arc: 'Дуга', scale: 'Шкала', chart: 'График истории',
   background: 'Фон', image: 'Изображение', icon: 'Иконка', line: 'Линия', circle: 'Круг', rect: 'Прямоугольник',
   group: 'Группа', row: 'Горизонтальный контейнер', column: 'Вертикальный контейнер',
 };
 export type Kind = keyof typeof kinds;
+export const actions = {
+  page: 'К странице', next: 'Следующая страница', previous: 'Предыдущая страница', togglePin: 'Закрепить',
+  play: 'Слушать', pause: 'Пауза', playPause: 'Пуск / пауза', previousTrack: 'Предыдущий трек', nextTrack: 'Следующий трек',
+  volumeUp: 'Громче', volumeDown: 'Тише', mute: 'Отключить звук', unmute: 'Включить звук',
+  discordMute: 'Discord · Микрофон', discordDeaf: 'Discord · Звук', disconnect: 'Discord · Выйти из канала',
+};
+export function audioLayer(layer: Layer) {
+  return layer.kind === 'volume' || layer.kind === 'sound'
+    || ['volumeUp','volumeDown','mute','unmute'].includes(layer.action ?? '');
+}
+export type Action = keyof typeof actions;
 export function isContainer(kind: Kind) {
   return kind === 'group' || kind === 'row' || kind === 'column';
 }
@@ -15,6 +28,7 @@ export type Alignment = 'start' | 'center' | 'end' | 'between';
 export type Parameter = 'text' | 'color' | 'unit' | 'source' | 'precision';
 export type Overrides = Record<string, string | number>;
 export type Layer = Rect & {
+  action?: Action; targetPageId?: string; app?: string; step?: number;
   id: string; kind: Kind; color: string; text?: string; open: Parameter[]; resource?: string;
   source?: string; font?: number; precision?: number; unit?: string; prefix?: string; fallback?: string;
   max?: number; thresholds?: { at: number; color: string }[];
@@ -52,7 +66,7 @@ function mapDraftHistory(history: DraftHistory, update: (draft: Draft) => Draft)
 }
 
 export function layerName(layer: Layer) {
-  return layer.name ?? (layer.text?.trim() || kinds[layer.kind]);
+  return layer.name ?? (layer.text?.trim() || (layer.action ? actions[layer.action] : kinds[layer.kind]));
 }
 
 export function resourceUses(history: DraftHistory, id: string) {
@@ -271,6 +285,11 @@ export function validWidget(value: unknown, overrides?: unknown): value is Widge
     } else if (layer.resource !== undefined &&
       (typeof layer.resource !== 'string' || !isFont(layer.resource) || !['text','value'].includes(layer.kind))) return false;
     ids.set(layer.id,layer);
+    if (layer.kind === 'button' ? !layer.action || !Object.hasOwn(actions,layer.action) : layer.action !== undefined) return false;
+    if (layer.action === 'page' ? !isId(layer.targetPageId) : layer.targetPageId !== undefined) return false;
+    if (layer.app !== undefined && (!audioLayer(layer) || !isProcessName(layer.app))) return false;
+    if (layer.step !== undefined && (!(layer.action === 'volumeUp' || layer.action === 'volumeDown')
+      || !Number.isInteger(layer.step) || layer.step < 1 || layer.step > 100)) return false;
     const fields = parameters(layer.kind);
     if (fields.includes('source') ? !validField('source', layer.source, layer.kind) : layer.source !== undefined) return false;
     if (layer.precision !== undefined && !validField('precision', layer.precision, layer.kind)) return false;
@@ -354,6 +373,24 @@ export function fromReady(option: import('./model.ts').MetricDescriptor): Widget
   const widget = newWidget(option.label);
   const source = option.id;
   const base = { color: option.color, x: 20, w: 320 };
+  const button = (action: Action, x: number, w: number): Layer => ({
+    ...base, id:action, kind:'button', action, x, y:136, w, h:48, font:17, radius:12, background:'#263342', open:['color'],
+  });
+  if (source === 'navigation.button') {
+    return { ...widget, height:96, layers:[{...button('next',0,360), y:0, h:96, font:24}] };
+  }
+  if (source === 'media.player') {
+    widget.layers.push(
+      { ...base, id:'base', kind:'background', x:0, y:0, w:360, h:200, color:'#141e28', radius:18, open:[] },
+      { ...base, id:'cover', kind:'cover', w:96, y:20, h:96, radius:10, open:[] },
+      { ...base, id:'track', kind:'track', x:132, w:208, y:20, h:36, font:21, color:'#ffffff', open:['color'] },
+      { ...base, id:'artist', kind:'artist', x:132, w:208, y:56, h:30, font:16, color:'#c8d2df', open:['color'] },
+      { ...base, id:'status', kind:'playback', x:132, w:208, y:86, h:30, font:14, open:['color'] },
+      { ...button('previousTrack',20,84), text:'Назад' }, button('playPause',112,136),
+      { ...button('nextTrack',256,84), text:'Далее' },
+    );
+    return widget;
+  }
   widget.layers.push({ ...base, id: 'title', kind: 'text', text: option.label, font: 20,
     y: 20, h: 36, open: ['text', 'color'] });
   if (option.id === 'process.watch') {

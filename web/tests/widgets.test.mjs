@@ -5,6 +5,25 @@ import * as widgets from '../src/widgets.ts';
 
 const title = { id:'title', kind:'text', text:'GPU', x:10,y:0,w:180,h:32, color:'#eeeeee',open:['text','color'] };
 const widget = { id:'gpu-kit', name:'Датчик', width:320,height:180, layers:[title] };
+test('only volume steps accept 1..100, and only audio layers select an executable', () => {
+  const valid = patch => widgets.validWidget({...widget,layers:[{...title,open:[],kind:'button',action:'volumeUp',...patch}]});
+  for (const step of [undefined,1,5,100]) assert.ok(valid({step,app:'Player.exe'}));
+  for (const patch of [{step:0},{step:101},{step:1.5},{app:''},{action:'play',app:'x.exe'},
+    {action:'disconnect',step:5},{action:'page'},{action:'run'},{kind:'track'}]) assert.equal(valid(patch),false);
+  assert.ok(valid({action:'page',targetPageId:'page-2'}));
+});
+test('ready navigation and player produce independent editable controls', () => {
+  for (const [id, actions] of [['navigation.button',['next']], ['media.player',['previousTrack','playPause','nextTrack']]]) {
+    const option = {id,label:'Копия',color:'#abcdef'};
+    const copy = widgets.fromReady(option);
+    assert.ok(widgets.validWidget(copy));
+    assert.deepEqual(copy.layers.filter(l => l.kind === 'button').map(l => l.action), actions);
+    if (id === 'media.player') for (const kind of ['track','artist','cover','playback'])
+      assert.ok(copy.layers.some(l => l.kind === kind));
+    copy.layers.at(-1).action = 'pause';
+    assert.notEqual(widgets.fromReady(option).layers.at(-1).action, 'pause');
+  }
+});
 test('a responsive publication accepts nested layers but rejects invalid trees and dimensions', () => {
   const row = {...title, id:'row', kind:'row', open:[], gap:8, widthMode:'fill', alignX:'between'};
   const group = {...row, id:'box', kind:'group', parent:'row', locked:true, rotation:-30};

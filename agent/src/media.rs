@@ -76,8 +76,8 @@ impl Media {
         }
     }
 
-    pub fn snapshot(&mut self, player: bool, mixer: bool) -> Value {
-        let player = player.then(|| self.player_snapshot()).flatten();
+    pub fn snapshot(&mut self, player: bool, mixer: bool, cover: bool) -> Value {
+        let player = player.then(|| self.player_snapshot(cover)).flatten();
         let mixer = mixer.then(|| self.mixer_snapshot()).flatten();
         json!({"player": player, "mixer": mixer})
     }
@@ -87,6 +87,13 @@ impl Media {
             self.execute_player(action, target, value).unwrap_or(false)
         } else {
             self.execute_mixer(action, target, value).unwrap_or(false)
+        }
+    }
+
+    pub fn execute_button(&mut self, action: &str, target: &str, step: Option<u64>) -> bool {
+        match action {
+            "mute" | "unmute" => self.execute("mute", target, Some(u64::from(action == "mute"))),
+            _ => self.execute(action, target, step),
         }
     }
 
@@ -122,11 +129,18 @@ impl Media {
         Some((session, id))
     }
 
-    fn player_snapshot(&mut self) -> Option<Value> {
+    fn player_snapshot(&mut self, cover: bool) -> Option<Value> {
         let (session, id) = self.current_session()?;
         let properties = session.TryGetMediaPropertiesAsync().ok().and_then(wait_for);
         let title = properties.as_ref().and_then(|info| info.Title().ok());
         let artist = properties.as_ref().and_then(|info| info.Artist().ok());
+        let cover = if cover {
+            properties
+                .as_ref()
+                .and_then(|info| read_cover(info.Thumbnail().ok()?))
+        } else {
+            None
+        };
         let playback = session.GetPlaybackInfo().ok();
         let playing = playback
             .as_ref()
@@ -164,6 +178,7 @@ impl Media {
             "title": title.map(|text| bounded_text(&text.to_string_lossy(), 256)).unwrap_or_default(),
             "artist": artist.map(|text| bounded_text(&text.to_string_lossy(), 256)).unwrap_or_default(),
             "playing": playing,
+            "cover": cover,
             "positionMs": position.unwrap_or(0),
             "durationMs": timeline.as_ref().map_or(0, Timeline::duration_ms),
             "controls": controls,
@@ -240,10 +255,13 @@ impl Media {
     }
 
     fn execute_mixer(&mut self, action: &str, target: &str, value: Option<u64>) -> Option<bool> {
-        let change = MixerChange::parse(action, value?)?;
+        let value = value?;
         let (device, master_id) = self.current_endpoint()?;
         if target == master_id {
             let master: IAudioEndpointVolume = unsafe { device.Activate(CLSCTX_ALL, None).ok()? };
+            let change = MixerChange::from_current(action, value, || unsafe {
+                master.GetMasterVolumeLevelScalar().ok().map(volume_percent)
+            })?;
             return Some(
                 unsafe {
                     match change {
@@ -263,6 +281,9 @@ impl Media {
                 continue;
             };
             if id == target {
+                let change = MixerChange::from_current(action, value, || {
+                    session_volume(&volume).map(|v| v.0)
+                })?;
                 return Some(
                     unsafe {
                         match change {
@@ -278,15 +299,48 @@ impl Media {
     }
 }
 
-fn wait_for<T: RuntimeType + Send + 'static>(operation: IAsyncOperation<T>) -> Option<T> {
+fn read_cover(
+    reference: windows::Storage::Streams::IRandomAccessStreamReference,
+) -> Option<String> {
+    use base64::Engine;
+    use windows::Storage::Streams::DataReader;
+    let stream = wait_for(reference.OpenReadAsync().ok()?)?;
+    // Leave room for JSON, base64 expansion and the mixer in the Android event.
+    let size = stream.Size().ok()?;
+    if !(1..=192 * 1024).contains(&size) {
+        return None;
+    }
+    let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).ok()?).ok()?;
+    if wait_for(reader.LoadAsync(size as u32).ok()?)? != size as u32 {
+        return None;
+    }
+    let mut bytes = vec![0; size as usize];
+    reader.ReadBytes(&mut bytes).ok()?;
+    let format = match bytes.as_slice() {
+        [0xff, 0xd8, 0xff, ..] => "jpeg",
+        [137, 80, 78, 71, 13, 10, 26, 10, ..] => "png",
+        [82, 73, 70, 70, _, _, _, _, 87, 69, 66, 80, ..] => "webp",
+        _ => return None,
+    };
+    Some(format!(
+        "data:image/{format};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
+}
+
+fn wait_for<T: RuntimeType + 'static>(operation: IAsyncOperation<T>) -> Option<T> {
+    // Keep WinRT results, including non-Send cover streams, on the media thread.
     let (send, receive) = mpsc::sync_channel(1);
     operation
-        .when(move |result| {
-            let _ = send.send(result);
-        })
+        .SetCompleted(&windows_future::AsyncOperationCompletedHandler::new(
+            move |_, _| {
+                let _ = send.send(());
+                Ok(())
+            },
+        ))
         .ok()?;
     match receive.recv_timeout(ASYNC_TIMEOUT) {
-        Ok(result) => result.ok(),
+        Ok(()) => operation.GetResults().ok(),
         Err(_) => {
             let _ = operation.Cancel();
             None
@@ -483,6 +537,22 @@ enum MixerChange {
 }
 
 impl MixerChange {
+    fn from_current(
+        action: &str,
+        value: u64,
+        current: impl FnOnce() -> Option<u8>,
+    ) -> Option<Self> {
+        if matches!(action, "volumeUp" | "volumeDown") && (1..=100).contains(&value) {
+            let level = u64::from(current()?);
+            let next = if action == "volumeUp" {
+                (level + value).min(100)
+            } else {
+                level.saturating_sub(value)
+            };
+            return Self::parse("volume", next);
+        }
+        Self::parse(action, value)
+    }
     fn parse(action: &str, value: u64) -> Option<Self> {
         match (action, value) {
             ("volume", 0..=100) => Some(Self::Volume(value as f32 / 100.0)),
@@ -530,7 +600,7 @@ mod tests {
             (instance, volume, client)
         };
         let id = audio_session_id(&master_id, &instance_id);
-        let snapshot = media.snapshot(false, true);
+        let snapshot = media.snapshot(false, true, false);
         assert!(snapshot["mixer"]["apps"]
             .as_array()
             .unwrap()
@@ -541,6 +611,19 @@ mod tests {
         assert_eq!(session_volume(&volume), Some((37, true)));
         assert!(media.execute("mute", &id, Some(0)));
         assert_eq!(session_volume(&volume), Some((37, false)));
+        for (action, step, expected) in [
+            ("volumeUp", 1, 38),
+            ("volumeDown", 5, 33),
+            ("volumeUp", 100, 100),
+            ("volumeUp", 5, 100),
+            ("volumeDown", 100, 0),
+            ("volumeDown", 1, 0),
+        ] {
+            assert!(media.execute_button(action, &id, Some(step)));
+            assert_eq!(session_volume(&volume), Some((expected, false)));
+        }
+        assert!(!media.execute_button("volumeUp", "gone", Some(5)));
+        assert_eq!(session_volume(&volume), Some((0, false)));
     }
 
     #[test]

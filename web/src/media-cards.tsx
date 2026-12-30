@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import type { ObserveMetric } from './dashboard';
 import { Icon, metricIcon, type IconName } from './icons';
 import type { CommandError } from './media-commands';
 import { formatMediaTime, type Card, type MediaCommand, type MediaMetric, type MediaPlayer, type MediaState, type MixerChannel } from './model';
@@ -11,10 +12,14 @@ export type MediaControls = {
 
 const previewHint = 'Управление на телефоне';
 
-export function MediaCard({ card, media, controls, selected, onSelect, connected }: {
+export function MediaCard({ card, media, controls, selected, onSelect, connected, observeMetric }: {
+  observeMetric?: ObserveMetric;
   card: Card & { metric: MediaMetric }; media: MediaState | null; controls?: MediaControls;
   selected: boolean; onSelect?: () => void; connected: boolean;
 }) {
+  const observe = useCallback((element: HTMLElement | null) => {
+    if (observeMetric && element) return observeMetric(element, card.id);
+  }, [card.id, observeMetric]);
   const send = controls && media ? (command: MediaCommand) => controls.send(card.id, command) : undefined;
   const error = controls?.errors.get(card.id);
   const player = media?.player;
@@ -24,7 +29,7 @@ export function MediaCard({ card, media, controls, selected, onSelect, connected
   </>;
 
   return <article className={`metric-card media-card${selected ? ' is-selected' : ''}${onSelect ? ' is-preview' : ''}`}
-    style={{ '--accent': card.color } as CSSProperties} aria-label={onSelect ? undefined : card.label}>
+    ref={observe} style={{ '--accent': card.color } as CSSProperties} aria-label={onSelect ? undefined : card.label}>
     <header className="media-header">
       {onSelect ? <button type="button" className="metric-header media-select" aria-pressed={selected} onClick={onSelect}>{heading}</button>
         : <span className="metric-header">{heading}</span>}

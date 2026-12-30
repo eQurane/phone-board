@@ -4,12 +4,12 @@ import { Dashboard, type ObserveMetric } from './dashboard';
 import { PagedDashboard, type PageTransition } from './paged-dashboard';
 import { firstPageOnly, panelPageSelection } from './panel-page-selection';
 import { panelPublication } from './panel-publication';
-import { isDiscordMetric, type DiscordPanelCommand, type DiscordPanelState } from './discord';
+import { type DiscordPanelCommand, type DiscordPanelState } from './discord';
 import { mediaCommands, type CommandError } from './media-commands';
 import { createPageRotation } from './page-rotation';
 import { observePageInteraction } from './page-interaction';
 import {
-  cardsForView, hasDiscordCards, isMediaMetric, pageForView, panelVisibility, parsePanelUpdate,
+  cardsForView, hasDiscordCards, isMediaMetric, usesDiscord, pageForView, panelVisibility, parsePanelUpdate,
   type Card, type Layout, type MediaCommand, type MediaState, type Metrics, type PanelRequest, type ViewOrientation,
 } from './model';
 import type { PanelScreen } from './panel-screen';
@@ -62,7 +62,9 @@ const commands = mediaCommands(post, (cardId, error) => {
 
 function send(cardId: string, command: MediaCommand) {
   const { layout, view } = snapshot;
-  if (snapshot.media && layout && cardsForView(layout, view, pageIds[view]).some(card => card.id === cardId && isMediaMetric(card.metric))) {
+  if (snapshot.media && rotationActive() && layout && lastVisibility?.version === layout.version
+    && lastVisibility.cards.includes(cardId) && !snapshot.pending.has(cardId)
+    && cardsForView(layout, view, pageIds[view]).some(card => card.id === cardId && (card.widget || isMediaMetric(card.metric)))) {
     commands.send(cardId, layout.version, command);
   }
 }
@@ -71,7 +73,7 @@ function sendDiscord(cardId: string, command: DiscordPanelCommand) {
   const { layout, view, discord } = snapshot;
   if (rotationActive() && layout && lastVisibility?.version === layout.version && visibleDiscordCards.has(cardId)
     && !snapshot.pending.has(cardId) && discord?.status === 'connected' && discord.revision === command.revision
-    && cardsForView(layout, view, pageIds[view]).some(card => card.id === cardId && isDiscordMetric(card.metric))) {
+    && cardsForView(layout, view, pageIds[view]).some(card => card.id === cardId && usesDiscord(card))) {
     const errors = new Map(snapshot.errors);
     errors.delete(cardId);
     snapshot = { ...snapshot, pending: new Set(snapshot.pending).add(cardId), errors };
@@ -84,8 +86,8 @@ function keepCommandFeedback(before: Card[], after: Card[], resetDiscord = false
   const errors = new Map(snapshot.errors);
   const pending = new Set(snapshot.pending);
   for (const card of before) {
-    const discord = isDiscordMetric(card.metric);
-    if (!isMediaMetric(card.metric) && !discord) continue;
+    const discord = usesDiscord(card);
+    if (!card.widget && !isMediaMetric(card.metric) && !discord) continue;
     if (!(resetDiscord && discord) && after.some(next => next.id === card.id && next.metric === card.metric)) continue;
     commands.cancel(card.id);
     errors.delete(card.id);
@@ -157,7 +159,7 @@ function syncVisibility() {
       if (post(message)) {
         const reported = new Set(message.cards);
         const discordCards = new Set(pages.flatMap(id => cardsForView(layout, view, id))
-          .filter(card => isDiscordMetric(card.metric) && reported.has(card.id)).map(card => card.id));
+          .filter(card => usesDiscord(card) && reported.has(card.id)).map(card => card.id));
         const changed = discordCards.size !== visibleDiscordCards.size
           || [...discordCards].some(id => !visibleDiscordCards.has(id));
         visibleDiscordCards = discordCards;
@@ -232,9 +234,7 @@ function applyPublication(layout: Layout) {
   rotation.reconcilePinnedPages(layout.dashboards);
   reconcile(layout);
   const feedback = keepCommandFeedback(previous, cardsForView(layout, snapshot.view, pageIds[snapshot.view]), !sameVersion);
-  const hasMedia = Object.values(layout.dashboards).some(dashboard =>
-    dashboard.pages.some(page => page.cards.some(card => isMediaMetric(card.metric))));
-  const media = hasMedia ? snapshot.media : null;
+  const media = sameVersion ? snapshot.media : null;
   snapshot = { ...snapshot, layout, metrics: sameVersion ? snapshot.metrics : null, media,
     discord: sameVersion ? snapshot.discord : null, ...feedback };
   visibilityActive = true;
@@ -274,7 +274,7 @@ window.addEventListener('message', event => {
     return;
   }
   if (update.type === 'metrics') snapshot = { ...snapshot, metrics: update.metrics };
-  if (update.type === 'media') {
+  if (update.type === 'media' && (update.version === undefined || update.version === snapshot.layout?.version)) {
     snapshot = { ...snapshot, media: update.media };
     queueVisibility();
   }

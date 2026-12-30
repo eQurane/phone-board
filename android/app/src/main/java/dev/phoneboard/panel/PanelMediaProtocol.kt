@@ -125,7 +125,7 @@ internal object PanelMediaProtocol {
         for (index in 0 until cards.length()) {
             val card = cards.getJSONObject(index)
             val metric = card.getString("metric")
-            if (!metric.startsWith("media.") && metric != "navigation.button") ids.put(card.getString("id"))
+            if (metric != "navigation.button") ids.put(card.getString("id"))
         }
         return visibilityMessage(layout.version, true, ids)
     }
@@ -136,18 +136,25 @@ internal object PanelMediaProtocol {
         val action = request.opt("action") as? String ?: return null
         val target = request.opt("target") as? String ?: return null
         if (target.codePointCount(0, target.length) > 80) return null
+        val card = request.opt("card") as? String
+        val button = request.opt("button") as? String
+        if (request.has("card") && (card == null || !cardId.matches(card))) return null
+        if (request.has("button") && (card == null || button == null || !cardId.matches(button))) return null
         val value = request.opt("value").integer()
         val allowed = when (action) {
             "play", "pause", "previous", "next" -> !request.has("value")
-            "seek" -> value != null && value in 0..MAX_SAFE_INTEGER
-            "volume" -> value != null && value in 0..100
-            "mute" -> value == 0L || value == 1L
+            "seek" -> button == null && value != null && value in 0..MAX_SAFE_INTEGER
+            "volume" -> button == null && value != null && value in 0..100
+            "volumeUp", "volumeDown", "unmute" -> button != null && !request.has("value")
+            "mute" -> if (button == null) value == 0L || value == 1L else !request.has("value")
             else -> false
         }
         if (!allowed) return null
         val command = JSONObject().put("type", "command").put("id", id)
             .put("version", version).put("action", action).put("target", target)
         if (value != null) command.put("value", value)
+        if (card != null) command.put("card", card)
+        if (button != null) command.put("button", button)
         return command.toString()
     }
 
@@ -169,9 +176,15 @@ internal object PanelMediaProtocol {
             else -> false
         }
         if (!allowed) return null
-        return JSONObject().put("type", "discordCommand").put("id", id).put("version", version)
+        val command = JSONObject().put("type", "discordCommand").put("id", id).put("version", version)
             .put("card", card).put("revision", revision).put("action", action).put("target", target)
-            .put("value", value).toString()
+            .put("value", value)
+        if (request.has("button")) {
+            val button = request.opt("button") as? String ?: return null
+            if (!cardId.matches(button) || action !in setOf("mute", "deaf", "disconnect")) return null
+            command.put("button", button)
+        }
+        return command.toString()
     }
 
     private fun visibility(request: JSONObject): String? {

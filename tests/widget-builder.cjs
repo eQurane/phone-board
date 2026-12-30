@@ -263,6 +263,37 @@ async function check() {
     assert.equal(await page.getByRole('combobox',{name:'Шрифт',exact:true}).locator('option:checked').textContent(),'consola.ttf');
     assert.deepEqual(errors, []);
     console.log('PASS: resource gallery, rendering, cancellation and replacement');
+    await page.reload();
+    await button('Виджеты').click();
+    await page.getByLabel('Раздел',{exact:true}).selectOption('ready');
+    const original = page.getByRole('article').filter({hasText:'Медиаплеер'}).first();
+    await original.getByText('Создать на основе').click();
+    await page.getByLabel('Название виджета').fill('Мой плеер');
+    await page.locator('.widget-palette').getByText('Кнопка',{exact:true}).click();
+    await page.getByRole('combobox',{name:'Действие',exact:true}).selectOption('volumeUp');
+    const step = page.getByLabel('Шаг, %');
+    assert.equal(await step.inputValue(),'5');
+    await step.fill('100');
+    await page.getByRole('combobox',{name:'Выход звука'}).selectOption('app');
+    await page.getByLabel('Имя EXE').fill('player.exe');
+    const count = writes.length;
+    await button('Предпросмотр').click();
+    for (const mode of ['live','manual','none']) {
+      await preview.getByLabel('Данные предпросмотра').selectOption(mode);
+      if (mode === 'manual') {
+        await preview.getByLabel('Название трека').fill('Тест плеера');
+        assert.equal(await preview.getByText('Тест плеера',{exact:true}).count(),2);
+      }
+      await preview.getByText('Громче',{exact:true}).first().click({force:true});
+      assert.equal(writes.length,count);
+    }
+    await button('Закрыть предпросмотр').click();
+    await button('Сохранить').click();
+    await page.getByText('Мой плеер',{exact:true}).first().waitFor();
+    await page.getByLabel('Раздел',{exact:true}).selectOption('ready');
+    await original.getByText('Создать на основе').click();
+    assert.equal(await layers.count(),8);
+    assert.deepEqual(errors,[]);
   } finally {
     await browser?.close();
     if (agent.exitCode === null && agent.pid) {

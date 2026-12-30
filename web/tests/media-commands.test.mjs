@@ -13,9 +13,9 @@ test('sends the published layout version and monotonic ids, and acknowledges onl
   commands.send('mixer', 4, mute);
   commands.send('player', 5, { ...seek, value: 5000 });
   assert.deepEqual(outgoing, [
-    { type: 'command', id: 1, version: 4, ...seek },
-    { type: 'command', id: 2, version: 4, ...mute },
-    { type: 'command', id: 3, version: 5, ...seek, value: 5000 },
+    { type: 'command', card:'player', id: 1, version: 4, ...seek },
+    { type: 'command', card:'mixer', id: 2, version: 4, ...mute },
+    { type: 'command', card:'player', id: 3, version: 5, ...seek, value: 5000 },
   ]);
 
   commands.acknowledge(1, false);

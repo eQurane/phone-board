@@ -65,6 +65,7 @@ export type DiscordPanelState = DiscordVoiceState & {
   ping: number | null; averagePing: number | null; pings: number[];
 };
 export type DiscordPanelCommand = {
+  button?: string;
   revision: number; action: DiscordVoiceAction | 'disconnect' | 'volume' | 'memberMute' | 'memberVolume';
   value: number; target: string;
 };

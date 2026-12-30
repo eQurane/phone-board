@@ -13,6 +13,7 @@ use tokio::sync::{mpsc, watch};
 pub enum Input {
     #[serde(rename = "discordCommand")]
     Discord {
+        button: Option<String>,
         id: u64,
         version: u64,
         card: String,
@@ -22,6 +23,8 @@ pub enum Input {
         value: u16,
     },
     Command {
+        card: Option<String>,
+        button: Option<String>,
         id: u64,
         version: u64,
         action: String,
@@ -50,22 +53,90 @@ pub struct Controller {
     pub state: watch::Sender<Option<Value>>,
 }
 
-fn permitted(layout: &Layout, action: &str, target: &str, value: Option<u64>) -> bool {
-    if !(1..=80).contains(&target.len()) || !target.bytes().all(|b| b.is_ascii_graphic()) {
-        return false;
-    }
+fn permitted(metric: &str, action: &str, value: Option<u64>) -> bool {
     match (action, value) {
-        ("volume", Some(0..=100)) | ("mute", Some(0..=1)) => layout.has("media.mixer"),
+        ("volume", Some(0..=100)) | ("mute", Some(0..=1)) => metric == "media.mixer",
         ("play" | "pause" | "next" | "previous", None)
-        | ("seek", Some(0..=922_337_203_685_477)) => layout.has("media.player"),
+        | ("seek", Some(0..=922_337_203_685_477)) => metric == "media.player",
         _ => false,
     }
 }
 
 impl Input {
-    fn allowed_for(&self, layout: &Layout) -> bool {
-        matches!(self, Self::Command{version,action,target,value,..}
-            if *version==layout.version && permitted(layout,action,target,*value))
+    // Only the published layer supplies the step. Never accept an absolute volume from a widget.
+    fn authorize(
+        &self,
+        layout: &Layout,
+        visible: &std::collections::BTreeSet<String>,
+        state: Option<&Value>,
+    ) -> Option<Option<u64>> {
+        let Self::Command {
+            version,
+            card: Some(id),
+            button,
+            action,
+            target,
+            value,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        if *version != layout.version
+            || !visible.contains(id)
+            || !(1..=80).contains(&target.len())
+            || !target.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return None;
+        }
+        let card = layout.all_cards().find(|card| card.id == *id)?;
+        let Some(button) = button else {
+            return permitted(&card.metric, action, *value).then_some(*value);
+        };
+        let layer = card.widget.as_ref()?.button(button)?;
+        let assigned = layer.action.as_deref()?;
+        if value.is_some() {
+            return None;
+        }
+        let state = state?;
+        if layer.mixer() {
+            let mixer = &state["mixer"];
+            let channel = match &layer.app {
+                None => &mixer["master"],
+                Some(name) => {
+                    let mut matches = mixer["apps"].as_array()?.iter().filter(|app| {
+                        app["label"]
+                            .as_str()
+                            .is_some_and(|s| s.eq_ignore_ascii_case(name))
+                    });
+                    let channel = matches.next()?;
+                    if matches.next().is_some() {
+                        return None;
+                    }
+                    channel
+                }
+            };
+            return (assigned == action && channel["id"] == *target)
+                .then_some(Some(layer.step.unwrap_or(5) as u64));
+        }
+        let player = &state["player"];
+        let expected = match assigned {
+            "play" | "pause" => assigned,
+            "nextTrack" => "next",
+            "previousTrack" => "previous",
+            "playPause" => {
+                if player["playing"].as_bool()? {
+                    "pause"
+                } else {
+                    "play"
+                }
+            }
+            _ => return None,
+        };
+        (action == expected
+            && player["id"] == *target
+            && player["controls"].as_array()?.iter().any(|v| v == action))
+        .then_some(None)
     }
 }
 
@@ -82,6 +153,57 @@ impl Controller {
     }
 }
 
+#[derive(Default)]
+struct Needs {
+    player: bool,
+    mixer: bool,
+    cover: bool,
+}
+
+fn visible_media(data: &crate::Data) -> Needs {
+    let mut needs = Needs::default();
+    if let Some(view) = data.viewport.as_ref().filter(|v| v.visible) {
+        for card in data
+            .layout
+            .all_cards()
+            .filter(|card| view.cards.contains(&card.id))
+        {
+            needs.player |= card.metric == "media.player";
+            needs.mixer |= card.metric == "media.mixer";
+            if let Some(widget) = &card.widget {
+                for layer in widget.visible_layers() {
+                    needs.player |= layer.player();
+                    needs.mixer |= layer.mixer();
+                    needs.cover |= layer.cover();
+                }
+            }
+        }
+    }
+    needs
+}
+
+pub fn frame(data: &crate::Data, state: Option<&Value>, version: Option<u64>) -> Option<String> {
+    if version != Some(data.layout.version) {
+        return None;
+    }
+    let needs = visible_media(data);
+    if !needs.player && !needs.mixer {
+        return None;
+    }
+    let mut media = state?.clone();
+    if !needs.player {
+        media["player"] = Value::Null;
+    } else if !needs.cover {
+        if let Some(player) = media["player"].as_object_mut() {
+            player.remove("cover");
+        }
+    }
+    if !needs.mixer {
+        media["mixer"] = Value::Null;
+    }
+    Some(serde_json::json!({"type":"media","version":version,"media":media}).to_string())
+}
+
 // The only thread allowed to own media session handles. Slow players never
 // hold the layout mutex or block USB heartbeats or sensors.
 pub fn run(app: App, rx: Receiver<Request>, quit: watch::Receiver<bool>) {
@@ -89,28 +211,41 @@ pub fn run(app: App, rx: Receiver<Request>, quit: watch::Receiver<bool>) {
     let mut next = Instant::now();
     while !*quit.borrow() {
         if let Ok(req) = rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
-            let allowed = {
+            let authorized = {
                 let s = app.data.blocking_lock();
-                s.streaming()
-                    && *app.session.borrow() == req.session
-                    && req.input.allowed_for(&s.layout)
+                if s.streaming() && s.paired.is_some() && *app.session.borrow() == req.session {
+                    s.viewport.as_ref().and_then(|viewport| {
+                        req.input.authorize(
+                            &s.layout,
+                            &viewport.cards,
+                            app.controller.state.borrow().as_ref(),
+                        )
+                    })
+                } else {
+                    None
+                }
             };
             let Input::Command {
                 id,
                 action,
                 target,
-                value,
+                button,
                 ..
             } = req.input
             else {
                 continue;
             };
-            let accepted = allowed
-                && !req.reply.is_closed()
+            let accepted = !req.reply.is_closed()
                 && req.received.elapsed() < Duration::from_millis(900)
-                && provider
-                    .as_mut()
-                    .is_some_and(|p: &mut Media| p.execute(&action, &target, value));
+                && authorized.is_some_and(|value| {
+                    provider.as_mut().is_some_and(|p: &mut Media| {
+                        if button.is_some() {
+                            p.execute_button(&action, &target, value)
+                        } else {
+                            p.execute(&action, &target, value)
+                        }
+                    })
+                });
             let _ = req.reply.try_send((id, accepted));
             if !accepted && Instant::now() < next {
                 continue;
@@ -119,21 +254,29 @@ pub fn run(app: App, rx: Receiver<Request>, quit: watch::Receiver<bool>) {
         if *quit.borrow() {
             break;
         }
-        let (version, player, mixer) = {
+        let (version, needs) = {
             let s = app.data.blocking_lock();
-            let active = s.active();
-            (
-                s.layout.version,
-                active && s.layout.has("media.player"),
-                active && s.layout.has("media.mixer"),
-            )
+            // The editor may be previewing a widget that has never been published.
+            let needs = if s
+                .last_editor
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(4))
+            {
+                Needs {
+                    player: true,
+                    mixer: true,
+                    cover: true,
+                }
+            } else {
+                visible_media(&s)
+            };
+            (s.layout.version, needs)
         };
-        let snapshot = if player || mixer {
-            Some(
-                provider
-                    .get_or_insert_with(Media::new)
-                    .snapshot(player, mixer),
-            )
+        let snapshot = if needs.player || needs.mixer {
+            Some(provider.get_or_insert_with(Media::new).snapshot(
+                needs.player,
+                needs.mixer,
+                needs.cover,
+            ))
         } else {
             provider = None;
             None
@@ -153,16 +296,55 @@ pub fn run(app: App, rx: Receiver<Request>, quit: watch::Receiver<bool>) {
 }
 
 #[test]
+fn widget_commands_require_the_visible_published_button_and_current_channel() {
+    use serde_json::json;
+    let mut layout = Layout::default();
+    let cards = &mut layout.dashboards.portrait.pages[0].cards;
+    cards[1].metric = "media.mixer".into();
+    cards[0] = serde_json::from_value(json!({"id":"audio","metric":"widget","label":"Volume","bar":false,"color":"#ffffff",
+        "widget":{"id":"sound","name":"Player","width":240,"height":60,"layers":[
+            {"id":"plus","kind":"button","action":"volumeUp","app":"Player.exe","x":0,"y":0,"w":120,"h":60,"color":"#ffffff","open":[]},
+            {"id":"toggle","kind":"button","action":"playPause","x":120,"y":0,"w":120,"h":60,"color":"#ffffff","open":[]}
+        ]}})).unwrap();
+    assert!(layout.valid());
+    let state = json!({"mixer":{"master":{"id":"main"},"apps":[{"id":"a","label":"player.exe"},{"id":"b","label":"other.exe"}]},
+        "player":{"id":"p","playing":true,"controls":["pause","next"]}});
+    let check = |button, action, target, version, visible| {
+        let cmd: Input = serde_json::from_value(json!({"type":"command","id":1,"version":version,
+            "card":"audio","button":button,"action":action,"target":target}))
+        .unwrap();
+        cmd.authorize(
+            &layout,
+            &if visible {
+                ["audio".to_string()].into()
+            } else {
+                Default::default()
+            },
+            Some(&state),
+        )
+    };
+    assert_eq!(check("plus", "volumeUp", "a", 1, true), Some(Some(5)));
+    assert_eq!(check("toggle", "pause", "p", 1, true), Some(None));
+    assert_eq!(check("toggle", "next", "p", 1, true), None);
+    assert_eq!(check("toggle", "play", "p", 1, true), None);
+    for target in ["b", "main", "gone"] {
+        assert_eq!(check("plus", "volumeUp", target, 1, true), None);
+    }
+    assert_eq!(check("plus", "volumeDown", "a", 1, true), None);
+    assert_eq!(check("plus", "volumeUp", "a", 2, true), None);
+    assert_eq!(check("plus", "volumeUp", "a", 1, false), None);
+}
+
+#[test]
 fn a_tap_belongs_to_the_layout_the_phone_displayed() {
     let mut layout = Layout::default();
     layout.dashboards.portrait.pages[0].cards[0].metric = "media.mixer".into();
-    let input: Input = serde_json::from_str(
-        r#"{"type":"command","version":1,"id":12,"action":"mute","target":"session","value":1}"#,
-    )
-    .unwrap();
-    assert!(input.allowed_for(&layout));
+    let id = layout.dashboards.portrait.pages[0].cards[0].id.clone();
+    let input: Input = serde_json::from_value(serde_json::json!({"type":"command","version":1,"id":12,"card":id,"action":"mute","target":"session","value":1})).unwrap();
+    let visible = [id].into();
+    assert_eq!(input.authorize(&layout, &visible, None), Some(Some(1)));
     layout.version += 1;
-    assert!(!input.allowed_for(&layout));
+    assert_eq!(input.authorize(&layout, &visible, None), None);
     assert!(serde_json::from_str::<Input>(
         r#"{"type":"command","id":12,"action":"mute","target":"session","value":1}"#
     )
@@ -171,19 +353,12 @@ fn a_tap_belongs_to_the_layout_the_phone_displayed() {
 
 #[test]
 fn restricts_commands_to_published_controls() {
-    let mut layout = Layout::default();
-    assert!(!permitted(&layout, "play", "one", None));
-    layout.dashboards.portrait.pages[0].cards[0].metric = "media.player".into();
-    assert!(permitted(&layout, "seek", "one", Some(10)));
-    assert!(!permitted(&layout, "volume", "one", Some(20)));
-    assert!(!permitted(&layout, "play", "one", Some(1)));
-    layout.dashboards.portrait.pages[0].cards[1].metric = "media.mixer".into();
-    assert!(permitted(&layout, "volume", "one", Some(100)));
-    layout.dashboards.landscape.pages[0].cards =
-        vec![layout.dashboards.portrait.pages[0].cards.remove(1)];
-    assert!(permitted(&layout, "volume", "one", Some(100)));
-    assert!(!permitted(&layout, "volume", "one", Some(101)));
-    assert!(!permitted(&layout, "mute", "one", Some(2)));
-    assert!(!permitted(&layout, "next", "", None));
-    assert!(!permitted(&layout, "unknown", "one", None));
+    assert!(!permitted("widget", "play", None));
+    assert!(permitted("media.player", "seek", Some(10)));
+    assert!(!permitted("media.player", "volume", Some(20)));
+    assert!(!permitted("media.player", "play", Some(1)));
+    assert!(permitted("media.mixer", "volume", Some(100)));
+    assert!(!permitted("media.mixer", "volume", Some(101)));
+    assert!(!permitted("media.mixer", "mute", Some(2)));
+    assert!(!permitted("media.mixer", "unknown", None));
 }

@@ -34,7 +34,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
 
     private data class DiscordEvent(val version: Long, val message: String)
 
-    private class EventSession(val supportsDiscord: Boolean) {
+    private class EventSession(val supportsDiscord: Boolean, val supportsWidgets: Boolean) {
         @Volatile var socket: WebSocket? = null
         @Volatile var isOpen = false
         @Volatile var media: String? = null
@@ -98,6 +98,10 @@ internal class PanelConnection(private val store: PanelStore, private val listen
 
     fun sendBridgeRequest(message: JSONObject): Boolean {
         val session = events?.takeIf { !stopped && it.isOpen } ?: return false
+        if (!session.supportsWidgets) {
+            if (message.has("button")) return false
+            if (message.opt("type") == "command") message.remove("card")
+        }
         val request = PanelMediaProtocol.request(message, session.supportsDiscord) ?: return false
         return session.socket?.send(request) == true
     }
@@ -213,7 +217,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
     private fun openEvents(client: PanelTransport) {
         if (stopped) return
         show(PanelStatus.Connecting)
-        val session = EventSession(client.supportsDiscord)
+        val session = EventSession(client.supportsDiscord, client.supportsWidgets)
         events = session
         val socket = client.openEvents(object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {

@@ -175,6 +175,8 @@ export function WidgetLibrary({ client, history, catalog, ready, metrics, adding
     {error && <div className="notice error-notice" role="alert">{error}</div>}
     {resourcesOpen && library ? <ResourceLibrary {...{library,history,upload,busy}} remove={removeFile} close={() => showResources(false)} />
     : editing ? <WidgetBuilder initial={editing} catalog={catalog} metrics={metrics} monitoring={draft.monitoring}
+      pages={(['portrait','landscape'] as const).flatMap(view => draft.dashboards[view].pages.map((page,i) =>
+        ({id:page.id,name:(view === 'portrait' ? 'Вертикально' : 'Горизонтально') + ' · ' + (i+1) + '. ' + page.name})))}
       resources={library?.resources ?? []} upload={upload}
       count={counts.get(editing.id) ?? 0} folders={folders} onSave={save} busy={busy} onBack={() => { edit(undefined); setError(''); }} />
     : deleting && removal ? <section className="widget-delete" inert={busy}>

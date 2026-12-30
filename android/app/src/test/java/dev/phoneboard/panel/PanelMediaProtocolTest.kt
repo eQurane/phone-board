@@ -12,6 +12,17 @@ import org.junit.Test
 
 class PanelMediaProtocolTest {
     @Test
+    fun widgetCommandsKeepBothIdsAndNeverOverrideThePublishedStep() {
+        val up = command("volumeUp").put("card", "sound").put("button", "plus")
+        assertEquals("plus", validated(up).getString("button"))
+        assertEquals("sound", validated(up).getString("card"))
+        assertNull(PanelMediaProtocol.request(up.put("value", 100).toString()))
+        assertNull(PanelMediaProtocol.request(command("pause").put("button", "bad id").toString()))
+        val mic = JSONObject("""{"type":"discordCommand","id":2,"version":3,"card":"voice","button":"mic","revision":7,"action":"mute","target":"","value":1}""")
+        assertEquals("mic", validated(mic).getString("button"))
+    }
+
+    @Test
     fun forwardsKnownCommandsAndValues() {
         for (action in listOf("play", "pause", "previous", "next")) {
             val command = validated(command(action))
@@ -58,7 +69,7 @@ class PanelMediaProtocolTest {
     }
 
     @Test
-    fun readOnlyWebViewReportsOnlyMetricsOnTheCurrentPage() {
+    fun readOnlyWebViewReportsMediaAndMetricsOnTheCurrentPage() {
         val layout = PanelLayout(12L, JSONObject("""{"cards":[
             {"id":"a","metric":"cpu"},
             {"id":"b","metric":"media.player"},
@@ -68,11 +79,11 @@ class PanelMediaProtocolTest {
         val message = JSONObject(requireNotNull(PanelMediaProtocol.request(PanelMediaProtocol.wholePage(layout))))
         assertEquals(12L, message.getLong("version"))
         assertTrue(message.getBoolean("visible"))
-        assertEquals("""["a","c","discord"]""", message.getJSONArray("cards").toString())
+        assertEquals("""["a","b","c","discord"]""", message.getJSONArray("cards").toString())
         assertEquals(message.toString(), PanelMediaProtocol.wholePage(layout, landscape = true))
         layout.json.put("landscape", JSONArray("""[{"id":"d","metric":"gpu"},{"id":"e","metric":"media.mixer"}]"""))
         val rotated = JSONObject(PanelMediaProtocol.wholePage(layout, landscape = true))
-        assertEquals("""["d"]""", rotated.getJSONArray("cards").toString())
+        assertEquals("""["d","e"]""", rotated.getJSONArray("cards").toString())
         assertEquals(message.toString(), PanelMediaProtocol.wholePage(layout))
     }
 

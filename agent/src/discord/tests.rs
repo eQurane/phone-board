@@ -313,6 +313,7 @@ fn panel_limits_roster_and_requires_another_current_member() {
         ("GET_VOICE_SETTINGS", 0, "", false),
     ] {
         let cmd = discord_panel::PanelCommand {
+            button: None,
             session: 1,
             version: 1,
             revision: integration.snapshot.revision,

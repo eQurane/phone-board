@@ -41,9 +41,17 @@ pub struct Widget {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Layer {
+pub(crate) struct Layer {
     id: String,
     kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_page_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<u8>,
     x: i32,
     y: i32,
     w: u16,
@@ -141,6 +149,76 @@ fn valid_source(key: &str, kind: &str) -> bool {
 }
 
 impl Layer {
+    fn valid_control(&self) -> bool {
+        let action = self.action.as_deref();
+        let button = matches!(
+            action,
+            Some(
+                "page"
+                    | "next"
+                    | "previous"
+                    | "togglePin"
+                    | "play"
+                    | "pause"
+                    | "playPause"
+                    | "nextTrack"
+                    | "previousTrack"
+                    | "volumeUp"
+                    | "volumeDown"
+                    | "mute"
+                    | "unmute"
+                    | "discordMute"
+                    | "discordDeaf"
+                    | "disconnect"
+            )
+        );
+        (if self.kind == "button" {
+            button
+        } else {
+            action.is_none()
+        }) && (if action == Some("page") {
+            self.target_page_id.as_deref().is_some_and(super::valid_id)
+        } else {
+            self.target_page_id.is_none()
+        }) && self.step.is_none_or(|step| {
+            matches!(action, Some("volumeUp" | "volumeDown")) && (1..=100).contains(&step)
+        }) && self
+            .app
+            .as_deref()
+            .is_none_or(|name| self.mixer() && valid_process(name))
+    }
+
+    pub fn mixer(&self) -> bool {
+        matches!(self.kind.as_str(), "volume" | "sound")
+            || matches!(
+                self.action.as_deref(),
+                Some("volumeUp" | "volumeDown" | "mute" | "unmute")
+            )
+    }
+
+    pub fn player(&self) -> bool {
+        matches!(
+            self.kind.as_str(),
+            "cover" | "track" | "artist" | "playback"
+        ) || matches!(
+            self.action.as_deref(),
+            Some("play" | "pause" | "playPause" | "previousTrack" | "nextTrack")
+        )
+    }
+
+    pub fn cover(&self) -> bool {
+        self.kind == "cover"
+    }
+
+    pub fn discord(&self) -> Option<&'static str> {
+        match self.action.as_deref()? {
+            "discordMute" => Some("mute"),
+            "discordDeaf" => Some("deaf"),
+            "disconnect" => Some("disconnect"),
+            _ => None,
+        }
+    }
+
     fn container(&self) -> bool {
         matches!(self.kind.as_str(), "row" | "column" | "group")
     }
@@ -204,12 +282,14 @@ impl Layer {
         }
         let dynamic = match self.kind.as_str() {
             _ if image && self.open.is_empty() => false,
-            "text" | "background" | "line" | "circle" | "rect" => false,
+            "text" | "background" | "line" | "circle" | "rect" | "button" | "cover" | "track"
+            | "artist" | "playback" | "volume" | "sound" => false,
             "value" | "bar" | "vertical" | "ring" | "arc" | "scale" | "chart" => true,
             _ if self.container() && self.open.is_empty() => false,
             _ => return false,
         };
         valid_color(&self.color)
+            && self.valid_control()
             && self.valid_geometry()
             && self.source.is_some() == dynamic
             && self
@@ -235,6 +315,18 @@ impl Layer {
 }
 
 impl Widget {
+    pub fn visible_layers(&self) -> impl Iterator<Item = &Layer> {
+        let index = self.layer_index();
+        self.layers
+            .iter()
+            .filter(move |layer| layer.visible(&index) == Some(true))
+    }
+
+    pub fn button(&self, id: &str) -> Option<&Layer> {
+        self.visible_layers()
+            .find(|layer| layer.id == id && layer.kind == "button")
+    }
+
     pub fn all_resources(&self) -> impl Iterator<Item = &str> {
         self.layers
             .iter()

@@ -37,6 +37,7 @@ pub(crate) fn contains(card: &Card, part: Part) -> bool {
 }
 
 pub struct PanelCommand {
+    pub button: Option<String>,
     pub session: u64,
     pub version: u64,
     pub card: String,
@@ -47,6 +48,16 @@ pub struct PanelCommand {
 }
 
 fn permits(card: &Card, cmd: &PanelCommand) -> bool {
+    if let Some(id) = &cmd.button {
+        return cmd.target.is_empty()
+            && cmd.value <= u16::from(cmd.action != "disconnect")
+            && card
+                .widget
+                .as_ref()
+                .and_then(|widget| widget.button(id))
+                .and_then(|button| button.discord())
+                == Some(cmd.action.as_str());
+    }
     let member =
         (1..=20).contains(&cmd.target.len()) && cmd.target.bytes().all(|c| c.is_ascii_digit());
     match cmd.action.as_str() {
@@ -76,10 +87,25 @@ pub fn allowed(app: &App, data: &Data, cmd: &PanelCommand) -> bool {
             .any(|c| c.id == cmd.card && permits(c, cmd))
 }
 
+fn uses_discord(card: &Card) -> bool {
+    card.is_discord()
+        || card.widget.as_ref().is_some_and(|widget| {
+            widget
+                .visible_layers()
+                .any(|layer| layer.discord().is_some())
+        })
+}
+
 // Only send the data required by the visible sections.
 fn project(mut state: Value, cards: &[&Card]) -> Value {
     let has = |part| cards.iter().any(|c| contains(c, part));
     let controls = has(Controls);
+    let buttons: Vec<_> = cards
+        .iter()
+        .filter_map(|c| c.widget.as_ref())
+        .flat_map(|widget| widget.visible_layers())
+        .filter_map(|layer| layer.discord())
+        .collect();
     if !has(Members) {
         if let Some(users) = state["members"].as_array_mut() {
             users.retain(|user| has(Profile) && user["self"] == true);
@@ -97,7 +123,11 @@ fn project(mut state: Value, cards: &[&Card]) -> Value {
         state["elapsed"] = Value::Null;
     }
     if !has(Channel) && !has(Members) && !has(Profile) && !has(Connection) && !controls {
-        state["channel"] = Value::Null;
+        state["channel"] = if buttons.contains(&"disconnect") && !state["channel"].is_null() {
+            json!("Голосовой канал")
+        } else {
+            Value::Null
+        };
     }
     if !has(Connection) {
         state["ping"] = Value::Null;
@@ -108,8 +138,11 @@ fn project(mut state: Value, cards: &[&Card]) -> Value {
         state["volume"] = Value::Null;
     }
     if !has(Profile) && !controls {
-        state["mute"] = Value::Null;
-        state["deaf"] = Value::Null;
+        for key in ["mute", "deaf"] {
+            if !buttons.contains(&key) {
+                state[key] = Value::Null;
+            }
+        }
     }
     state
 }
@@ -120,7 +153,7 @@ pub fn visible(data: &Data) -> bool {
             && data
                 .layout
                 .all_cards()
-                .any(|c| c.is_discord() && v.cards.contains(&c.id))
+                .any(|c| v.cards.contains(&c.id) && uses_discord(c))
     })
 }
 
@@ -132,7 +165,7 @@ pub fn frame(data: &Data, version: Option<u64>) -> Option<String> {
     let cards: Vec<_> = data
         .layout
         .all_cards()
-        .filter(|c| c.is_discord() && viewport.cards.contains(&c.id))
+        .filter(|c| viewport.cards.contains(&c.id) && uses_discord(c))
         .collect();
     if cards.is_empty() {
         return None;
@@ -147,6 +180,45 @@ mod tests {
     use crate::profile::Layout;
 
     #[test]
+    fn microphone_widget_cannot_leave_a_call_or_use_a_hidden_button() {
+        let mut layout = Layout::default();
+        let mut card = serde_json::to_value(&layout.dashboards.portrait.pages[0].cards[0]).unwrap();
+        card["metric"] = json!("widget");
+        card["bar"] = json!(false);
+        let layer = |id: &str, action: &str, hidden: bool| {
+            json!({"id":id,"kind":"button","action":action,
+            "hidden":hidden,"x":0,"y":0,"w":80,"h":32,"color":"#abcdef","open":[]})
+        };
+        card["widget"] = json!({"id":"call","name":"Voice","width":160,"height":80,
+            "layers":[layer("mic","discordMute",false),layer("leave","disconnect",true)]});
+        layout.dashboards.portrait.pages[0].cards[0] = serde_json::from_value(card).unwrap();
+        assert!(layout.valid());
+        let card = &layout.dashboards.portrait.pages[0].cards[0];
+        let mut cmd = PanelCommand {
+            session: 1,
+            version: 1,
+            card: card.id.clone(),
+            button: Some("mic".into()),
+            revision: 7,
+            action: "mute".into(),
+            value: 1,
+            target: String::new(),
+        };
+        assert!(permits(card, &cmd));
+        cmd.action = "disconnect".into();
+        cmd.value = 0;
+        assert!(!permits(card, &cmd));
+        cmd.button = Some("leave".into());
+        assert!(!permits(card, &cmd));
+        let frame = project(
+            json!({"mute":false,"deaf":true,"members":[],"channel":"private"}),
+            &[card],
+        );
+        assert_eq!(frame["mute"], false);
+        assert!(frame["deaf"].is_null() && frame["channel"].is_null());
+    }
+
+    #[test]
     fn published_sections_limit_actions_and_data() {
         let mut layout = Layout::default();
         layout.dashboards.portrait.pages[0].cards[0].metric = "discord.voice".into();
@@ -154,6 +226,7 @@ mod tests {
         assert!(!layout.selected().contains("discord.voice"));
         let card = &mut layout.dashboards.portrait.pages[0].cards[0];
         let mut cmd = PanelCommand {
+            button: None,
             session: 1,
             version: 1,
             card: card.id.clone(),

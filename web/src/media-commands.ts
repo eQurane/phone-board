@@ -24,7 +24,7 @@ export function mediaCommands(
       pending.set(cardId, { id, timeout });
       const posted = 'revision' in command
         ? post({ type: 'discordCommand', id, version, card: cardId, ...command })
-        : post({ type: 'command', id, version, ...command });
+        : post({ type: 'command', id, version, card:cardId, ...command });
       if (!posted) {
         cancel(cardId);
         feedback(cardId, 'failed');

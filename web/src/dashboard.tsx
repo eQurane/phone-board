@@ -2,6 +2,7 @@ import { useCallback, useContext, useRef, useState, type CSSProperties, type Poi
 import { adjustRect } from './geometry';
 import { HistoryChart } from './history-chart';
 import { WidgetView } from './widget-view';
+import { WidgetContext, type WidgetControls } from './widget-controls';
 import { Icon, metricIcon } from './icons';
 import { NavigationCard } from './navigation-card';
 import type { NavigationButton } from './navigation-cards';
@@ -77,7 +78,7 @@ export function Dashboard({ cards, metrics, media = null, mediaControls, selecte
       pending={discordPending?.has(card.id)}
       selected={selected === card.id} onSelect={select} />;
     if (isMediaMetric(card.metric)) return <MediaCard key={card.id} card={{ ...card, metric: card.metric }} media={media}
-      controls={mediaControls} connected={live} selected={selected === card.id} onSelect={select} />;
+      controls={mediaControls} observeMetric={observeMetric} connected={live} selected={selected === card.id} onSelect={select} />;
 
     const descriptor = catalog.find(item => item.id === card.metric);
     const key = metricKey(card);
@@ -89,6 +90,10 @@ export function Dashboard({ cards, metrics, media = null, mediaControls, selecte
       : reading?.value == null && reading?.detail ? reading.detail : 'Собираем историю';
     return <MetricCard key={card.id} card={card} reading={reading} descriptor={descriptor}
       metrics={metrics} monitoring={monitoring}
+      controls={card.widget ? {media, discord, pinned:navigationPinned, navigate:select ? undefined : onNavigationButton,
+        send:mediaControls && (cmd => mediaControls.send(card.id,cmd)),
+        voice:sendDiscord && !discordPending?.has(card.id) ? cmd => sendDiscord(card.id,cmd) : undefined} : undefined}
+      failed={mediaControls?.errors.has(card.id)}
       selected={selected === card.id} onClick={select} minutes={monitoring.minutes}
       chartWaiting={chartWaiting} observeMetric={observeMetric} />;
   });
@@ -178,7 +183,8 @@ function PositionedCards({ cards, contents, selected, onSelect, snap, showGrid, 
   </div>;
 }
 
-function MetricCard({ card, reading, descriptor, selected, onClick, minutes, chartWaiting, observeMetric, metrics, monitoring }: {
+function MetricCard({ card, reading, descriptor, selected, onClick, minutes, chartWaiting, observeMetric, metrics, monitoring, controls, failed }: {
+  controls?: WidgetControls; failed?: boolean;
   metrics: Metrics | null; monitoring: Monitoring;
   card: Card; reading: ReturnType<typeof readingFor>; descriptor?: MetricDescriptor; selected: boolean; onClick?: () => void;
   minutes: number; chartWaiting: string; observeMetric?: ObserveMetric;
@@ -194,7 +200,10 @@ function MetricCard({ card, reading, descriptor, selected, onClick, minutes, cha
   const perCore = card.metric === 'cpu.cores' || card.metric === 'cpu.logical';
   const style = { '--accent': card.color, '--value': `${Math.min(100, Math.max(0, percent ?? 0))}%` } as CSSProperties;
   if (card.widget) Object.assign(style, { padding: 0, overflow: 'hidden', background: 'transparent', borderColor: selected ? card.color : 'transparent' });
-  const contents = card.widget ? <WidgetView widget={card.widget} overrides={card.overrides} metrics={metrics} monitoring={monitoring} /> : <>
+  const contents = card.widget ? <WidgetContext.Provider value={controls ?? {}}>
+    <WidgetView widget={card.widget} overrides={card.overrides} metrics={metrics} monitoring={monitoring} />
+    {failed && <span className="media-error" role="status">Действие не выполнено</span>}
+  </WidgetContext.Provider> : <>
     <span className="metric-header">
       <span className="metric-icon"><Icon name={metricIcon(card.metric, descriptor?.group)} size={18} /></span>
       <span className="metric-label">{card.label || descriptor?.label || card.metric}

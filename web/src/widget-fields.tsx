@@ -1,5 +1,7 @@
 import type { Card, MetricDescriptor } from './model';
-import { isContainer, isRanking, kinds, parameterKey, parameters, rankSource, resolveLayer, sourceParts, watchSource,
+import { useContext } from 'react';
+import { WidgetContext } from './widget-controls';
+import { actions, audioLayer, isContainer, isRanking, kinds, parameterKey, parameters, rankSource, resolveLayer, sourceParts, watchSource,
   type Layer, type Overrides, type Parameter } from './widgets';
 
 export const names = { text: 'Заголовок', color: 'Цвет', source: 'Источник', precision: 'Точность', unit: 'Единицы' };
@@ -93,14 +95,52 @@ export function Dimension({ name, value, min = 1, onChange }: {
     onChange={event => onChange(Math.max(min, Math.min(8192, Math.round(Number(event.target.value)))))} /></label>;
 }
 
-export function LayerProperties({ layer, catalog, update, inFlow }: {
+export function LayerProperties({ layer, catalog, update, inFlow, pages }: {
+  pages: {id:string;name:string}[];
   layer: Layer; catalog: MetricDescriptor[]; update: (change: Partial<Layer>) => void; inFlow: boolean;
 }) {
   const thresholds = layer.thresholds ?? [];
+  const {media} = useContext(WidgetContext);
+  const apps = [...new Set(media?.mixer?.apps.map(app => app.label))];
+  const {action} = layer;
   const numeric = !sourceParts(layer.source).text;
   const container = isContainer(layer.kind);
   const flow = layer.kind === 'row' || layer.kind === 'column';
   return <>
+    {layer.kind === 'button' && <>
+      <label>Действие<select value={action} onChange={e => {
+        const next = e.target.value as Layer['action'];
+        const audio = audioLayer({...layer,action:next});
+        update({action:next, targetPageId:next === 'page' ? pages[0]?.id : undefined,
+          app:audio ? layer.app : undefined, step:next === 'volumeUp' || next === 'volumeDown' ? layer.step : undefined});
+      }}>
+        {Object.entries(actions).map(([key,name]) => <option key={key} value={key}>{name}</option>)}
+      </select></label>
+      {action === 'page' && <>
+        <label>Страница<select value={layer.targetPageId} onChange={e=>update({targetPageId:e.target.value})}>
+          {!pages.some(p=>p.id === layer.targetPageId) && <option value={layer.targetPageId}>Страница удалена</option>}
+          {pages.map(page=><option key={page.id} value={page.id}>{page.name}</option>)}
+        </select></label>
+        <small>Переход доступен в ориентации выбранной страницы.</small>
+      </>}
+      <label>Текст кнопки<input value={layer.text ?? ''} placeholder={actions[action!]}
+        onChange={e=>update({text:e.target.value || undefined})} /></label>
+    </>}
+    {audioLayer(layer) && <>
+      <label>Выход звука<select value={layer.app === undefined ? 'master' : 'app'}
+        onChange={e => update({app:e.target.value === 'app' ? apps[0] ?? '' : undefined})}>
+        <option value="master">Общий выход</option><option value="app">Приложение</option>
+      </select></label>
+      {layer.app !== undefined && <>
+        <label>Имя EXE<input list="mixer-apps" value={layer.app} maxLength={80} placeholder="Player.exe"
+          onChange={e => update({app:e.target.value})} /></label>
+        <datalist id="mixer-apps">{apps.map(name => <option key={name} value={name} />)}</datalist>
+        <small>Для управления нужен один сеанс приложения на текущем выходе.</small>
+      </>}
+      {(action === 'volumeUp' || action === 'volumeDown') &&
+        <label>Шаг, %<input type="number" min={1} max={100} value={layer.step ?? 5}
+          onChange={e=>update({step:Math.min(100,Math.max(1,Math.round(Number(e.target.value))))})} /></label>}
+    </>}
     {inFlow && <small>Положение задаёт родительский контейнер.</small>}
     <div className="widget-geometry">{(['x','y','w','h'] as const).map(key =>
       (!inFlow || key === 'w' || key === 'h') &&
@@ -166,9 +206,10 @@ export function LayerProperties({ layer, catalog, update, inFlow }: {
         onChange={e => update({ open: e.target.checked ? [...layer.open, field] : layer.open.filter(k => k !== field) })} />
     </div>)}
     {!!parameters(layer.kind).length && <small>Отметьте параметры, доступные в карточке.</small>}
-    {['text','value'].includes(layer.kind) && <Dimension name="Размер шрифта" value={layer.font ?? 24} onChange={font => update({ font })} />}
+    {['text','value','button','track','artist','playback','volume','sound'].includes(layer.kind) &&
+      <Dimension name="Размер шрифта" value={layer.font ?? 24} onChange={font => update({ font })} />}
     {layer.kind === 'value' && <label>Префикс<input value={layer.prefix ?? ''} onChange={e => update({ prefix: e.target.value })} /></label>}
-    {layer.source !== undefined && <>
+    {(layer.source !== undefined || ['track','artist','playback','volume','sound'].includes(layer.kind)) && <>
       <label>Нет данных<input value={layer.fallback ?? '—'} onChange={e => update({ fallback: e.target.value })} /></label>
     </>}
     {layer.source !== undefined && numeric && <>

@@ -427,19 +427,25 @@ async function smoke(){
   const command={type:'command',action:'pause',target:'nonexistent-session'};
   socket.send(JSON.stringify({...command,id:1,version}));
   await until(()=>samples.some(s=>s.type==='ack'&&s.id===1&&!s.ok));
-  await admin('publish',wire(version,mediaCards));
+  const control={...combined,id:'remote',widget:{id:'buttons',name:'Controls',width:200,height:120,
+    layers:['playPause','volumeDown','discordMute'].map((action,i)=>({id:'cmd-'+i,kind:'button',action,
+      x:0,y:i*40,w:200,h:40,color:'#ffffff',open:[]}))},overrides:undefined};
+  await admin('publish',wire(version,[...mediaCards,control]));
   await until(()=>samples.some(s=>s.type==='layout'&&s.version===version+1));
-  visibility(version+1,[]);
-  await until(()=>samples.some(s=>s.type==='media'));
-  const {player,mixer}=samples.find(s=>s.type==='media').media;
+  visibility(version+1,[control]);
+  await until(()=>samples.some(s=>s.type==='discord'&&s.version===version+1));
+  await until(()=>samples.some(s=>s.type==='media'&&s.version===version+1));
+  const {player,mixer}=samples.find(s=>s.type==='media'&&s.version===version+1).media;
   if(player)assert.ok(Array.isArray(player.controls)&&player.id.length>0);
   if(mixer)assert.ok(mixer.master.volume>=0 && mixer.master.volume<=100 && Array.isArray(mixer.apps));
   // Never perform a real media action on a developer's machine.
-  socket.send(JSON.stringify({...command,id:2,version:version+1}));
+  socket.send(JSON.stringify({...command,id:2,card:'remote',button:'cmd-1',version:version+1}));
   await until(()=>samples.some(s=>s.type==='ack'&&s.id===2&&!s.ok));
   await delay(50);
-  socket.send(JSON.stringify({...command,id:3,version}));
+  socket.send(JSON.stringify({...command,id:3,card:'remote',button:'cmd-0',version}));
   await until(()=>samples.some(s=>s.type==='ack'&&s.id===3&&!s.ok));
+  visibility(version+1,mediaCards);
+  await until(()=>samples.filter(s=>s.type==='media'&&s.version===version+1).length>=2);
   assert.equal(frames.length,0);
   socket.send(JSON.stringify({type:'spectrum',visible:true}));
   await delay(200);

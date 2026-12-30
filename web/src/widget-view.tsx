@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } fro
 import { defaultMonitoring, type MetricReading, type Metrics, type Monitoring } from './model';
 import { layerReading, layoutWidget, widgetFontSize, widgetTextWidth, widgetViewport } from './widget-layout';
 import { useResource } from './resource-view';
+import { ControlShape } from './widget-controls';
 import { historyPath, isContainer, presentation, resolveLayer, type Layer, type Overrides, type Widget } from './widgets';
 
 function Shape({ layer, reading, minutes, fontSize }: { layer: Layer; reading?: MetricReading; minutes: number; fontSize: number }) {
@@ -14,6 +15,8 @@ function Shape({ layer, reading, minutes, fontSize }: { layer: Layer; reading?: 
     fontSize={fontSize} fontFamily={resource?.family} fontWeight={resource?.family ? 400 : kind === 'value' ? 600 : 500}
     textLength={textWidth || undefined} lengthAdjust={textWidth ? 'spacingAndGlyphs' : undefined}>{text}</text>;
   switch (kind) {
+    case 'button': case 'track': case 'artist': case 'playback': case 'cover': case 'volume': case 'sound':
+      return <ControlShape layer={layer} fontSize={fontSize} />;
     case 'image': case 'icon': return resource?.url
       ? <image width={w} height={h} href={resource.url} preserveAspectRatio="xMidYMid meet" />
       : <rect width={w} height={h} fill="none" stroke={color} strokeDasharray="5 4" />;

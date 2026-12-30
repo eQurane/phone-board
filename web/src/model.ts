@@ -105,6 +105,7 @@ export type Metrics = {
   values?: Record<string, MetricReading>;
 };
 export type MediaPlayer = {
+  cover?: string | null;
   id: string;
   title: string;
   artist: string;
@@ -116,10 +117,10 @@ export type MediaPlayer = {
 export type MixerChannel = { id: string; label: string; volume: number; muted: boolean };
 export type MediaState = { player: MediaPlayer | null; mixer: { master: MixerChannel; apps: MixerChannel[] } | null };
 export type MediaAction = 'play' | 'pause' | 'previous' | 'next' | 'seek' | 'volume' | 'mute';
-export type MediaCommand = { action: MediaAction; target: string; value?: number };
+export type MediaCommand = { action: MediaAction | 'volumeUp' | 'volumeDown' | 'unmute'; target: string; value?: number; button?: string };
 export type PanelRequest =
   | ({ type: 'discordCommand'; id: number; version: number; card: string } & DiscordPanelCommand)
-  | ({ type: 'command'; id: number; version: number } & MediaCommand)
+  | ({ type: 'command'; id: number; version: number; card:string } & MediaCommand)
   | { type: 'workArea'; orientation: ViewOrientation; viewportWidth: number; viewportHeight: number; width: number; height: number }
   | { type: 'visibility'; version: number; visible: boolean; cards: string[] };
 
@@ -147,7 +148,7 @@ export type PanelUpdate =
   | { type: 'layout'; layout: Layout }
   | { type: 'screen'; screen: PanelScreen }
   | { type: 'metrics'; metrics: Metrics }
-  | { type: 'media'; media: MediaState }
+  | { type: 'media'; media: MediaState; version?: number }
   | { type: 'ack'; id: number; ok: boolean }
   | { type: 'openPage'; version: number; orientation: ViewOrientation; pageId: string }
   | { type: 'offline' }
@@ -157,10 +158,15 @@ export const cardLimit = 12;
 export const pageLimit = 32;
 export const panelProtocol = 8;
 
+export function usesDiscord(card: Card) {
+  return isDiscordMetric(card.metric) || !!card.widget?.layers.some(l =>
+    l.action === 'discordMute' || l.action === 'discordDeaf' || l.action === 'disconnect');
+}
+
 export function hasDiscordCards(layout: OrientedDashboards, view?: ViewOrientation): boolean {
   const orientations = view ? [view] : views;
   return orientations.some(orientation => layout.dashboards[orientation].pages.some(page =>
-    page.cards.some(card => isDiscordMetric(card.metric))));
+    page.cards.some(usesDiscord)));
 }
 const views = ['portrait', 'landscape'] as const;
 
@@ -473,7 +479,7 @@ export function panelVisibility(layout: Layout, visible: boolean, intersecting: 
     const page = pageForView(layout, view, pageId);
     const other = layout.dashboards[view].pages.find(candidate => candidate.id === otherPageId);
     for (const card of other && other !== page ? [...page.cards, ...other.cards] : page.cards) {
-      if ((isMonitoredMetric(card.metric) || isDiscordMetric(card.metric)) && intersecting.has(card.id)) cards.add(card.id);
+      if (card.metric !== navigationMetric && intersecting.has(card.id)) cards.add(card.id);
     }
   }
   return { type: 'visibility', version: layout.version, visible, cards: [...cards] };
@@ -513,7 +519,11 @@ export function parsePanelUpdate(data: unknown): PanelUpdate | null {
     return layout ? { type: 'layout', layout } : null;
   }
   if (value.type === 'metrics' && isMetrics(value.metrics)) return { type: 'metrics', metrics: value.metrics };
-  if (value.type === 'media' && isMediaState(value.media)) return { type: 'media', media: value.media };
+  if (value.type === 'media' && isMediaState(value.media)) {
+    if (value.version === undefined) return { type:'media', media:value.media };
+    if (typeof value.version === 'number' && Number.isSafeInteger(value.version))
+      return { type:'media', media:value.media, version:value.version };
+  }
   if (value.type === 'discord' && typeof value.version === 'number' && Number.isSafeInteger(value.version)
     && value.version > 0 && isDiscordPanelState(value.discord)) {
     return { type: 'discord', version: value.version, discord: value.discord };
