@@ -61,6 +61,20 @@ test('the latest publication waits for release handlers and the resulting transi
   assert.deepEqual(panel.applied, [1, 5]);
 });
 
+test('a later announcement supersedes a staged publication even while its files are still loading', () => {
+  const panel = createPanel();
+  panel.receive(1);
+  panel.interact(true);
+  panel.receive(2);
+  panel.publication.target(4);
+  panel.receive(3);
+  panel.interact(false);
+  panel.runTasks();
+  assert.deepEqual(panel.applied, [1]);
+  panel.receive(4);
+  assert.deepEqual(panel.applied, [1,4]);
+});
+
 test('reconnect waits for a fresh publication after discarding an interrupted update', () => {
   const panel = createPanel();
   panel.receive(1);

@@ -3,6 +3,7 @@
 mod api;
 mod catalog;
 mod controller;
+mod delivery;
 mod desktop;
 mod discord;
 mod discord_panel;
@@ -49,6 +50,7 @@ struct Data {
     screen: Option<panel_screen::PanelScreen>,
     db: rusqlite::Connection,
     layout: Layout,
+    delivery: delivery::Delivery,
     paired: Option<String>,
     pending: Option<api::Pending>,
     adb: String,
@@ -61,6 +63,10 @@ struct Data {
     media_preview: Option<Instant>,
 }
 impl Data {
+    fn panel_layout(&self) -> &Layout {
+        self.delivery.previous.as_ref().unwrap_or(&self.layout)
+    }
+
     // APK 0.6 retries /layout with exponential backoff up to eight seconds.
     // No WSS session exists after HTTP 426 to signal a disconnect.
     fn upgrade_required(&self) -> bool {
@@ -136,6 +142,7 @@ async fn run(headless: bool) -> Result<()> {
             screen: None,
             db: p.db,
             layout: p.layout,
+            delivery: Default::default(),
             paired: p.paired,
             pending: None,
             connected: false,

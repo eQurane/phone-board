@@ -360,7 +360,7 @@ pub fn run(app: App, quit: watch::Receiver<bool>, wake: Receiver<()>) {
             } else {
                 Screen::Disconnected
             };
-            grace.plan(&s.layout, screen, *app.session.borrow(), clock())
+            grace.plan(s.panel_layout(), screen, *app.session.borrow(), clock())
         };
         let active = plan.active.keys().cloned().collect::<BTreeSet<_>>();
         let now = clock();
@@ -390,7 +390,7 @@ pub fn run(app: App, quit: watch::Receiver<bool>, wake: Receiver<()>) {
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect();
             let mut s = app.data.blocking_lock();
-            if s.layout.version == plan.version {
+            if s.panel_layout().version == plan.version {
                 s.background_readings = background_readings;
                 app.metrics.send_replace(metrics);
             }

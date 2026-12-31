@@ -46,7 +46,17 @@ class PanelTransportTest {
             val port = editor.query.substringAfter("testPort=").toInt()
             val pair = Pairing.create(probeLeaf(port))
             val files = PanelResources(File(dir, "panel-resources"))
-            val transport = PanelTransport(pair, files, port)
+            val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
+            var interrupt: String? = null
+            var resourceCall: okhttp3.Call? = null
+            val transport = PanelTransport(pair, files, port, object : okhttp3.EventListener() {
+                override fun responseBodyStart(call: okhttp3.Call) {
+                    val path = call.request().url.encodedPath
+                    requests.add(path)
+                    if (path.startsWith("/resources/") && call.request().method == "GET") resourceCall = call
+                    if (path == interrupt) call.cancel()
+                }
+            })
             client = transport
             assertEquals(403, transport.fetchLayout().code)
             assertEquals(202, transport.requestPairing("Kotlin integration"))
@@ -82,6 +92,8 @@ class PanelTransportTest {
                 assertEquals(version, next("layout").getLong("version"))
                 val published = requireNotNull(transport.fetchLayout().layout)
                 assertEquals(version, published.version)
+                assertTrue(ws.send("""{"type":"saved","version":$version}"""))
+                assertEquals(version, next("present").getLong("version"))
                 val cards = published.firstPageCards(false)
                 val ids = JSONArray()
                 for (index in 0 until cards.length()) ids.put(cards.getJSONObject(index).getString("id"))
@@ -91,7 +103,7 @@ class PanelTransportTest {
                 return published
             }
             subscribeToLayout(1L)
-            assertEquals(8, admin("state").getInt("panelProtocol"))
+            assertEquals(9, admin("state").getInt("panelProtocol"))
             val metrics = next("metrics").getJSONObject("metrics")
             assertTrue(metrics.getDouble("cpu") in 0.0..100.0)
             assertTrue(metrics.getLong("totalMiB") > 0)
@@ -205,7 +217,7 @@ class PanelTransportTest {
             assertFalse(PanelMediaProtocol.validOpenPage(JSONObject(openPage.toString()).put("orientation", "landscape"), full))
             assertEquals(full.version, transport.fetchLayout().layout?.version)
             verifyScreenReports(transport, ws) { admin("state") }
-            val logo = """<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>"""
+            val logo = """<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>""" + " ".repeat(600_000)
             fun upload(name: String, revision: Int, data: String): String {
                 val request = Request.Builder().url(editor.resolve("/api/resources?name=$name&revision=$revision").toString())
                     .header("Authorization", "Bearer " + editor.fragment)
@@ -225,11 +237,207 @@ class PanelTransportTest {
             ]}""")
             full.firstPageCards(true).getJSONObject(0).put("metric","widget").put("bar",false).put("widget",art)
             admin("publish", full.json)
-            val downloaded = requireNotNull(transport.fetchLayout().layout)
+            fun announcement(): JSONObject {
+                val queue = LinkedBlockingQueue<JSONObject>()
+                val connection = transport.openEvents(object : WebSocketListener() {
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val event = JSONObject(text)
+                        if (event.optString("type") == "layout") queue.offer(event)
+                    }
+                })
+                return try {
+                    requireNotNull(queue.poll(3, TimeUnit.SECONDS))
+                } finally { connection.cancel() }
+            }
+            val copies = PanelCopies(dir)
+            val revision = announcement()
+            interrupt = "/layout"
+            assertThrows(IOException::class.java) { transport.fetchLayout(revision, copies) }
+            interrupt = null
+            assertThrows(IOException::class.java) {
+                transport.fetchLayout(announcement(), copies) {
+                    if (it.getLong("bytes") in 1L until logo.length.toLong()) requireNotNull(resourceCall).cancel()
+                }
+            }
+            val progress = mutableListOf<JSONObject>()
+            val downloaded = requireNotNull(transport.fetchLayout(announcement(), copies) { progress.add(it) }.layout)
+            assertEquals(logo.length, progress.last().getInt("bytes"))
+            assertEquals(1, progress.last().getInt("files"))
+            // USB lost after writing but before the gesture ended.
+            requests.clear()
+            val staged = transport.fetchLayout(announcement(), copies)
+            assertFalse(staged.applied)
+            assertFalse(requests.contains("/layout"))
+            assertFalse(requests.contains("/resources/$key"))
+            copies.promote(requireNotNull(staged.layout))
+            copies.collect(files)
+            // Lost acknowledgement after switch. Also exercise a fresh process.
+            requests.clear()
+            assertTrue(transport.fetchLayout(announcement(), PanelCopies(dir)).applied)
+            assertFalse(requests.contains("/layout"))
+            assertFalse(requests.contains("/resources/$key"))
+            File(dir, "layout.applied").writeText("damaged")
+            val repaired = transport.fetchLayout(announcement(), copies)
+            assertFalse(repaired.applied)
+            copies.promote(requireNotNull(repaired.layout))
+            assertTrue(transport.fetchLayout(announcement(), PanelCopies(dir)).applied)
             assertEquals(6L, downloaded.version)
             val cache = File(dir, "panel-resources")
             assertEquals(listOf(key), cache.list()?.toList())
             assertEquals(logo, File(cache, key).readText())
+            File(cache, key).writeText("damaged")
+            requests.clear()
+            assertTrue(transport.fetchLayout(announcement(), copies).applied)
+            assertFalse(requests.contains("/layout"))
+            assertTrue(requests.contains("/resources/$key"))
+            assertEquals(logo, File(cache, key).readText())
+            // Preparing a newer snapshot must not evict files under the user's finger.
+            admin("publish", maximum.put("version", 6).apply {
+                getJSONObject("dashboards").getJSONObject("landscape").getJSONArray("pages")
+                    .getJSONObject(0).getJSONArray("cards").getJSONObject(0)
+                    .put("metric","cpu").apply { remove("widget") }
+            })
+            val latest = announcement()
+            // Reconnect while a newer publication cannot fit. The verified
+            // working copy must be announced before requesting the new one.
+            val reconnect = java.util.concurrent.ScheduledThreadPoolExecutor(1)
+            val reports = LinkedBlockingQueue<JSONObject>()
+            try {
+                val fullPhone = PanelDelivery(reconnect, transport, PanelCopies(dir) { 0L },
+                    { reports.offer(JSONObject(it)) }, ready = { fail("New layout should not fit") })
+                fullPhone.offer(latest)
+                val resume = requireNotNull(reports.poll(3, TimeUnit.SECONDS))
+                assertEquals("resume", resume.getString("type"))
+                assertEquals(6L, resume.getLong("version"))
+                assertEquals(revision.getString("sha256"), resume.getString("sha256"))
+                assertEquals("space", reports.poll(3, TimeUnit.SECONDS)?.getString("reason"))
+                fullPhone.close()
+            } finally { reconnect.shutdownNow() }
+            // A full phone requires user action. A temporary transport failure backs off.
+            val timer = object : java.util.concurrent.ScheduledThreadPoolExecutor(1) {
+                override fun schedule(task: Runnable, delay: Long, unit: TimeUnit) =
+                    super.schedule(task, 5, TimeUnit.MILLISECONDS)
+            }
+            val failures = LinkedBlockingQueue<JSONObject>()
+            fun attempt(storage: PanelCopies, target: JSONObject = latest): PanelDelivery =
+                PanelDelivery(timer, transport, storage, { text ->
+                    val event = JSONObject(text)
+                    if (event.getString("type") == "failed") failures.offer(event)
+                }, ready = { fail("Unexpected switch") }).also { it.offer(target) }
+            fun permanent(target: JSONObject, reason: String) {
+                val delivery = attempt(copies, target)
+                try {
+                    val error = requireNotNull(failures.poll(3, TimeUnit.SECONDS))
+                    assertEquals(reason, error.getString("reason"))
+                    assertEquals(0, error.getInt("retry"))
+                    assertNull(failures.poll(100, TimeUnit.MILLISECONDS))
+                    assertEquals(logo, files.open(key)?.bufferedReader()?.use { it.readText() })
+                } finally { delivery.close() }
+            }
+            try {
+                val blocked = File(dir, "layout.next.7")
+                assertTrue(blocked.mkdir())
+                permanent(latest, "storage")
+                assertTrue(blocked.delete())
+                val fullPhone = attempt(PanelCopies(dir) { 0L })
+                val error = requireNotNull(failures.poll(3, TimeUnit.SECONDS))
+                assertEquals("space", error.getString("reason"))
+                assertEquals(0, error.getInt("retry"))
+                assertNull(failures.poll(100, TimeUnit.MILLISECONDS))
+                fullPhone.close()
+                assertEquals(logo, files.open(key)?.bufferedReader()?.use { it.readText() })
+                interrupt = "/layout"
+                val disconnected = attempt(copies)
+                for (seconds in listOf(1, 2, 4, 8, 16, 30, 30)) {
+                    assertEquals(seconds, failures.poll(3, TimeUnit.SECONDS)?.getInt("retry"))
+                }
+                disconnected.close()
+                interrupt = null
+                art.getJSONArray("layers").getJSONObject(0).put("resource", hidden)
+                admin("publish", full.json.put("version", 7))
+                val damaged = announcement()
+                // Alter only a source in the temporary EXE profile.
+                val source = File(dir, "resources/$hidden")
+                val original = source.readBytes()
+                source.writeText("bad")
+                permanent(damaged, "checksum")
+                assertTrue(source.delete())
+                permanent(damaged, "resource")
+                source.writeBytes(original)
+            } finally { timer.shutdownNow() }
+            val replacement = requireNotNull(transport.fetchLayout(announcement(), copies).layout)
+            assertEquals(8L, replacement.version)
+            assertEquals(logo, File(cache, key).readText())
+            copies.promote(replacement)
+            copies.collect(files)
+            assertFalse(File(cache, key).exists())
+            // #9 reached WebView, but #10 finished downloading before #9's
+            // visibility callback could run. Both copies must survive restart.
+            admin("publish", full.json.put("version", 8))
+            val ninth = announcement()
+            val onScreen = requireNotNull(transport.fetchLayout(ninth, copies).layout)
+            copies.presenting(onScreen)
+            admin("publish", maximum.put("version", 9))
+            val tenth = announcement()
+            val pendingLayout = requireNotNull(transport.fetchLayout(tenth, copies).layout)
+            copies.promote(onScreen)
+            copies.collect(files)
+            requests.clear()
+            val restarted = PanelCopies(dir)
+            assertTrue("lost the committed version after overlapping downloads",
+                transport.fetchLayout(ninth, restarted).applied)
+            assertFalse(transport.fetchLayout(tenth, restarted).applied)
+            assertTrue("unexpected retransmission: $requests", requests.isEmpty())
+            restarted.promote(pendingLayout)
+            restarted.collect(files)
+            // The phone fits the latest publication only after reclaiming
+            // the superseded download. The applied #10 must stay recoverable.
+            val limited = PanelCopies(dir) { if (File(cache, hidden).exists()) 0L else Long.MAX_VALUE }
+            assertTrue(transport.fetchLayout(tenth, limited).applied)
+            admin("publish", full.json.put("version", 10))
+            val superseded = requireNotNull(transport.fetchLayout(announcement(), limited).layout)
+            limited.presenting(superseded)
+            assertTrue(File(cache, hidden).isFile)
+            admin("publish", maximum.put("version", 11))
+            val twelfth = announcement()
+            assertEquals("space", assertThrows(DeliveryFailure::class.java) {
+                transport.fetchLayout(twelfth, limited)
+            }.reason)
+            assertTrue(limited.discard(superseded.version))
+            assertEquals(12L, transport.fetchLayout(twelfth, limited).layout?.version)
+            assertFalse(File(cache, hidden).exists())
+            assertTrue(transport.fetchLayout(tenth, PanelCopies(dir)).applied)
+            // The final rename can fail even after the staged copy was verified.
+            val targetDir = Files.createTempDirectory(dir.toPath(), "promotion").toFile()
+            val blockedTarget = File(targetDir, "layout.applied")
+            val retryCopies = PanelCopies(targetDir)
+            val worker = java.util.concurrent.ScheduledThreadPoolExecutor(1)
+            try {
+                assertTrue(blockedTarget.mkdir())
+                val retryLayout = requireNotNull(transport.fetchLayout(twelfth, retryCopies).layout)
+                val sent = mutableListOf<JSONObject>()
+                val rejected = mutableListOf<Long>()
+                val delivery = PanelDelivery(worker, transport, retryCopies,
+                    { sent.add(JSONObject(it)) }, rollback = { failed, _ -> rejected.add(failed.version) }, ready = {})
+                val visible = PanelMediaProtocol.wholePage(retryLayout)
+                delivery.present(retryLayout.version)
+                delivery.visible(retryLayout, visible)
+                delivery.visible(retryLayout, visible)
+                assertEquals("failed", sent.single().getString("type"))
+                assertEquals("storage", sent.single().getString("reason"))
+                assertEquals(listOf(retryLayout.version), rejected)
+                assertTrue(blockedTarget.delete())
+                delivery.present(retryLayout.version)
+                delivery.visible(retryLayout, visible)
+                assertTrue(sent.last().getBoolean("committed"))
+                assertTrue(transport.fetchLayout(twelfth, PanelCopies(targetDir)).applied)
+                delivery.close()
+            } finally {
+                worker.shutdown()
+                worker.awaitTermination(3, TimeUnit.SECONDS)
+                retryCopies.clear()
+                targetDir.delete()
+            }
             val wrong = PanelTransport(Pairing(pair.token, byteArrayOf(0)), files, port)
             try {
                 assertThrows(IOException::class.java) { wrong.fetchLayout() }
@@ -246,6 +454,7 @@ class PanelTransportTest {
                 fail("Agent shutdown timed out")
             }
             assertEquals(0, agent.exitValue())
+            PanelCopies(dir).clear()
             File(dir, "profile.db").delete()
             for (name in listOf("panel-resources", "resources")) {
                 val folder = File(dir, name)

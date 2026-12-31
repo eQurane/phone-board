@@ -35,7 +35,22 @@ pub enum Input {
         target: String,
         value: Option<u64>,
     },
+    Progress(crate::delivery::Progress),
+    Failed {
+        version: u64,
+        reason: crate::delivery::Failure,
+        retry: u8,
+    },
+    Saved {
+        version: u64,
+    },
+    Resume {
+        version: u64,
+        sha256: String,
+    },
     Visibility {
+        #[serde(default)]
+        committed: bool,
         version: u64,
         visible: bool,
         cards: Vec<String>,
@@ -184,7 +199,7 @@ fn visible_media(data: &crate::Data) -> Needs {
     let mut needs = Needs::default();
     if let Some(view) = data.viewport.as_ref().filter(|v| v.visible) {
         for card in data
-            .layout
+            .panel_layout()
             .all_cards()
             .filter(|card| view.cards.contains(&card.id))
         {
@@ -215,7 +230,7 @@ fn visible_media(data: &crate::Data) -> Needs {
 }
 
 pub fn frame(data: &crate::Data, state: Option<&Value>, version: Option<u64>) -> Option<String> {
-    if version != Some(data.layout.version) {
+    if version != Some(data.panel_layout().version) {
         return None;
     }
     let needs = visible_media(data);
@@ -262,7 +277,7 @@ pub fn run(app: App, rx: Receiver<Request>, quit: watch::Receiver<bool>) {
                 if s.streaming() && s.paired.is_some() && *app.session.borrow() == req.session {
                     s.viewport.as_ref().and_then(|viewport| {
                         req.input.authorize(
-                            &s.layout,
+                            s.panel_layout(),
                             &viewport.cards,
                             app.controller.state.borrow().as_ref(),
                         )
@@ -315,7 +330,7 @@ pub fn run(app: App, rx: Receiver<Request>, quit: watch::Receiver<bool>) {
             } else {
                 visible_media(&s).sources
             };
-            (s.layout.version, needs)
+            (s.panel_layout().version, needs)
         };
         let snapshot = if needs.player || needs.mixer {
             Some(provider.get_or_insert_with(Media::new).snapshot(needs))
@@ -324,7 +339,7 @@ pub fn run(app: App, rx: Receiver<Request>, quit: watch::Receiver<bool>) {
             None
         };
         let state = app.data.blocking_lock();
-        if state.layout.version == version {
+        if state.panel_layout().version == version {
             app.controller.state.send_if_modified(|prior| {
                 if *prior == snapshot {
                     return false;

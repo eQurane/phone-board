@@ -21,8 +21,8 @@ android {
         applicationId = "dev.phoneboard.panel"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.7.0"
+        versionCode = 8
+        versionName = "0.8.0"
     }
 
     // Android keeps the pairing and WebView storage under the installed application ID.

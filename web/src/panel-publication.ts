@@ -24,6 +24,15 @@ export function panelPublication(apply: (layout: Layout) => void, busy: () => bo
   }
 
   return {
+    target(version: number) {
+      // The newest snapshot may still be downloading when the gesture ends.
+      latestVersion = Math.max(latestVersion, version - 1);
+      if (pending && pending.version < version) {
+        const discarded = pending.version;
+        pending = undefined;
+        return discarded;
+      }
+    },
     receive(layout: Layout) {
       if (layout.version <= latestVersion) return;
       latestVersion = layout.version;

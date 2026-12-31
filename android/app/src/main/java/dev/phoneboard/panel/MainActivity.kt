@@ -23,7 +23,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
     private var status: PanelStatus = PanelStatus.Searching
     private var foreground = false
     private var latestLayout: PanelLayout? = null
-    private var displayedLayoutVersion: Long? = null
+    private var displayedLayout: PanelLayout? = null
     private var lastScreen: PanelScreenReport? = null
     private var lastPanelViewport: PanelScreenReport? = null
     private val releaseScreen = Runnable { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
@@ -69,22 +69,43 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
     override fun statusChanged(status: PanelStatus) {
         val wasConnected = this.status == PanelStatus.Connected
         this.status = status
-        if (status != PanelStatus.Connected) lastScreen = null
+        if (status != PanelStatus.Connected) {
+            lastScreen = null
+            latestLayout = null
+        }
         if (status == PanelStatus.Connected) {
             main.removeCallbacks(releaseScreen)
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             syncPanel()
         } else if (wasConnected) {
-            displayedLayoutVersion = null
+            displayedLayout = null
             panel.send("""{"type":"offline"}""")
             main.postDelayed(releaseScreen, 60_000)
         }
         updateView()
     }
 
+    override fun layoutTarget(version: Long) {
+        if (status != PanelStatus.Connected) return
+        if (version > (latestLayout?.version ?: 0L)) latestLayout = displayedLayout
+        if (foreground) panel.send("""{"type":"target","version":$version}""")
+    }
+
     override fun layoutReceived(layout: PanelLayout) {
         latestLayout = layout
+        updateView()
         if (!panel.hasBridge) applyOrientation(layout)
+        syncPanel()
+    }
+
+    override fun restoreLayout(previous: PanelLayout?) {
+        // Reset WebView's version filter so it can show the prior publication
+        // and accept another attempt at the same number.
+        panel.send("""{"type":"offline"}""")
+        displayedLayout = previous
+        latestLayout = previous
+        previous?.let(::applyOrientation)
+        updateView()
         syncPanel()
     }
 
@@ -104,7 +125,8 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
     }
 
     override fun panelEventReceived(message: String) {
-        if (foreground && status == PanelStatus.Connected) panel.send(message)
+        if (status != PanelStatus.Connected) return
+        if (foreground) panel.send(message)
     }
 
     override fun onResume() {
@@ -149,7 +171,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
         } else {
             measuredWorkArea = null
             lastPanelViewport = null
-            if (status == PanelStatus.Connected && displayedLayoutVersion != null) stopPanelUpdates()
+            if (status == PanelStatus.Connected && displayedLayout != null) stopPanelUpdates()
         }
         updateView()
     }
@@ -158,26 +180,36 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
         if (status != PanelStatus.Connected) return
         val layout = latestLayout ?: return
         if (!foreground || !panel.isReady) {
-            connection.sendPanelRequest(PanelMediaProtocol.stopVisibility(layout.version))
+            connection.sendPanelRequest(PanelMediaProtocol.stopVisibility(displayedLayout?.version ?: layout.version))
             return
         }
+        if (!connection.presenting(layout)) return
         panel.send(JSONObject().put("type", "layout").put("layout", layout.json).toString())
         if (panel.hasBridge) {
             panel.send("""{"type":"foreground"}""")
         } else {
             // Read-only fallback for older WebViews without an origin-scoped bridge.
-            displayedLayoutVersion = layout.version
-            connection.sendPanelRequest(PanelMediaProtocol.wholePage(layout, panel.view.width > panel.view.height))
+            confirmReadOnly(layout)
         }
         connection.currentMedia()?.let(panel::send)
         connection.currentDiscord(layout.version)?.let(panel::send)
     }
 
-    private fun stopPanelUpdates() {
-        displayedLayoutVersion?.let { version ->
-            connection.sendPanelRequest(PanelMediaProtocol.stopVisibility(version))
+    private fun confirmReadOnly(layout: PanelLayout) {
+        if (!foreground || !panel.isReady || latestLayout !== layout || status != PanelStatus.Connected) return
+        panel.view.evaluateJavascript("document.querySelector('main[data-version]')?.dataset.version") { result ->
+            if (!foreground || latestLayout !== layout || status != PanelStatus.Connected) return@evaluateJavascript
+            if (result == "\"${layout.version}\"") {
+                displayedLayout = layout
+                connection.visible(layout.version, PanelMediaProtocol.wholePage(layout, panel.view.width > panel.view.height))
+            } else {
+                main.postDelayed({ confirmReadOnly(layout) }, 100)
+            }
         }
-        displayedLayoutVersion = null
+    }
+
+    private fun stopPanelUpdates() {
+        displayedLayout?.let { connection.sendPanelRequest(PanelMediaProtocol.stopVisibility(it.version)) }
     }
 
     private fun bridgeMessage(message: String) {
@@ -187,18 +219,18 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
             measuredWorkArea = MeasuredWorkArea.read(request) ?: return
             queueScreenReport()
         } else {
-            val layout = latestLayout
             if (connection.sendBridgeRequest(request) && request.opt("type") == "visibility" &&
-                layout != null && request.optLong("version") == layout.version) {
-                // This report identifies the layout committed by the WebView.
-                displayedLayoutVersion = layout.version
+                request.optBoolean("visible")) {
+                val layout = connection.displayedLayout() ?: return
+                displayedLayout = layout
+                if ((latestLayout?.version ?: 0L) < layout.version) latestLayout = layout
                 applyOrientation(layout)
             }
         }
     }
 
     private fun updateView() {
-        val showPanel = status == PanelStatus.Connected && panel.isReady
+        val showPanel = status == PanelStatus.Connected && panel.isReady && (latestLayout != null || displayedLayout != null)
         panelContainer.visibility = if (showPanel) View.VISIBLE else View.INVISIBLE
         waiting.view.visibility = if (showPanel) View.GONE else View.VISIBLE
         if (!showPanel) waiting.render(status, panel.hasError)

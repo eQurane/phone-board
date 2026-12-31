@@ -26,11 +26,8 @@ private const val HOST = "127.0.0.1"
 private const val PORT = 43821
 private const val PROTOCOL_HEADER = "X-PhoneBoard-Protocol"
 private const val LEGACY_PROTOCOL_HEADER = "X-PhoneBox-Protocol"
-private const val PANEL_PROTOCOL = 8
-private const val DISCORD_PROTOCOL = 7
-private const val PAGED_PROTOCOL = 6
-private const val MAX_LAYOUT_BYTES = 1_048_576L
-private const val UPGRADE_REQUIRED = 426
+private const val PANEL_PROTOCOL = 9
+internal const val MAX_LAYOUT_BYTES = 1_048_576L
 
 internal class Pairing(val token: String, val leaf: ByteArray) {
     val verificationCode: String
@@ -68,11 +65,12 @@ internal fun probeLeaf(port: Int = PORT): ByteArray {
     }
 }
 
-internal class PanelTransport(private val pairing: Pairing, private val resources: PanelResources, private val port: Int = PORT) {
-    private var eventProtocol = PANEL_PROTOCOL
-    val supportsDiscord: Boolean get() = eventProtocol >= DISCORD_PROTOCOL
-    var supportsWidgets: Boolean = false
-        private set
+internal class PanelTransport(
+    private val pairing: Pairing,
+    val resources: PanelResources,
+    private val port: Int = PORT,
+    events: okhttp3.EventListener = okhttp3.EventListener.NONE,
+) {
     private val trust = LeafTrust { certificate ->
         if (!MessageDigest.isEqual(certificate.encoded, pairing.leaf)) {
             throw ChangedCertificateException()
@@ -80,6 +78,7 @@ internal class PanelTransport(private val pairing: Pairing, private val resource
     }
 
     private val client = OkHttpClient.Builder()
+        .eventListener(events)
         .sslSocketFactory(sslContext(trust).socketFactory, trust)
         .proxy(Proxy.NO_PROXY)
         .followRedirects(false)
@@ -102,61 +101,99 @@ internal class PanelTransport(private val pairing: Pairing, private val resource
         return client.newCall(request).execute().use { it.code }
     }
 
-    fun fetchLayout(): LayoutResponse {
-        for (protocol in PANEL_PROTOCOL downTo PAGED_PROTOCOL) {
-            val response = fetchLayout(protocol)
-            if (response.code != UPGRADE_REQUIRED) return response
-        }
-        return LayoutResponse(UPGRADE_REQUIRED)
+    fun approvalStatus(): Int = client.newCall(authorized("https://$HOST:$port/layout").head().build())
+        .execute().use { it.code }
+
+    fun previous(copies: PanelCopies, target: Long): WorkingCopy? {
+        val copy = copies.previous(target) ?: return null
+        if (resources.missing(copy.layout.resources).isNotEmpty()) return null
+        resources.expose(copy.layout.resources)
+        return copy
     }
 
-    private fun fetchLayout(protocol: Int): LayoutResponse {
-        val request = authorized("https://$HOST:$port/layout", protocol).build()
-        return client.newCall(request).execute().use { response ->
-            if (response.code != 200) return LayoutResponse(response.code)
-
-            val version = response.header(PROTOCOL_HEADER) ?: response.header(LEGACY_PROTOCOL_HEADER)
-            if (version != protocol.toString()) return LayoutResponse(UPGRADE_REQUIRED)
-            val source = response.body?.source() ?: throw IOException("Missing layout body")
-            if (source.request(MAX_LAYOUT_BYTES + 1)) throw IOException("Layout exceeds size limit")
-            val json = JSONObject(source.readUtf8())
-            val layout = if (protocol == PANEL_PROTOCOL) {
-                PanelLayout.decode(json, paged = true, supportsDiscord = true)
-            } else {
-                PanelLayout.fromPreviousAgent(json, supportsDiscord = protocol >= DISCORD_PROTOCOL)
+    fun fetchLayout(
+        announcement: JSONObject? = null,
+        copies: PanelCopies? = null,
+        progress: (JSONObject) -> Unit = {},
+    ): LayoutResponse {
+        val hash = announcement?.getString("sha256")
+        val cached = if (hash == null) null else storage { copies?.cached(announcement.getLong("version"), hash) }
+        val bytes = cached?.bytes ?: client.newCall(authorized("https://$HOST:$port/layout").build())
+            .execute().use { response ->
+                if (response.code != 200) return LayoutResponse(response.code)
+                if (response.header(PROTOCOL_HEADER) != PANEL_PROTOCOL.toString()) return LayoutResponse(426)
+                val source = response.body?.source() ?: throw IOException("Missing layout body")
+                if (source.request(MAX_LAYOUT_BYTES + 1)) throw DeliveryFailure("incompatible")
+                source.readByteArray()
             }
-            resources.prepare(layout.resources) { key ->
-                val download = authorized("https://$HOST:$port/resources/$key", protocol).build()
-                client.newCall(download).execute().use { file ->
-                    if (file.code != 200) throw IOException("Resource unavailable")
-                    val data = file.body?.source() ?: throw IOException("Missing resource body")
-                    if (data.request(PanelResources.MAX_BYTES + 1)) throw IOException("Resource too large")
-                    data.readByteArray()
+        if (hash != null && digest(bytes) != hash) throw DeliveryFailure("checksum")
+        val layout = PanelLayout.decode(JSONObject(bytes.decodeToString()), paged = true, supportsDiscord = true)
+        if (announcement != null && layout.version != announcement.getLong("version")) throw DeliveryFailure("incompatible")
+
+        val missing = storage { resources.missing(layout.resources) }
+        fun resource(key: String) = authorized("https://$HOST:$port/resources/$key")
+        val sizes = missing.associateWith { key ->
+            client.newCall(resource(key).head().build()).execute().use { response ->
+                checkResource(response.code)
+                response.header("Content-Length")?.toLongOrNull()?.takeIf { it in 1..PanelResources.MAX_BYTES }
+                    ?: throw DeliveryFailure("incompatible")
+            }
+        }
+        val total = sizes.values.sum()
+        copies?.requireSpace(total + if (cached == null) bytes.size else 0, layout, resources)
+        var received = 0L
+        fun report(files: Int) = progress(JSONObject().put("type", "progress").put("version", layout.version)
+            .put("files", files).put("totalFiles", missing.size).put("bytes", received).put("totalBytes", total))
+        report(0)
+        missing.forEachIndexed { index, key ->
+            val size = sizes.getValue(key).toInt()
+            val data = ByteArray(size)
+            client.newCall(resource(key).build()).execute().use { response ->
+                checkResource(response.code)
+                val source = java.io.DataInputStream(response.body?.byteStream() ?: throw IOException("Missing resource body"))
+                var offset = 0
+                while (offset < size) {
+                    val length = minOf(256 * 1024, size - offset)
+                    source.readFully(data, offset, length)
+                    offset += length
+                    received += length
+                    if (offset < size) report(index)
                 }
+                if (source.read() != -1) throw DeliveryFailure("checksum")
             }
-            eventProtocol = protocol
-            supportsWidgets = protocol >= PANEL_PROTOCOL && response.header("X-PhoneBoard-Controls") == "1"
-            LayoutResponse(response.code, layout)
+            report(index + 1)
+            storage { resources.store(key, data) }
         }
+        val origin = cached?.source ?: CopySource.DOWNLOADED
+        storage { copies?.save(layout, bytes, origin) }
+        resources.expose(layout.resources)
+        return LayoutResponse(200, layout, origin == CopySource.APPLIED)
     }
 
-    fun openEvents(listener: WebSocketListener): WebSocket {
-        return client.newWebSocket(authorized("wss://$HOST:$port/events", eventProtocol).build(), listener)
+    private fun checkResource(code: Int) {
+        if (code != 200) throw DeliveryFailure(when (code) {
+            426 -> "incompatible"
+            404 -> "resource"
+            else -> "network"
+        })
     }
+
+    fun openEvents(listener: WebSocketListener): WebSocket =
+        client.newWebSocket(authorized("wss://$HOST:$port/events").build(), listener)
 
     fun close() {
         client.dispatcher.cancelAll()
         client.connectionPool.evictAll()
     }
 
-    private fun authorized(url: String, protocol: Int): Request.Builder {
-        return Request.Builder().url(url).header(PROTOCOL_HEADER, protocol.toString())
-            .header(LEGACY_PROTOCOL_HEADER, protocol.toString())
+    private fun authorized(url: String): Request.Builder {
+        return Request.Builder().url(url).header(PROTOCOL_HEADER, PANEL_PROTOCOL.toString())
+            .header(LEGACY_PROTOCOL_HEADER, PANEL_PROTOCOL.toString())
             .header("Authorization", "Bearer ${pairing.token}")
     }
 }
 
-internal data class LayoutResponse(val code: Int, val layout: PanelLayout? = null)
+internal data class LayoutResponse(val code: Int, val layout: PanelLayout? = null, val applied: Boolean = false)
 internal class ChangedCertificateException : CertificateException("The paired certificate changed")
 
 private class LeafTrust(private val verifyLeaf: (X509Certificate) -> Unit) : X509TrustManager {

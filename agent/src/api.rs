@@ -39,7 +39,7 @@ const STORAGE: Error = (
 );
 const MAX_REQUEST_BYTES: usize = 1024;
 // 24 card IDs of 47 ASCII characters plus JSON framing and the version.
-const MAX_VISIBILITY_BYTES: usize = 1280;
+const MAX_VISIBILITY_BYTES: usize = 1344;
 const MAX_VISIBLE_CARDS: usize = 24;
 
 pub struct Pending {
@@ -71,6 +71,7 @@ pub fn editor(app: App) -> Router {
             post(publish).layer(DefaultBodyLimit::max(MAX_LAYOUT_BYTES)),
         )
         .route("/api/dismiss-migration", post(dismiss_migration))
+        .route("/api/retry-delivery", post(retry_delivery))
         .route("/api/open-page", post(open_page))
         .route(
             "/api/discord",
@@ -168,6 +169,7 @@ async fn state(State(app): State<App>, uri: Uri) -> Json<Value> {
     {
         crate::monitor::pc_clock(&mut metrics.values);
     }
+    let panel = &s.panel_layout().dashboards;
     let pending = s
         .pending
         .as_ref()
@@ -175,7 +177,11 @@ async fn state(State(app): State<App>, uri: Uri) -> Json<Value> {
         .map(|p| json!({"code":p.code,"name":p.name}));
     Json(
         json!({"layout":s.layout,"metrics":metrics,"adb":s.adb,"paired":s.paired.is_some(),"connected":s.connected,"pending":pending,
-            "migrationNotice":s.migration_notice,"upgradeRequired":s.upgrade_required(),
+            "panelPages":s.streaming().then(||json!({
+                "portrait":panel.portrait.pages.iter().map(|p|&p.id).collect::<Vec<_>>(),
+                "landscape":panel.landscape.pages.iter().map(|p|&p.id).collect::<Vec<_>>()
+            })),
+            "delivery":s.delivery,"migrationNotice":s.migration_notice,"upgradeRequired":s.upgrade_required(),
             "panelProtocol":s.connected.then_some(PANEL_PROTOCOL),"panelVisible":s.viewport.as_ref().map(|v|v.visible),"screen":s.screen,
             "panelSession":s.connected.then(|| *app.session.borrow()),
             "discord":s.discord.panel(),
@@ -376,18 +382,46 @@ async fn publish(
     }
     profile::publish(&mut s.db, &layout).map_err(|_| STORAGE)?;
     let _ = resources::collect(&s.db, &app.resources);
-    s.background_readings.clear();
-    app.metrics.send_replace(None);
-    app.controller.state.send_replace(None);
-    app.version.send_replace(layout.version);
-    // A background phone cannot acknowledge a new viewport before resuming.
-    if s.viewport.as_ref().is_some_and(|v| v.visible) {
-        s.viewport = None;
+    let old = std::mem::replace(&mut s.layout, layout);
+    s.delivery.publish(old);
+    if s.delivery.previous.is_none() {
+        reset_readings(&app, &mut s);
     }
-    s.layout = layout;
+    app.version.send_replace(s.layout.version);
     let _ = app.wake.try_send(());
     Ok(Json(json!({"version":s.layout.version})))
 }
+#[derive(Deserialize)]
+struct Retry {
+    version: u64,
+}
+
+async fn retry_delivery(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(request): Json<Retry>,
+) -> Reply {
+    let mut s = editing(&app, &headers).await?;
+    // An old APK cannot open WSS. Recheck compatibility without clearing
+    // the publication guard or queuing work for another session.
+    if s.upgrade_required() {
+        return Err(UPGRADE);
+    }
+    if !s.connected || request.version != s.layout.version || s.delivery.error.is_none() {
+        return Err(PANEL_UNAVAILABLE);
+    }
+    s.delivery.begin();
+    app.version.send_replace(s.layout.version);
+    Ok(Json(json!({})))
+}
+
+fn reset_readings(app: &App, s: &mut Data) {
+    s.background_readings.clear();
+    app.metrics.send_replace(None);
+    app.controller.state.send_replace(None);
+    s.viewport = None;
+}
+
 const PANEL_UNAVAILABLE: Error = (StatusCode::CONFLICT, "Панель телефона недоступна");
 
 #[derive(Deserialize)]
@@ -404,7 +438,7 @@ impl OpenPage {
         if self.session != session || !data.streaming() {
             return Err(PANEL_UNAVAILABLE);
         }
-        if self.version != data.layout.version {
+        if self.version != data.panel_layout().version {
             return Err((
                 StatusCode::CONFLICT,
                 "Версия опубликованного макета изменилась",
@@ -417,8 +451,8 @@ impl OpenPage {
             ));
         }
         let dashboard = match self.orientation {
-            Orientation::Portrait => &data.layout.dashboards.portrait,
-            Orientation::Landscape => &data.layout.dashboards.landscape,
+            Orientation::Portrait => &data.panel_layout().dashboards.portrait,
+            Orientation::Landscape => &data.panel_layout().dashboards.landscape,
         };
         if !dashboard.pages.iter().any(|page| page.id == self.page_id) {
             return Err((
@@ -522,6 +556,7 @@ async fn revoke(State(app): State<App>) -> Reply {
     s.db.execute("DELETE FROM kv WHERE name='pair'", [])
         .map_err(|_| STORAGE)?;
     s.paired = None;
+    s.delivery = Default::default();
     s.pending = None;
     s.connected = false;
     s.incompatible_panel = None;
@@ -535,10 +570,10 @@ async fn revoke(State(app): State<App>) -> Reply {
 const PROTOCOL_HEADER: &str = "x-phoneboard-protocol";
 const LEGACY_PROTOCOL_HEADER: &str = "x-phonebox-protocol";
 
-const PANEL_PROTOCOL: u8 = 8;
+const PANEL_PROTOCOL: u8 = 9;
 const UPGRADE: Error = (
     StatusCode::UPGRADE_REQUIRED,
-    "Обновите APK Phone Board до версии 0.7",
+    "Обновите APK Phone Board до версии 0.8",
 );
 
 fn check_panel(s: &mut Data, hash: &str, headers: &HeaderMap) -> Result<(), Error> {
@@ -563,6 +598,7 @@ fn check_panel(s: &mut Data, hash: &str, headers: &HeaderMap) -> Result<(), Erro
 
 async fn panel_resource(
     State(app): State<App>,
+    method: axum::http::Method,
     headers: HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<Response, Error> {
@@ -573,6 +609,16 @@ async fn panel_resource(
         if !s.layout.visible_resources().any(|key| key == id) {
             return Err(MISSING);
         }
+    }
+    if method == axum::http::Method::HEAD {
+        resources::mime(&id).ok_or(MISSING)?;
+        let file = tokio::fs::metadata(app.resources.join(&id))
+            .await
+            .map_err(|_| MISSING)?;
+        if !file.is_file() {
+            return Err(MISSING);
+        }
+        return Ok([(header::CONTENT_LENGTH, file.len().to_string())].into_response());
     }
     resource(&app, &id).await
 }
@@ -609,17 +655,61 @@ async fn events(
         .max_frame_size(4096)
         .on_upgrade(move |socket| stream(app.clone(), hash, socket)))
 }
-fn reading(m: Option<Metrics>) -> Option<Message> {
+fn reading(m: Option<Metrics>, version: Option<u64>) -> Option<Message> {
     m.map(|metrics| {
         Message::Text(
-            json!({"type":"metrics","metrics":metrics})
+            json!({"type":"metrics","version":version,"metrics":metrics})
                 .to_string()
                 .into(),
         )
     })
 }
-fn revision(v: u64) -> Message {
-    Message::Text(json!({"type":"layout","version":v}).to_string().into())
+fn layout_digest(layout: &Layout) -> String {
+    // Hash the exact JSON returned by /layout, including both dashboards.
+    hex::encode(Sha256::digest(json!(layout).to_string()))
+}
+
+fn present(version: u64) -> Message {
+    Message::Text(
+        json!({"type":"present","version":version})
+            .to_string()
+            .into(),
+    )
+}
+
+fn resume_panel(s: &mut Data, version: u64, digest: &str) -> Option<Message> {
+    if s.delivery.applied.is_some_and(|last| version < last) || version > s.layout.version {
+        return None;
+    }
+    if version == s.layout.version {
+        if layout_digest(&s.layout) != digest {
+            return None;
+        }
+        s.delivery.applied(version);
+        s.delivery.saved(version);
+    } else {
+        // Never grant permissions from a phone-supplied layout. Only restore an
+        // exact match from our history, leaving the newer delivery pending.
+        let previous = profile::snapshot(&s.db, version).ok()??;
+        if previous.version != version || layout_digest(&previous) != digest {
+            return None;
+        }
+        s.delivery.previous = Some(previous);
+        s.delivery.applied = Some(version);
+        s.delivery.saved = s.delivery.saved.max(Some(version));
+    }
+    Some(present(version))
+}
+
+async fn revision(app: &App, version: &mut tokio::sync::watch::Receiver<u64>) -> Message {
+    let s = app.data.lock().await;
+    version.borrow_and_update();
+    let digest = layout_digest(&s.layout);
+    Message::Text(
+        json!({"type":"layout","version":s.layout.version,"sha256":digest})
+            .to_string()
+            .into(),
+    )
 }
 fn ack(id: u64, ok: bool) -> Message {
     Message::Text(json!({"type":"ack","id":id,"ok":ok}).to_string().into())
@@ -637,6 +727,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket) {
         }
         app.session.send_modify(|n| *n += 1);
         s.connected = true;
+        s.delivery.new_session();
         s.incompatible_panel = None;
         s.page_commands = Some(page_commands);
         s.viewport = None;
@@ -647,6 +738,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket) {
     let mut version = app.version.subscribe();
     let mut media = app.controller.state.subscribe();
     media.mark_changed();
+    let mut first_report = true;
     let mut visible_version = None;
     let mut discord_visible = false;
     let mut discord_last = None;
@@ -657,7 +749,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket) {
     let mut command_time = None;
     let mut ping = tokio::time::interval(Duration::from_secs(8));
     let mut pong = Instant::now();
-    let mut msg = Some(revision(*version.borrow_and_update()));
+    let mut msg = Some(revision(&app, &mut version).await);
     loop {
         if let Some(m) = msg {
             if *generation.borrow() != id
@@ -672,12 +764,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket) {
         msg = tokio::select! {
             _=generation.changed()=>break,
             _=version.changed()=>{
-                let published = *version.borrow_and_update();
-                if visible_version != Some(published) {
-                    discord_visible = false;
-                    discord_last = None;
-                }
-                Some(revision(published))
+                Some(revision(&app, &mut version).await)
             },
             Some(command)=page_requests.recv()=>{
                 let data=app.data.lock().await;
@@ -692,12 +779,12 @@ async fn stream(app: App, hash: String, mut socket: WebSocket) {
                     next.map(|text|Message::Text(text.into()))
                 }
             },
-            _=media.changed(), if visible_version==Some(*app.version.borrow())=>{
+            _=media.changed(), if visible_version.is_some()=>{
                 let data=app.data.lock().await;
                 crate::controller::frame(&data,media.borrow_and_update().as_ref(),visible_version)
                     .map(|text|Message::Text(text.into()))
             },
-            _=metrics.changed(), if visible_version==Some(*app.version.borrow())=>reading(metrics.borrow_and_update().clone()),
+            _=metrics.changed(), if visible_version.is_some()=>reading(metrics.borrow_and_update().clone(),visible_version),
             _=ping.tick()=>{
                 if pong.elapsed()>Duration::from_secs(25){break}
                 Some(Message::Ping(Default::default()))
@@ -719,13 +806,57 @@ async fn stream(app: App, hash: String, mut socket: WebSocket) {
                             }
                             None
                         }
-                        Ok(Input::Visibility{version:shown,visible,cards})=>{
+                        Ok(Input::Progress(p))=>{
+                            let mut s=app.data.lock().await;
+                            if *generation.borrow()!=id {break}
+                            if p.version==s.layout.version { s.delivery.progress(p); }
+                            None
+                        }
+                        Ok(Input::Failed{version,reason,retry})=>{
+                            let mut s=app.data.lock().await;
+                            if *generation.borrow()!=id {break}
+                            if version==s.layout.version { s.delivery.fail(reason,retry); }
+                            None
+                        }
+                        Ok(Input::Resume{version:v,sha256})=>{
+                            let mut s=app.data.lock().await;
+                            if *generation.borrow()!=id {break}
+                            if first_report {
+                                first_report=false;
+                                let restored=resume_panel(&mut s,v,&sha256);
+                                if restored.is_some() { reset_readings(&app,&mut s); }
+                                restored
+                            } else {None}
+                        }
+                        Ok(Input::Saved{version:v})=>{
+                            let mut s=app.data.lock().await;
+                            if *generation.borrow()!=id {break}
+                            if v==s.layout.version && !s.delivery.ready {
+                                s.delivery.saved(v);
+                                first_report=false;
+                                Some(present(v))
+                            } else {None}
+                        }
+                        Ok(Input::Visibility{version:shown,visible,cards,committed})=>{
                             let mut s=app.data.lock().await;
                             if *generation.borrow()!=id {break}
                             let count=cards.len();
                             let ids=cards.into_iter().collect::<std::collections::BTreeSet<_>>();
-                            if s.layout.version==shown && count==ids.len() && count<=MAX_VISIBLE_CARDS &&
-                                ids.iter().all(|key|s.layout.all_cards().any(|c|c.id==*key && !c.is_navigation())){
+                            let current=s.delivery.ready && s.layout.version==shown;
+                            let crossing=visible && committed && s.delivery.in_flight(shown).is_some();
+                            let layout=if current {Some(&s.layout)}
+                                else if crossing {s.delivery.in_flight(shown)}
+                                else {s.delivery.previous.as_ref()};
+                            if count==ids.len() && count<=MAX_VISIBLE_CARDS && layout.is_some_and(|layout|
+                                layout.version==shown &&
+                                ids.iter().all(|key|layout.all_cards().any(|c|c.id==*key && !c.is_navigation()))) {
+                                if crossing {
+                                    s.delivery.commit_in_flight();
+                                    reset_readings(&app,&mut s);
+                                } else if current && visible && !s.delivery.confirmed {
+                                    s.delivery.applied(shown);
+                                    reset_readings(&app,&mut s);
+                                }
                                 let last=s.viewport.take().unwrap_or_default();
                                 s.viewport=Some(crate::schedule::Viewport{visible,cards:if visible{ids}else{last.cards}});
                                 visible_version=visible.then_some(shown);
@@ -774,6 +905,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket) {
     let mut s = app.data.lock().await;
     if *app.session.borrow() == id {
         s.connected = false;
+        s.delivery.new_session();
         s.incompatible_panel = None;
         s.page_commands = None;
         s.viewport = None;

@@ -39,8 +39,9 @@ if (!$SkipTests) {
     npm.cmd test --prefix web
     cargo test --locked --release --target $target @options
     node tests/smoke.mjs
+    node tests/smoke.mjs --delivery
 }
-$out = 'out\0.7'
+$out = 'out\0.8'
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 Copy-Item -LiteralPath $env:PHONEBOARD_EXE -Destination "$out\PhoneBoard.exe"
 Copy-Item -LiteralPath android\app\build\outputs\apk\board\debug\app-board-debug.apk -Destination "$out\PhoneBoard-debug.apk"

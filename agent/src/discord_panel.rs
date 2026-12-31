@@ -76,13 +76,13 @@ pub fn allowed(app: &App, data: &Data, cmd: &PanelCommand) -> bool {
     data.streaming()
         && data.paired.is_some()
         && cmd.session == *app.session.borrow()
-        && cmd.version == data.layout.version
+        && cmd.version == data.panel_layout().version
         && data
             .viewport
             .as_ref()
             .is_some_and(|v| v.cards.contains(&cmd.card))
         && data
-            .layout
+            .panel_layout()
             .all_cards()
             .any(|c| c.id == cmd.card && permits(c, cmd))
 }
@@ -151,7 +151,7 @@ pub fn visible(data: &Data) -> bool {
     data.viewport.as_ref().is_some_and(|v| {
         v.visible
             && data
-                .layout
+                .panel_layout()
                 .all_cards()
                 .any(|c| v.cards.contains(&c.id) && uses_discord(c))
     })
@@ -159,11 +159,11 @@ pub fn visible(data: &Data) -> bool {
 
 pub fn frame(data: &Data, version: Option<u64>) -> Option<String> {
     let viewport = data.viewport.as_ref()?;
-    if !viewport.visible || version != Some(data.layout.version) {
+    if !viewport.visible || version != Some(data.panel_layout().version) {
         return None;
     }
     let cards: Vec<_> = data
-        .layout
+        .panel_layout()
         .all_cards()
         .filter(|c| viewport.cards.contains(&c.id) && uses_discord(c))
         .collect();
@@ -171,7 +171,9 @@ pub fn frame(data: &Data, version: Option<u64>) -> Option<String> {
         return None;
     }
     let state = project(data.discord.panel(), &cards);
-    Some(json!({"type":"discord","version":data.layout.version,"discord":state}).to_string())
+    Some(
+        json!({"type":"discord","version":data.panel_layout().version,"discord":state}).to_string(),
+    )
 }
 
 #[cfg(test)]
