@@ -3,7 +3,6 @@ package dev.phoneboard.panel
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
-import java.security.MessageDigest
 
 internal class PanelResources(private val directory: File) {
     @Volatile private var active = emptySet<String>()
@@ -36,8 +35,7 @@ internal class PanelResources(private val directory: File) {
     }
 
     private fun matches(key: String, data: ByteArray): Boolean {
-        val hash = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
-        return hash == key.substringBefore('.')
+        return digest(data) == key.substringBefore('.')
     }
 
     companion object {

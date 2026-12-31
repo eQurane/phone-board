@@ -37,6 +37,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
     private class EventSession {
         lateinit var delivery: PanelDelivery
         @Volatile var wanted = 0L
+        @Volatile var downloaded: PanelLayout? = null
         @Volatile var prepared: PanelLayout? = null
         @Volatile var shown: PanelLayout? = null
         @Volatile var socket: WebSocket? = null
@@ -112,7 +113,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
     fun visible(version: Long, request: String): Boolean {
         val session = events?.takeIf { !stopped && it.isOpen } ?: return false
         if (session.shown?.version != version) {
-            val layout = session.prepared?.takeIf { it.version == version && version == session.wanted } ?: return false
+            val layout = session.prepared?.takeIf { it.version == version } ?: return false
             session.shown = layout
             session.discord = null
             downloads.execute {
@@ -123,9 +124,12 @@ internal class PanelConnection(private val store: PanelStore, private val listen
                     // Keep both resource sets and retry promotion on reconnect.
                 }
             }
+            return session.socket?.send(JSONObject(request).put("committed", true).toString()) == true
         }
         return session.socket?.send(request) == true
     }
+
+    fun displayedLayout(): PanelLayout? = events?.shown
 
     fun currentMedia(): String? = events?.takeIf { it.isOpen }?.media
 
@@ -174,7 +178,8 @@ internal class PanelConnection(private val store: PanelStore, private val listen
         }
 
         val approved = try {
-            client.approvalStatus() == 200
+            // The agent checks the pairing token before protocol compatibility.
+            client.approvalStatus() in setOf(200, 426)
         } catch (exception: IOException) {
             if (handleChangedCertificate(exception)) return
             false
@@ -209,17 +214,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
         val session = EventSession()
         session.delivery = PanelDelivery(downloads, client, store.copies, { message ->
             if (events === session && session.isOpen) session.socket?.send(message)
-        }) { layout ->
-            withEvents(session) {
-                if (session.isOpen && session.wanted == layout.version) {
-                    session.prepared = layout
-                    show(PanelStatus.Connected)
-                    deliver {
-                        if (events === session && session.isOpen && layout.version == session.wanted) layoutReceived(layout)
-                    }
-                }
-            }
-        }
+        }) { layout -> session.downloaded = layout }
         events = session
         val socket = client.openEvents(object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -278,6 +273,15 @@ internal class PanelConnection(private val store: PanelStore, private val listen
                     if (events === session && session.isOpen) layoutTarget(version)
                 }
                 session.delivery.offer(event)
+            }
+            "present" -> {
+                val layout = session.downloaded ?: return
+                if (layout.version != event.optLong("version") || layout.version != session.wanted) return
+                session.prepared = layout
+                show(PanelStatus.Connected)
+                deliver {
+                    if (events === session && session.isOpen && layout.version == session.wanted) layoutReceived(layout)
+                }
             }
             "media" -> if (event.optJSONObject("media") != null) {
                 session.media = text

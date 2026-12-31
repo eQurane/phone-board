@@ -93,6 +93,7 @@ class PanelTransportTest {
                 val published = requireNotNull(transport.fetchLayout().layout)
                 assertEquals(version, published.version)
                 assertTrue(ws.send("""{"type":"saved","version":$version}"""))
+                assertEquals(version, next("present").getLong("version"))
                 val cards = published.firstPageCards(false)
                 val ids = JSONArray()
                 for (index in 0 until cards.length()) ids.put(cards.getJSONObject(index).getString("id"))
@@ -290,24 +291,33 @@ class PanelTransportTest {
                     .getJSONObject(0).getJSONArray("cards").getJSONObject(0)
                     .put("metric","cpu").apply { remove("widget") }
             })
-            val blocked = File(dir, "layout.next")
-            assertTrue(blocked.mkdir())
             val latest = announcement()
-            assertThrows(IOException::class.java) { transport.fetchLayout(latest, copies) }
-            assertEquals(logo, files.open(key)?.bufferedReader()?.use { it.readText() })
-            assertTrue(blocked.delete())
             // A full phone requires user action. A temporary transport failure backs off.
             val timer = object : java.util.concurrent.ScheduledThreadPoolExecutor(1) {
                 override fun schedule(task: Runnable, delay: Long, unit: TimeUnit) =
                     super.schedule(task, 5, TimeUnit.MILLISECONDS)
             }
             val failures = LinkedBlockingQueue<JSONObject>()
-            fun attempt(storage: PanelCopies): PanelDelivery =
+            fun attempt(storage: PanelCopies, target: JSONObject = latest): PanelDelivery =
                 PanelDelivery(timer, transport, storage, { text ->
                     val event = JSONObject(text)
                     if (event.getString("type") == "failed") failures.offer(event)
-                }, { fail("Unexpected switch") }).also { it.offer(latest) }
+                }, { fail("Unexpected switch") }).also { it.offer(target) }
+            fun permanent(target: JSONObject, reason: String) {
+                val delivery = attempt(copies, target)
+                try {
+                    val error = requireNotNull(failures.poll(3, TimeUnit.SECONDS))
+                    assertEquals(reason, error.getString("reason"))
+                    assertEquals(0, error.getInt("retry"))
+                    assertNull(failures.poll(100, TimeUnit.MILLISECONDS))
+                    assertEquals(logo, files.open(key)?.bufferedReader()?.use { it.readText() })
+                } finally { delivery.close() }
+            }
             try {
+                val blocked = File(dir, "layout.next")
+                assertTrue(blocked.mkdir())
+                permanent(latest, "storage")
+                assertTrue(blocked.delete())
                 val fullPhone = attempt(PanelCopies(dir) { 0L })
                 val error = requireNotNull(failures.poll(3, TimeUnit.SECONDS))
                 assertEquals("space", error.getString("reason"))
@@ -322,9 +332,20 @@ class PanelTransportTest {
                 }
                 disconnected.close()
                 interrupt = null
+                art.getJSONArray("layers").getJSONObject(0).put("resource", hidden)
+                admin("publish", full.json.put("version", 7))
+                val damaged = announcement()
+                // Alter only a source in the temporary EXE profile.
+                val source = File(dir, "resources/$hidden")
+                val original = source.readBytes()
+                source.writeText("bad")
+                permanent(damaged, "checksum")
+                assertTrue(source.delete())
+                permanent(damaged, "resource")
+                source.writeBytes(original)
             } finally { timer.shutdownNow() }
-            val replacement = requireNotNull(transport.fetchLayout(latest, copies).layout)
-            assertEquals(7L, replacement.version)
+            val replacement = requireNotNull(transport.fetchLayout(announcement(), copies).layout)
+            assertEquals(8L, replacement.version)
             assertEquals(logo, File(cache, key).readText())
             copies.activate(replacement, files)
             assertFalse(File(cache, key).exists())

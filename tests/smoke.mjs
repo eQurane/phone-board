@@ -206,6 +206,7 @@ async function upgrade(){
     {id:'image',kind:'image',x:0,y:0,w:80,h:40,resource,color:'#ffffff',open:[]}
   ]};
   const saved=await admin('library',{...library,widgets:[widget]});
+  await mobile('/layout',null,426,'9');
   const first=await mobile('/layout',null,200,'8');
   const second=wire(1,cardsFrom(first),[{id:'icon',metric:'widget',label:'Image',color:'#ffffff',bar:false,widget}],
     {orientation:'reverseLandscape'});
@@ -245,7 +246,9 @@ async function delivery(){
   assert.equal((await state()).applied,null);
   visibility(1,cardsFrom(initial));
   await until(async()=> (await state()).applied===1);
-  await admin('publish',wire(1,[]));
+  const empty=wire(1,[]);
+  empty.dashboards.portrait.pages[0].id='new-only';
+  await admin('publish',empty);
   await until(()=>samples.some(s=>s.type==='layout'&&s.version===2));
   send({type:'progress',version:2,files:1,totalFiles:3,bytes:120,totalBytes:900});
   await until(async()=> (await state()).progress?.bytes===120,10);
@@ -261,6 +264,14 @@ async function delivery(){
   assert.equal((await state()).applied,1);
   samples.length=0;
   await until(()=>samples.some(s=>s.type==='metrics'&&s.version===1));
+  const pageId=initial.dashboards.portrait.pages[0].id;
+  send({type:'screen',screen:{orientation:'portrait',width:393,height:800,density:2.75,
+    safeInsets:{top:0,right:0,bottom:0,left:0}}});
+  await until(async()=> (await admin('state')).screen?.orientation==='portrait');
+  const panel=await admin('state');
+  assert.deepEqual(panel.panelPages.portrait,[pageId]);
+  await admin('open-page',{version:1,orientation:'portrait',pageId,session:panel.panelSession});
+  await until(()=>samples.some(s=>s.type==='openPage'&&s.version===1));
   await disconnect();
   assert.equal((await state()).applied,1);
   await connect();
@@ -269,6 +280,17 @@ async function delivery(){
   assert.equal((await state()).applied,1);
   report(2,true,[]);
   await until(async()=> (await state()).applied===2);
+  await disconnect();
+  await connect();
+  // A queued report by itself cannot restore the old session's permissions.
+  send({type:'visibility',version:2,visible:true,cards:[]});
+  send({type:'screen',screen:{orientation:'portrait',width:393,height:800,density:2.75,
+    safeInsets:{top:0,right:0,bottom:0,left:0}}});
+  await until(async()=> (await admin('state')).screen?.orientation==='portrait');
+  assert.equal((await admin('state')).panelVisible,null);
+  send({type:'resume',version:2});
+  send({type:'visibility',version:2,visible:true,cards:[]});
+  await until(async()=> (await admin('state')).panelVisible===true);
   for(let version=2;version<=4;version++) await admin('publish',wire(version,cardsFrom(initial)));
   report(4,true,[]);
   assert.equal((await mobile('/layout')).version,5);
@@ -285,6 +307,25 @@ async function delivery(){
   assert.equal((await state()).applied,5);
   assert.equal((await state()).error,null);
   assert.equal((await admin('history')).length,5);
+  if(!process.argv.includes('--browser')) {
+    // WebView has committed #6. Its first report crosses the next publication.
+    await admin('publish',wire(5,cardsFrom(initial)));
+    send({type:'saved',version:6});
+    await until(()=>samples.some(s=>s.type==='present'&&s.version===6));
+    await admin('publish',wire(6,[]));
+    send({type:'failed',version:7,reason:'storage',retry:0});
+    send({type:'visibility',version:6,visible:true,committed:true,cards:cardsFrom(initial).map(c=>c.id)});
+    await until(()=>samples.some(s=>s.type==='metrics'&&s.version===6));
+    const actual=await state();
+    assert.equal(actual.applied,6);
+    assert.equal(actual.confirmed,false);
+    assert.equal(actual.error,'storage');
+    report(7,true,[]);
+    await until(async()=> (await state()).applied===7);
+    send({type:'visibility',version:6,visible:true,committed:true,cards:[]});
+    await delay(120);
+    assert.equal((await state()).applied,7);
+  }
   if(process.argv.includes('--browser')) {
     const {default:check}=await import('./delivery.cjs');
     await check(editor+'/#'+token,send,()=>mobile('/layout'));

@@ -6,7 +6,18 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.security.MessageDigest
 
-internal class DeliveryFailure(val reason: String) : IOException(reason)
+internal class DeliveryFailure(val reason: String, cause: Throwable? = null) : IOException(reason, cause)
+
+internal inline fun <T> storage(block: () -> T): T = try {
+    block()
+} catch (error: DeliveryFailure) {
+    throw error
+} catch (error: IOException) {
+    throw DeliveryFailure("storage", error)
+}
+
+internal enum class CopySource { DOWNLOADED, STAGED, APPLIED }
+internal data class CachedLayout(val bytes: ByteArray, val source: CopySource)
 
 internal fun digest(data: ByteArray): String =
     MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
@@ -41,18 +52,18 @@ internal class PanelCopies(
         if (bytes > available()) throw DeliveryFailure("space")
     }
 
-    fun cached(hash: String): Pair<ByteArray, Boolean>? {
+    fun cached(hash: String): CachedLayout? {
         for (file in listOf(working, staged)) {
             if (!file.isFile || file.length() > MAX_LAYOUT_BYTES) continue
             val bytes = file.readBytes()
-            if (digest(bytes) == hash) return bytes to (file == working)
+            if (digest(bytes) == hash) return CachedLayout(bytes, if (file == working) CopySource.APPLIED else CopySource.STAGED)
         }
         return null
     }
 
-    fun save(layout: PanelLayout, bytes: ByteArray, cached: Boolean, applied: Boolean) {
-        if (!cached) writeVerified(staged, bytes)
-        prepared = if (applied) null else layout
+    fun save(layout: PanelLayout, bytes: ByteArray, source: CopySource) {
+        if (source == CopySource.DOWNLOADED) writeVerified(staged, bytes)
+        prepared = if (source == CopySource.APPLIED) null else layout
     }
 
     fun activate(layout: PanelLayout, resources: PanelResources) {

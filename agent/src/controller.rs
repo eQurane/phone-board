@@ -48,6 +48,8 @@ pub enum Input {
         version: u64,
     },
     Visibility {
+        #[serde(default)]
+        committed: bool,
         version: u64,
         visible: bool,
         cards: Vec<String>,

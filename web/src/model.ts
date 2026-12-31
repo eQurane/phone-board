@@ -140,13 +140,14 @@ export type AgentState = {
   delivery?: {
     applied: number | null; saved: number | null; confirmed: boolean; ready: boolean;
     progress: { files: number; totalFiles: number; bytes: number; totalBytes: number } | null;
-    error: 'space' | 'storage' | 'checksum' | 'incompatible' | 'network' | null;
+    error: 'space' | 'storage' | 'checksum' | 'resource' | 'incompatible' | 'network' | null;
     retry: number;
   };
   catalog?: MetricDescriptor[];
   panelProtocol?: number | null;
   panelSession?: number | null;
   panelVisible?: boolean | null;
+  panelPages?: Record<ViewOrientation, string[]> | null;
   screen?: PanelScreen | null;
 };
 

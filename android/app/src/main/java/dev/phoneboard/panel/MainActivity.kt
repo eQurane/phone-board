@@ -207,11 +207,11 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
             measuredWorkArea = MeasuredWorkArea.read(request) ?: return
             queueScreenReport()
         } else {
-            val layout = latestLayout
             if (connection.sendBridgeRequest(request) && request.opt("type") == "visibility" &&
-                request.optBoolean("visible") && layout != null && request.optLong("version") == layout.version) {
-                // This report identifies the layout committed by the WebView.
+                request.optBoolean("visible")) {
+                val layout = connection.displayedLayout() ?: return
                 displayedLayout = layout
+                if ((latestLayout?.version ?: 0L) < layout.version) latestLayout = layout
                 applyOrientation(layout)
             }
         }

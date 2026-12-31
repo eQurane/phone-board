@@ -12,11 +12,11 @@ internal fun retrySeconds(reason: String, previous: Int): Int = when (reason) {
 }
 
 internal fun failureReason(error: Exception): String = when {
-    error is DeliveryFailure -> error.reason
     error is JSONException -> "incompatible"
     generateSequence<Throwable>(error) { it.cause }.any {
         it.message?.let { text -> "ENOSPC" in text || "No space left" in text } == true
     } -> "space"
+    error is DeliveryFailure -> error.reason
     error is java.io.FileNotFoundException || error is java.nio.file.FileSystemException ||
         error is SecurityException -> "storage"
     else -> "network"
@@ -53,8 +53,8 @@ internal class PanelDelivery(
             if (!current()) return
             val layout = result.layout ?: throw DeliveryFailure(if (result.code == 426) "incompatible" else "network")
             val type = if (result.applied) "resume" else "saved"
-            send("""{"type":"$type","version":$version}""")
             ready(layout)
+            send("""{"type":"$type","version":$version}""")
         } catch (error: Exception) {
             if (!current()) return
             val reason = failureReason(error)

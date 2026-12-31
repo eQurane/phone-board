@@ -334,7 +334,7 @@ function Editor() {
 
   function canOpenOnPhone(id: string): boolean {
     return !previewing && !!agent && phoneScreen?.orientation === view && agent.panelVisible === true && agent.panelSession != null
-      && (agent.panelProtocol ?? 0) >= panelProtocol && agent.layout.dashboards[view].pages.some(item => item.id === id);
+      && (agent.panelProtocol ?? 0) >= panelProtocol && agent.panelPages?.[view].includes(id) === true;
   }
 
   async function openOnPhone(id: string) {

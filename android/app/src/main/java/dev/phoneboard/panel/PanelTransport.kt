@@ -65,7 +65,10 @@ internal fun probeLeaf(port: Int = PORT): ByteArray {
     }
 }
 
-internal class PanelTransport(private val pairing: Pairing, private val resources: PanelResources, private val port: Int = PORT,
+internal class PanelTransport(
+    private val pairing: Pairing,
+    private val resources: PanelResources,
+    private val port: Int = PORT,
     events: okhttp3.EventListener = okhttp3.EventListener.NONE,
 ) {
     private val trust = LeafTrust { certificate ->
@@ -107,8 +110,8 @@ internal class PanelTransport(private val pairing: Pairing, private val resource
         progress: (JSONObject) -> Unit = {},
     ): LayoutResponse {
         val hash = announcement?.getString("sha256")
-        val cached = if (hash == null) null else copies?.cached(hash)
-        val bytes = cached?.first ?: client.newCall(authorized("https://$HOST:$port/layout").build())
+        val cached = if (hash == null) null else storage { copies?.cached(hash) }
+        val bytes = cached?.bytes ?: client.newCall(authorized("https://$HOST:$port/layout").build())
             .execute().use { response ->
                 if (response.code != 200) return LayoutResponse(response.code)
                 if (response.header(PROTOCOL_HEADER) != PANEL_PROTOCOL.toString()) return LayoutResponse(426)
@@ -120,11 +123,11 @@ internal class PanelTransport(private val pairing: Pairing, private val resource
         val layout = PanelLayout.decode(JSONObject(bytes.decodeToString()), paged = true, supportsDiscord = true)
         if (announcement != null && layout.version != announcement.getLong("version")) throw DeliveryFailure("incompatible")
 
-        val missing = resources.missing(layout.resources)
+        val missing = storage { resources.missing(layout.resources) }
         fun resource(key: String) = authorized("https://$HOST:$port/resources/$key")
         val sizes = missing.associateWith { key ->
             client.newCall(resource(key).head().build()).execute().use { response ->
-                if (!response.isSuccessful) throw IOException("Resource unavailable")
+                checkResource(response.code)
                 response.header("Content-Length")?.toLongOrNull()?.takeIf { it in 1..PanelResources.MAX_BYTES }
                     ?: throw DeliveryFailure("incompatible")
             }
@@ -139,7 +142,7 @@ internal class PanelTransport(private val pairing: Pairing, private val resource
             val size = sizes.getValue(key).toInt()
             val data = ByteArray(size)
             client.newCall(resource(key).build()).execute().use { response ->
-                if (!response.isSuccessful) throw IOException("Resource unavailable")
+                checkResource(response.code)
                 val source = java.io.DataInputStream(response.body?.byteStream() ?: throw IOException("Missing resource body"))
                 var offset = 0
                 while (offset < size) {
@@ -151,13 +154,21 @@ internal class PanelTransport(private val pairing: Pairing, private val resource
                 }
                 if (source.read() != -1) throw DeliveryFailure("checksum")
             }
-            resources.store(key, data)
+            storage { resources.store(key, data) }
             report(index + 1)
         }
-        val applied = cached?.second == true
-        copies?.save(layout, bytes, cached != null, applied)
+        val origin = cached?.source ?: CopySource.DOWNLOADED
+        storage { copies?.save(layout, bytes, origin) }
         resources.expose(layout.resources)
-        return LayoutResponse(200, layout, applied)
+        return LayoutResponse(200, layout, origin == CopySource.APPLIED)
+    }
+
+    private fun checkResource(code: Int) {
+        if (code != 200) throw DeliveryFailure(when (code) {
+            426 -> "incompatible"
+            404 -> "resource"
+            else -> "network"
+        })
     }
 
     fun openEvents(listener: WebSocketListener): WebSocket =
@@ -168,9 +179,9 @@ internal class PanelTransport(private val pairing: Pairing, private val resource
         client.connectionPool.evictAll()
     }
 
-    private fun authorized(url: String, protocol: Int = PANEL_PROTOCOL): Request.Builder {
-        return Request.Builder().url(url).header(PROTOCOL_HEADER, protocol.toString())
-            .header(LEGACY_PROTOCOL_HEADER, protocol.toString())
+    private fun authorized(url: String): Request.Builder {
+        return Request.Builder().url(url).header(PROTOCOL_HEADER, PANEL_PROTOCOL.toString())
+            .header(LEGACY_PROTOCOL_HEADER, PANEL_PROTOCOL.toString())
             .header("Authorization", "Bearer ${pairing.token}")
     }
 }
