@@ -83,6 +83,7 @@ pub fn editor(app: App) -> Router {
         .route("/api/revoke", post(revoke))
         .route_layer(middleware::from_fn_with_state(app.clone(), editor_auth));
     private
+        .route("/api/draft", get(crate::draft::connect))
         .fallback(assets)
         .layer(DefaultBodyLimit::max(32768))
         .with_state(app)
@@ -217,12 +218,14 @@ struct Upload {
 
 async fn upload(
     State(app): State<App>,
+    headers: HeaderMap,
     axum::extract::Query(query): axum::extract::Query<Upload>,
     bytes: axum::body::Bytes,
 ) -> Reply {
     let item = Resource::identify(query.name, &bytes)
         .ok_or((StatusCode::BAD_REQUEST, "Проверьте имя и формат файла"))?;
     let s = app.data.lock().await;
+    s.editors.check(&headers)?;
     let mut library = Library::read(&s.db).map_err(|_| STORAGE)?;
     if library.revision != query.revision {
         return Err(STALE);
@@ -276,8 +279,13 @@ struct Removal {
     replacement: Option<String>,
 }
 
-async fn remove_resource(State(app): State<App>, Json(change): Json<Removal>) -> Reply {
+async fn remove_resource(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(change): Json<Removal>,
+) -> Reply {
     let s = app.data.lock().await;
+    s.editors.check(&headers)?;
     let mut library = Library::read(&s.db).map_err(|_| STORAGE)?;
     if library.revision != change.revision {
         return Err(STALE);
@@ -299,11 +307,16 @@ async fn remove_resource(State(app): State<App>, Json(change): Json<Removal>) ->
     Ok(Json(json!(library)))
 }
 
-async fn save_library(State(app): State<App>, Json(mut value): Json<Library>) -> Reply {
+async fn save_library(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(mut value): Json<Library>,
+) -> Reply {
     if !value.valid() {
         return Err((StatusCode::BAD_REQUEST, "Проверьте настройки виджета"));
     }
     let s = app.data.lock().await;
+    s.editors.check(&headers)?;
     if Library::read(&s.db).map_err(|_| STORAGE)?.resources != value.resources
         || !value.save(&s.db).map_err(|_| STORAGE)?
     {
@@ -320,11 +333,16 @@ async fn dismiss_migration(State(app): State<App>) -> Reply {
     Ok(Json(json!({})))
 }
 
-async fn publish(State(app): State<App>, Json(mut layout): Json<Layout>) -> Reply {
+async fn publish(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(mut layout): Json<Layout>,
+) -> Reply {
     if !layout.valid() {
         return Err((StatusCode::BAD_REQUEST, "Некорректный макет"));
     }
     let mut s = app.data.lock().await;
+    s.editors.check(&headers)?;
     if s.layout.version != layout.version {
         return Err((StatusCode::CONFLICT, "Обновите страницу. Макет уже изменён"));
     }

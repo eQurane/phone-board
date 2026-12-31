@@ -23,11 +23,13 @@ export class AgentError extends Error {
 }
 
 export function agentClient(token: string) {
+  let generation: number | undefined;
   async function fetchResponse(path: string, init: RequestInit = {}) {
     const response = await fetch(`/api/${path}`, {
       ...init,
       cache: 'no-store',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': init.body instanceof Blob ? 'application/octet-stream' : 'application/json' },
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': init.body instanceof Blob ? 'application/octet-stream' : 'application/json',
+        ...(init.method === 'POST' && { 'X-Editor-Generation': String(generation) }) },
     });
     if (!response.ok) throw new AgentError(response.status, (await response.text()).trim());
     return response;
@@ -56,6 +58,7 @@ export function agentClient(token: string) {
   }
 
   return {
+    setGeneration: (value?: number) => { generation = value; },
     async state(signal: AbortSignal, media = false): Promise<AgentState> {
       const value: unknown = await request(media ? 'state?media=1' : 'state', { signal });
       if (!isAgentState(value)) throw new Error('Агент вернул неожиданный ответ.');

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AgentError, agentClient, getEditorToken } from './agent';
+import { useEditorDraft, type Workspace, type WidgetDraft } from './editor-draft';
 import { PagedDashboard } from './paged-dashboard';
 import { NavigationCardFields, RemoveLinkedPageDialog, navigationOption } from './editor-navigation-cards';
 import { adaptWidgetLinks, defaultNavigationButton, navigationMetric } from './navigation-cards';
@@ -51,6 +52,21 @@ function Editor() {
   const view = history.view ?? initialView(draft?.saved.orientation);
   const landscape = view === 'landscape';
   const [pageSelection, setPageSelection] = useState<Partial<Record<ViewOrientation, string>>>({});
+  const [widgetDraft, setWidgetDraft] = useState<WidgetDraft>();
+  const restore = useCallback((published: Layout, data?: Workspace) => {
+    const resumed = receiveLayout(null, data?.layout ?? published);
+    setHistory({ draft: { ...resumed, saved: published }, view: data?.view ?? initialView(published.orientation), past: [], future: [] });
+    setPageSelection(data?.pages ?? {});
+    setWidgetDraft(data?.widget);
+    setPicker(data?.widget ? { mode: 'library' } : undefined);
+    setInteractivePreview(undefined);
+    setRemovePageId(undefined);
+    setCopyPageId(undefined);
+    setShowMonitoring(false);
+    setShowDiscord(false);
+    setShowPairing(false);
+    setNotice(undefined);
+  }, []);
   const [selection, setSelection] = useState<Partial<Record<string, string>>>({});
   const [showGrid, setShowGrid] = useState(true);
   const [snap, setSnap] = useState(true);
@@ -61,6 +77,9 @@ function Editor() {
   const [showDiscord, setShowDiscord] = useState(false);
   const [sample, setSample] = useState<boolean>();
   const [publishing, setPublishing] = useState(false);
+  const [libraryBusy, setLibraryBusy] = useState(false);
+  const autosave = useEditorDraft(token, draft, view, pageSelection, widgetDraft, restore, client.setGeneration, publishing || libraryBusy);
+  const readOnly = !autosave.owner || autosave.transferring;
   const [interactivePreview, setInteractivePreview] = useState<{ draft: Draft; view: ViewOrientation; pageId: string }>();
   const previewing = !!interactivePreview;
   // The agent scales every live series to the published window, even while editing a different one.
@@ -94,7 +113,7 @@ function Editor() {
         if (pending) {
           if (!pending.latest || pending.latest.version < next.layout.version) pending.latest = next.layout;
         } else {
-          setHistory(current => syncHistory(current, next.layout));
+          setHistory(current => current.draft ? syncHistory(current, next.layout) : current);
         }
         setConnection('ready');
       } catch (error) {
@@ -143,7 +162,7 @@ function Editor() {
   const upgradeRequired = connected && agent?.upgradeRequired;
   const dirty = !!draft && isDirty(draft);
   const conflict = dirty && !publishing && !!agent && !!draft && agent.layout.version > draft.saved.version;
-  const canPublish = !!draft && dirty && !conflict && connected && !publishing && !upgradeRequired && !previewing
+  const canPublish = !!draft && !readOnly && dirty && !conflict && connected && !publishing && !upgradeRequired && !previewing
     && isLayout(layoutForPublication(draft));
   const emptyPageCount = draft ? Object.values(draft.dashboards).reduce((count, dashboard) =>
     count + dashboard.pages.filter(item => !item.cards.length).length, 0) : 0;
@@ -155,7 +174,7 @@ function Editor() {
   }, [picker]);
 
   useEffect(() => {
-    if (previewing || picker || showMonitoring || showPairing || showDiscord || deletingPage || copyingPage) return;
+    if (readOnly || previewing || picker || showMonitoring || showPairing || showDiscord || deletingPage || copyingPage) return;
     function onKey(event: KeyboardEvent) {
       if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.defaultPrevented) return;
       if (event.target instanceof HTMLElement
@@ -167,7 +186,7 @@ function Editor() {
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [previewing, picker, showMonitoring, showPairing, showDiscord, deletingPage, copyingPage]);
+  }, [readOnly, previewing, picker, showMonitoring, showPairing, showDiscord, deletingPage, copyingPage]);
 
   function travel(direction: 'undo' | 'redo') {
     editGroup.current.active = undefined;
@@ -293,6 +312,7 @@ function Editor() {
   function arrange(next: Card[], changedId: string) {
     const rect = next.find(card => card.id === changedId)?.rect;
     if (rect) changeCards(current => current.map(card => card.id === changedId && card.rect ? { ...card, rect } : card));
+    autosave.afterDrag();
   }
 
   function updateRect(id: string, key: keyof Rect, value: number) {
@@ -354,11 +374,11 @@ function Editor() {
   const paired = connected && agent?.paired;
   const pending = connected ? agent?.pending ?? null : null;
 
-  return <div className="editor">
+  return <div className="editor" onDrop={autosave.afterDrag}>
     <header className="editor-header">
       <div className="brand"><span className="brand-icon"><Icon name="logo" size={22} /></span><span>Phone Board</span></div>
       <div className="header-context"><Icon name="chevron" size={13} />Редактор панели</div>
-      <div className="header-actions">
+      <div className="header-actions" inert={readOnly}>
         <button className="button" disabled={!draft || previewing} aria-haspopup="dialog" title="Библиотека виджетов"
           onClick={() => setPicker({ mode: 'library' })}><Icon name="grid" size={16} /><span>Виджеты</span></button>
         <button className="button" disabled={!draft || previewing} title="История публикаций"
@@ -378,13 +398,26 @@ function Editor() {
 
     <main className="editor-main">
       <div className="workspace-heading">
-        <div><h1>Панель мониторинга</h1><p>Настройте экран с показателями ПК для телефона.</p></div>
+        <div><h1>Панель мониторинга</h1>
+          <p>Черновик · <span>{autosave.status || 'Ещё не сохранён'}</span></p>
+          {autosave.error && <div className="notice error-notice" role="alert">{autosave.error}</div>}
+        </div>
         <div className="workspace-actions">
+          {autosave.owner && <button className="button" disabled={!dirty || readOnly || publishing || previewing}
+            onClick={() => {
+              if (confirm('Вернуть макет к последней публикации? Обе библиотеки сохранятся.')) {
+                commit(current => receiveLayout(null, current.saved), view);
+              }
+            }}>Сбросить черновик</button>}
+          {draft && !autosave.owner && <>
+            <span>Только просмотр</span>
+            <button className="button primary-button" disabled={autosave.transferring} onClick={autosave.take}>Редактировать здесь</button>
+          </>}
           <div className="agent-status"><span className={`status-dot${connected ? ' online' : ''}`} />
             {connected ? 'Агент на связи' : connection === 'loading' ? 'Подключение к агенту' : 'Агент недоступен'}
           </div>
           {!!monitorCatalog.length && <button type="button" className="button monitor-button" aria-haspopup="dialog"
-            disabled={!draft || previewing} onClick={() => setShowMonitoring(true)}><Icon name="activity" size={17} />Сбор данных</button>}
+            disabled={!draft || readOnly || previewing} onClick={() => setShowMonitoring(true)}><Icon name="activity" size={17} />Сбор данных</button>}
         </div>
       </div>
 
@@ -402,7 +435,7 @@ function Editor() {
       </div>}
       {pending && !showPairing && <div className="notice pairing-notice" role="status">
         <Icon name="phone" size={17} /><span>{pending.name || 'Телефон'} запрашивает подключение.</span>
-        <button className="text-button" type="button" disabled={previewing} onClick={() => setShowPairing(true)}>Сверить код</button>
+        <button className="text-button" type="button" disabled={readOnly || previewing} onClick={() => setShowPairing(true)}>Сверить код</button>
       </div>}
       {connection === 'denied' && <div className="notice error-notice" role="alert">
         <Icon name="alert" size={17} />Откройте редактор через значок Phone Board на панели задач Windows.
@@ -432,7 +465,7 @@ function Editor() {
         <button className="icon-button notice-close" type="button" title="Закрыть уведомление" aria-label="Закрыть уведомление" onClick={() => setNotice(undefined)}><Icon name="close" size={15} /></button>
       </div>}
 
-      <div className="workspace">
+      <div className="workspace" inert={readOnly}>
         <aside className="workspace-side layout-sidebar" aria-label="Дашборд" inert={previewing}>
           <div className="dashboard-editor">
             <div className="orientation-controls" role="group" aria-label="Ориентация дашборда">
@@ -553,6 +586,7 @@ function Editor() {
           onChooseMetric={cardId => setPicker({ mode: 'change', cardId })} onChange={updateCard} onMove={reorderCard} onRemove={removeCard} />
       </div>
     </main>
+    {autosave.owner && <>
     {deletingPage && <RemoveLinkedPageDialog page={deletingPage} destinations={pages.filter(item => item !== deletingPage)}
       links={countPageLinks(pages, deletingPage.id)} onRemove={confirmRemovePage} onClose={() => setRemovePageId(undefined)} />}
     {copyingPage && <CopyPageDialog page={copyingPage} target={copyTarget} destinationPages={copyDestinationPages}
@@ -560,6 +594,8 @@ function Editor() {
     {draft && (picker?.mode === 'add' || picker?.mode === 'library') && <WidgetContext.Provider
       value={{media:connected ? agent?.media : null, discord:previewDiscord}}>
       <WidgetLibrary client={client} history={history} monitoring={previewMonitoring}
+      editing={widgetDraft} setEditing={setWidgetDraft} autosave={autosave}
+      busy={libraryBusy} setBusy={setLibraryBusy}
       replaceFile={(id,key) => setHistory(current => replaceResource(current,id,key))}
       planSave={widget => {
         const plan = planWidgetSave(history,widget);
@@ -580,6 +616,7 @@ function Editor() {
       onApply={(before, monitoring) => {
         commit(current => ({ ...current, monitoring: mergeMonitoring(before, monitoring, current.monitoring) }));
       }} onClose={() => setShowMonitoring(false)} />}
+    </>}
   </div>;
 }
 

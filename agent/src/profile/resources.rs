@@ -96,6 +96,11 @@ pub fn collect(db: &Connection, folder: &Path) -> anyhow::Result<()> {
     for item in Library::read(db)?.resources {
         candidates.remove(&item.id);
     }
+    if let Some(saved) = crate::draft::read(db)? {
+        for key in saved.resources() {
+            candidates.remove(key);
+        }
+    }
     if candidates.is_empty() {
         return Ok(());
     }

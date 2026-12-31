@@ -263,6 +263,7 @@ async function check() {
     assert.equal(await page.getByRole('combobox',{name:'Шрифт',exact:true}).locator('option:checked').textContent(),'consola.ttf');
     assert.deepEqual(errors, []);
     console.log('PASS: resource gallery, rendering, cancellation and replacement');
+    await button('← Назад').click();
     await page.reload();
     await button('Виджеты').click();
     await page.getByLabel('Раздел',{exact:true}).selectOption('ready');
@@ -295,6 +296,7 @@ async function check() {
     assert.equal(await layers.count(),8);
     assert.deepEqual(errors,[]);
     console.log('PASS: editable player copy and read-only widget controls in three preview modes');
+    await button('← Назад').click();
     // Keep GPU readings deterministic even on a PC without a temperature sensor.
     await page.route('**/api/state*', async route => {
       const response = await route.fetch();

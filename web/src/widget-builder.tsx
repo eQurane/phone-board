@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { WidgetDraft } from './editor-draft';
 import type { MetricDescriptor, Metrics, Monitoring } from './model';
 import { isContainer, kinds, parameters, validWidget, type Kind, type Layer, type Widget } from './widgets';
 import { WidgetCanvas } from './widget-canvas';
@@ -32,13 +33,14 @@ function makeLayer(widget: Widget, kind: Kind): Layer {
   };
 }
 
-export function WidgetBuilder({ initial, catalog, metrics, monitoring, folders, count, busy, onSave, onBack, resources, upload, pages }: {
+export function WidgetBuilder({ draft, setDraft, autosave, catalog, metrics, monitoring, folders, count, busy, onSave, onBack, resources, upload, pages }: {
   pages: {id:string;name:string}[];
   resources: Resource[]; upload: Upload;
-  initial: Widget; catalog: MetricDescriptor[]; metrics: Metrics | null; monitoring?: Monitoring;
+  draft: WidgetDraft; setDraft: (draft: WidgetDraft) => void; autosave: {status:string; error:string; afterDrag:()=>void};
+  catalog: MetricDescriptor[]; metrics: Metrics | null; monitoring?: Monitoring;
   folders: string[]; count: number; busy: boolean; onSave: (widget: Widget) => void; onBack: () => void;
 }) {
-  const [session, setSession] = useState(() => startSession(initial));
+  const [session, setSession] = useState(() => startSession(draft.current));
   const { widget, ids, past, future } = session;
   const [left, toggleLeft] = useState(true);
   const [right, toggleRight] = useState(true);
@@ -49,7 +51,10 @@ export function WidgetBuilder({ initial, catalog, metrics, monitoring, folders, 
   const layer = ids.length === 1 ? widget.layers.find(item => item.id === ids[0]) : undefined;
   const normalized = { ...widget, name: widget.name.trim(), folder: widget.folder?.trim() || undefined };
   const valid = validWidget(normalized);
-  const dirty = JSON.stringify(initial) !== JSON.stringify(widget);
+  const dirty = JSON.stringify(draft.initial) !== JSON.stringify(widget);
+  useLayoutEffect(() => {
+    if (draft.current !== widget) setDraft({ ...draft, current: widget });
+  }, [draft, widget, setDraft]);
 
   function back() {
     if (dirty) exit.current?.showModal();
@@ -121,12 +126,6 @@ export function WidgetBuilder({ initial, catalog, metrics, monitoring, folders, 
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   });
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
 
   return <div className="widget-builder" inert={busy} onFocusCapture={() => group.current++}>
     <header className="widget-toolbar">
@@ -135,6 +134,8 @@ export function WidgetBuilder({ initial, catalog, metrics, monitoring, folders, 
       <button className="icon-button" title="Отменить (Ctrl+Z)" disabled={!past.length} onClick={() => travel('undo')}>↶</button>
       <button className="icon-button" title="Повторить (Ctrl+Y)" disabled={!future.length} onClick={() => travel('redo')}>↷</button>
       <span className="widget-spacer" />
+      <span>{autosave.status}</span>
+      {autosave.error && <span role="alert">{autosave.error}</span>}
       <span>{valid ? 'Затронуто карточек · ' + count : 'Проверьте название, размеры, источники и файлы'}</span>
       <button className="button" onClick={() => showPreview(true)}>Предпросмотр</button>
       <button className="button primary-button" disabled={!valid} onClick={save}>Сохранить</button>
@@ -159,7 +160,10 @@ export function WidgetBuilder({ initial, catalog, metrics, monitoring, folders, 
           </select>
           <button className="icon-button" aria-label="Свойства" aria-expanded={right} onClick={() => toggleRight(!right)}>{right ? '›' : '‹'}</button>
         </div>
-        <WidgetCanvas {...{widget,ids,select,commit,metrics,monitoring}} />
+        <WidgetCanvas {...{widget,ids,select,metrics,monitoring}} commit={(next, selection) => {
+          commit(next, selection);
+          autosave.afterDrag();
+        }} />
       </main>
       {right && <aside className="widget-fields">
         <h3>Холст виджета</h3>

@@ -6,6 +6,7 @@ mod controller;
 mod desktop;
 mod discord;
 mod discord_panel;
+mod draft;
 mod gpu;
 mod history;
 mod io_metrics;
@@ -42,6 +43,7 @@ struct Agent {
     cert: Vec<u8>,
 }
 struct Data {
+    editors: draft::Editors,
     discord: discord::Integration,
     viewport: Option<schedule::Viewport>,
     screen: Option<panel_screen::PanelScreen>,
@@ -128,6 +130,7 @@ async fn run(headless: bool) -> Result<()> {
         version: watch::channel(p.layout.version).0,
         session: watch::channel(0).0,
         data: Mutex::new(Data {
+            editors: draft::Editors::default(),
             discord,
             viewport: None,
             screen: None,
