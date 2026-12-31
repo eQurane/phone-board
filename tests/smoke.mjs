@@ -280,7 +280,36 @@ async function delivery(){
       assert.deepEqual((await admin('state')).panelPages.portrait,['portrait']);
       assert.equal((await state()).applied,1);
       samples.length=0;
-      send({type:'endPreview',version:run});
+      let exiting=run;
+      if (process.argv.includes('--audio')) {
+        const app=process.env.PHONEBOARD_TEST_MIXER;
+        assert.match(app,/^phoneboard-[a-f0-9]+\.exe$/i);
+        const id=cardsFrom(initial)[0].id;
+        const layer={id:'gain',kind:'button',action:'volumeUp',app,step:5,x:0,y:0,w:120,h:60,color:'#ffffff',open:[]};
+        const widget={id:'sound',name:'Test',width:240,height:60,layers:[layer]};
+        const draft=wire(1,[{id,metric:'widget',label:'Test',bar:false,color:'#ffffff',widget}]);
+        tab.send(JSON.stringify({...preview,layout:draft,run}));
+        await until(()=>samples.some(s=>s.live));
+        exiting=samples.find(s=>s.live).version;
+        send({type:'saved',version:exiting});
+        await until(()=>samples.some(s=>s.type==='present'&&s.version===exiting));
+        commit(exiting,[id]);
+        const channels=()=>samples.filter(s=>s.type==='media'&&s.version===exiting)
+          .at(-1)?.media.mixer?.apps.filter(ch=>ch.label===app);
+        await until(()=>channels()?.length===1);
+        const [channel]=channels();
+        assert.equal(channel.ambiguous,false);
+        assert.equal(channel.volume,37);
+        const command={type:'command',card:id,button:'gain',action:'volumeUp',target:channel.id,version:exiting};
+        for (const [serial,change,ok] of [[2,{version:1},false],[3,{version:run},false],[4,{action:'volumeDown'},false],[5,{},true]]) {
+          await delay(80);
+          send({...command,...change,id:serial});
+          await until(()=>samples.some(s=>s.type==='ack'&&s.id===serial&&s.ok===ok));
+        }
+        await until(()=>channels()?.[0].volume===42);
+        console.log('PASS: Live Preview controls only the isolated Core Audio session, 37% -> 42%');
+      }
+      send({type:'endPreview',version:exiting});
       await until(()=>samples.some(s=>s.type==='layout'&&s.version===1));
       send({type:'saved',version:1});
       await until(()=>samples.some(s=>s.type==='present'&&s.version===1));
@@ -288,6 +317,35 @@ async function delivery(){
       await until(async()=>!(await admin('state')).live.run);
       await mobile('/live/'+run,null,404);
       assert.equal((await admin('history')).length,1);
+      if (!process.argv.includes('--browser')) {
+        samples.length=0;
+        tab.send(JSON.stringify(preview));
+        await until(()=>samples.some(s=>s.live));
+        const next=samples.find(s=>s.live).version;
+        send({type:'saved',version:next});
+        await until(()=>samples.some(s=>s.type==='present'&&s.version===next));
+        commit(next,[]);
+        const published=await fetch(editor+'/api/publish',{method:'POST',
+          headers:{...auth(token),'Content-Type':'application/json','X-Editor-Generation':String(generation)},
+          body:JSON.stringify(layout)});
+        assert.equal(published.status,200);
+        await until(()=>samples.some(s=>s.type==='layout'&&s.version===2));
+        send({type:'failed',version:2,reason:'space',retry:0});
+        await until(async()=> (await state()).error==='space');
+        samples.length=0;
+        tab.close();
+        await until(()=>samples.some(s=>s.type==='layout'));
+        assert.equal(samples.find(s=>s.type==='layout').version,1);
+        send({type:'saved',version:1});
+        await until(()=>samples.some(s=>s.type==='present'&&s.version===1));
+        commit(1,[]);
+        await until(async()=>!(await admin('state')).live.run);
+        assert.equal((await state()).error,'space');
+        assert.equal((await state()).applied,1);
+        await admin('retry-delivery',{version:2});
+        await until(()=>samples.some(s=>s.type==='layout'&&s.version===2));
+        console.log('PASS: closing Live Preview after a failed publication restores the working copy');
+      }
       console.log('PASS: visible live snapshot, stale commands and return to publication');
     } finally { tab.terminate(); }
     if (process.argv.includes('--browser')) {

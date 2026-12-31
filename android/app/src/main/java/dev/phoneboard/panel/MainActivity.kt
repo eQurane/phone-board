@@ -85,10 +85,10 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
         updateView()
     }
 
-    override fun layoutTarget(version: Long) {
+    override fun layoutTarget(version: Long, returning: Boolean) {
         if (status != PanelStatus.Connected) return
         if (version != latestLayout?.version) latestLayout = displayedLayout
-        if (foreground) panel.send("""{"type":"target","version":$version}""")
+        if (foreground) panel.send("""{"type":"target","version":$version,"returning":$returning}""")
     }
 
     override fun layoutReceived(layout: PanelLayout) {

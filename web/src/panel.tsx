@@ -241,7 +241,7 @@ function applyPublication(layout: Layout) {
     rotation = live ? makeRotation() : publishedRotation;
     ({ pageIds, remember, reconcile } = live ? panelPageSelection(memoryOnly) : publishedPages);
   }
-  if (live && layout.livePage && layout.livePage !== snapshot.layout?.livePage) {
+  if (live && layout.livePage && (layout.livePage !== snapshot.layout?.livePage || layout.liveSelection !== snapshot.layout?.liveSelection)) {
     const id = layout.livePage;
     for (const view of ['portrait', 'landscape'] as const) {
       if (layout.dashboards[view].pages.some(p => p.id === id)) remember(view, id);
@@ -285,7 +285,7 @@ window.addEventListener('message', event => {
   }
   if (update.type === 'screen') snapshot = { ...snapshot, screen: update.screen };
   if (update.type === 'target') {
-    const discarded = publication.target(update.version);
+    const discarded = publication.target(update.version, update.returning);
     if (discarded !== undefined) post({ type:'discard', version:discarded });
     return;
   }

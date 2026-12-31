@@ -138,9 +138,12 @@ internal class PanelCopies(
         val layout = applied ?: return
         legacy.delete()
         val live = preview
-        presented.keys.removeAll {
-            if (it.isLive) live == null && latest?.version?.isLive != true || live != null && it <= live.version
-            else it <= layout.version
+        presented.keys.removeAll { version ->
+            when {
+                !version.isLive -> version <= layout.version
+                live != null -> version <= live.version
+                else -> latest?.version?.isLive != true
+            }
         }
         retain(latest?.takeIf { it.version > layout.version }, resources)
     }

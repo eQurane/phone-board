@@ -26,7 +26,7 @@ internal sealed interface PanelStatus {
 internal class PanelConnection(private val store: PanelStore, private val listener: Listener, private val supportsLive: Boolean) {
     interface Listener {
         fun statusChanged(status: PanelStatus)
-        fun layoutTarget(version: Long)
+        fun layoutTarget(version: Long, returning: Boolean)
         fun layoutReceived(layout: PanelLayout)
         fun restoreLayout(previous: PanelLayout?)
         fun metricsReceived(metrics: String)
@@ -294,10 +294,12 @@ internal class PanelConnection(private val store: PanelStore, private val listen
             }
             "layout" -> {
                 val version = event.optLong("version", -1)
-                if (version <= 0 || version.olderThan(session.wanted)) return
+                val returning = event.optBoolean("returning")
+                if (version <= 0 || version.olderThan(session.wanted) && !returning) return
+                if (returning && (version.isLive || version.olderThan(session.shown?.version ?: 0L))) return
                 session.wanted = version
                 deliver {
-                    if (events === session && session.isOpen) layoutTarget(version)
+                    if (events === session && session.isOpen) layoutTarget(version, returning)
                 }
                 session.delivery.offer(event)
             }

@@ -385,10 +385,7 @@ async fn publish(
     let _ = resources::collect(&s.db, &app.resources);
     let old = std::mem::replace(&mut s.layout, layout);
     s.delivery.publish(old);
-    if s.live.run.is_some() {
-        s.live.applying = true;
-        s.live.target = None;
-    }
+    s.live.publishing();
     if s.delivery.previous.is_none() {
         reset_readings(&app, &mut s);
     }
@@ -416,6 +413,7 @@ async fn retry_delivery(
         return Err(PANEL_UNAVAILABLE);
     }
     s.delivery.begin();
+    s.live.publishing();
     app.version.send_replace(s.layout.version);
     Ok(Json(json!({})))
 }
@@ -640,28 +638,30 @@ async fn live_layout(
     headers: HeaderMap,
     axum::extract::Path(version): axum::extract::Path<u64>,
 ) -> Result<impl IntoResponse, Error> {
-    let hash = phone_hash(&headers)?;
-    let mut s = app.data.lock().await;
-    check_panel(&mut s, &hash, &headers)?;
-    let layout = s
-        .live
-        .target
-        .as_ref()
-        .filter(|l| l.version == version)
-        .ok_or(MISSING)?;
-    Ok((
-        [
-            ("cache-control", "no-store".to_string()),
-            (PROTOCOL_HEADER, PANEL_PROTOCOL.to_string()),
-        ],
-        Json(json!(layout)),
-    ))
+    panel_snapshot(app, headers, Some(version)).await
 }
 
 async fn layout(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoResponse, Error> {
+    panel_snapshot(app, headers, None).await
+}
+
+async fn panel_snapshot(
+    app: App,
+    headers: HeaderMap,
+    preview: Option<u64>,
+) -> Result<impl IntoResponse, Error> {
     let hash = phone_hash(&headers)?;
     let mut s = app.data.lock().await;
     check_panel(&mut s, &hash, &headers)?;
+    let snapshot = match preview {
+        Some(version) => s
+            .live
+            .target
+            .as_ref()
+            .filter(|l| l.version == version)
+            .ok_or(MISSING)?,
+        None => &s.layout,
+    };
     Ok((
         [
             ("cache-control", "no-store".to_string()),
@@ -669,7 +669,7 @@ async fn layout(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoR
             ("x-phoneboard-controls", "1".to_string()),
             (LEGACY_PROTOCOL_HEADER, PANEL_PROTOCOL.to_string()),
         ],
-        Json(json!(s.layout)),
+        Json(json!(snapshot)),
     ))
 }
 
@@ -743,25 +743,22 @@ async fn revision(app: &App, version: &mut tokio::sync::watch::Receiver<u64>) ->
     if let Some(target) = &s.live.target {
         return Message::Text(
             json!({"type":"layout","version":target.version,"sha256":layout_digest(target),
-            "live":true,"page":s.live.page})
+            "live":true,"page":s.live.page,"selection":s.live.selection})
             .to_string()
             .into(),
         );
     }
-    let digest = layout_digest(&s.layout);
+    let publication = if s.live.returning {
+        s.working_layout()
+    } else {
+        &s.layout
+    };
+    let mut event =
+        json!({"type":"layout","version":publication.version,"sha256":layout_digest(publication)});
     if s.live.returning {
-        return Message::Text(
-            json!({"type":"layout","version":s.layout.version,"sha256":digest,
-            "returning":true})
-            .to_string()
-            .into(),
-        );
+        event["returning"] = true.into();
     }
-    Message::Text(
-        json!({"type":"layout","version":s.layout.version,"sha256":digest})
-            .to_string()
-            .into(),
-    )
+    Message::Text(event.to_string().into())
 }
 fn ack(id: u64, ok: bool) -> Message {
     Message::Text(json!({"type":"ack","id":id,"ok":ok}).to_string().into())
@@ -879,7 +876,14 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, supports_live: bo
                         Ok(Input::Failed{version,reason,retry})=>{
                             let mut s=app.data.lock().await;
                             if *generation.borrow()!=id {break}
-                            if version==s.layout.version { s.delivery.fail(reason,retry); }
+                            // A broken working copy must not leave a draft on the screen after exit.
+                            if s.live.returning && version==s.working_layout().version { break; }
+                            if version==s.layout.version {
+                                s.delivery.fail(reason,retry);
+                                if s.delivery.error.is_some() && s.delivery.retry==0 {
+                                    s.live.applying=false;
+                                }
+                            }
                             else if s.live.accepts(version) { s.live.failed = retry == 0; }
                             None
                         }
@@ -905,9 +909,12 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, supports_live: bo
                         Ok(Input::Saved{version:v})=>{
                             let mut s=app.data.lock().await;
                             if *generation.borrow()!=id {break}
-                            if s.live.prepare(v) {
+                            if s.live.returning && v==s.working_layout().version {
+                                s.live.restored=Some(v);
                                 Some(present(v))
-                            } else if v==s.layout.version && (!s.delivery.ready || s.live.returning) {
+                            } else if s.live.prepare(v) {
+                                Some(present(v))
+                            } else if v==s.layout.version && !s.delivery.ready {
                                 s.delivery.saved(v);
                                 first_report=false;
                                 Some(present(v))
@@ -918,29 +925,33 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, supports_live: bo
                             if *generation.borrow()!=id {break}
                             let count=cards.len();
                             let ids=cards.into_iter().collect::<std::collections::BTreeSet<_>>();
-                            let preview=s.live.shown.as_ref().filter(|l|l.version==shown);
-                            let prepared=s.live.prepared.iter().position(|l|l.version==shown)
-                                .filter(|_|visible && committed && s.live.shown.as_ref().is_none_or(|l| shown>l.version));
-                            let leaving=s.live.run.is_some() && (s.live.applying || s.live.returning) && visible && committed;
-                            let current=s.delivery.ready && s.layout.version==shown && (s.live.shown.is_none() || leaving);
-                            let crossing=visible && committed && s.delivery.in_flight(shown).is_some();
-                            let layout=if let Some(index)=prepared {s.live.prepared.get(index)}
-                                else if preview.is_some() {preview}
+                            let switching=visible && committed;
+                            let restored=switching && s.live.restored==Some(shown) && shown==s.working_layout().version;
+                            let current=s.delivery.ready && s.layout.version==shown &&
+                                (s.live.shown.is_none() || switching && s.live.applying);
+                            let crossing=switching && s.delivery.in_flight(shown).is_some();
+                            let layout=if restored {Some(s.working_layout())}
                                 else if current {Some(&s.layout)}
                                 else if crossing {s.delivery.in_flight(shown)}
+                                else if shown>=crate::live::FIRST_VERSION {s.live.candidate(shown,switching)}
                                 else {s.delivery.previous.as_ref().filter(|_|s.live.shown.is_none())};
                             if count==ids.len() && count<=MAX_VISIBLE_CARDS && layout.is_some_and(|layout|
                                 layout.version==shown &&
                                 ids.iter().all(|key|layout.all_cards().any(|c|c.id==*key && !c.is_navigation()))) {
-                                if let Some(index)=prepared {
-                                    s.live.shown=Some(s.live.prepared.remove(index));
-                                    s.live.prepared.retain(|l|l.version>shown);
+                                if restored {
+                                    s.live.reset();
+                                    reset_readings(&app,&mut s);
+                                    if !s.delivery.confirmed && (s.delivery.error.is_none() || s.delivery.retry>0) {
+                                        s.delivery.begin();
+                                        app.version.send_replace(s.layout.version);
+                                    }
+                                } else if s.live.commit(shown) {
                                     reset_readings(&app,&mut s);
                                 } else if crossing {
                                     s.live.reset();
                                     s.delivery.commit_in_flight();
                                     reset_readings(&app,&mut s);
-                                } else if current && visible && (!s.delivery.confirmed || leaving) {
+                                } else if current && visible && !s.delivery.confirmed {
                                     s.live.reset();
                                     s.delivery.applied(shown);
                                     reset_readings(&app,&mut s);

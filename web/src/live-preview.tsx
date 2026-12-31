@@ -26,31 +26,48 @@ function standalone(widget: Widget, size: string, color: string, view: ViewOrien
 }
 
 export function useLivePreview(agent: AgentState | null, draft: Draft | null, view: ViewOrientation,
-  page: string | undefined, widget: Widget | undefined, disabled: boolean,
-  send: (request: PreviewRequest) => void, error: string) {
+  page: string | undefined, selection: number, widget: Widget | undefined, disabled: boolean,
+  send: (request: PreviewRequest) => void, failure?: {session?: number; run?: number; error?: string}) {
   const [follow, setFollow] = useState(true);
   const [size, setSize] = useState('360×200');
   const [color, setColor] = useState('#111417');
+  const [typing, setTyping] = useState(false);
   const [editing, setEditing] = useState(false);
   const [invalid, setInvalid] = useState(false);
   const last = useRef('');
   const session = agent?.panelSession;
   const live = agent?.live;
   const run = live?.run ?? undefined;
-  const canUpdate = !!run && !live?.returning && !live?.applying && !disabled && !!session;
+  const error = failure && failure.session === session && (failure.run ?? undefined) === run ? failure.error : undefined;
+  const canUpdate = !!run && draft?.saved.version === agent?.layout.version && !live?.returning && !live?.applying && !disabled && !!session;
   const linked = widget && draft && Object.values(draft.dashboards)
     .some(d => d.pages.some(p => p.cards.some(c => c.widget?.id === widget.id)));
 
   useEffect(() => {
     if (!run) {
       setFollow(true);
-      setEditing(false);
       setInvalid(false);
-      return;
     }
-    const interaction = observePageInteraction(window, setEditing);
-    return () => interaction.dispose();
   }, [run]);
+
+  useEffect(() => {
+    const interaction = observePageInteraction(window, setEditing);
+    const abort = new AbortController();
+    // Observe input after React has updated the controlled field.
+    const options = {signal:abort.signal};
+    const finish = () => setTyping(false);
+    window.addEventListener('input', e => {
+      const field = e.target;
+      if (field instanceof HTMLInputElement && ['text','number','search','color'].includes(field.type)
+        && document.activeElement === field) setTyping(true);
+    }, options);
+    window.addEventListener('change', finish, options);
+    window.addEventListener('focusout', finish, options);
+    window.addEventListener('keydown', e => {
+      if (!e.isComposing && (e.key === 'Enter' || e.key === 'Escape')) finish();
+    }, options);
+    return () => { interaction.dispose(); abort.abort(); };
+  }, []);
 
   function update(force = false) {
     if (!session || !draft) return;
@@ -63,20 +80,20 @@ export function useLivePreview(agent: AgentState | null, draft: Draft | null, vi
     const valid = isLayout(layout);
     setInvalid(!valid);
     if (!valid) return;
-    const key = JSON.stringify([layout,selected]);
+    const key = JSON.stringify([layout,selected,selection]);
     if (force || key !== last.current) {
       last.current = key;
-      send({session,run,layout,page:selected});
+      send({session,run,layout,page:selected,selection});
     }
   }
 
   // Saving a draft on a timer never drives the phone. Wait for the final
   // pointer handler and any builder state it commits before serializing.
   useEffect(() => {
-    if (!canUpdate || editing) return;
-    const timer = window.setTimeout(() => update(), 40);
+    if (!canUpdate || editing || typing) return;
+    const timer = window.setTimeout(() => update(), 0);
     return () => window.clearTimeout(timer);
-  }, [canUpdate, editing, run, draft, view, page, widget, follow, size, color]);
+  }, [canUpdate, editing, typing, run, draft, view, page, selection, widget, follow, size, color]);
 
   const status = !session ? 'Нет связи с телефоном' : !live?.supported ? 'Обновите APK или Android System WebView'
     : live.returning ? 'Возврат к публикации' : live.applying ? 'Ожидание применения'

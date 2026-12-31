@@ -144,7 +144,7 @@ internal class PanelTransport(
             }
         }
         val total = sizes.values.sum()
-        copies?.requireSpace(total + if (cached == null) bytes.size else 0, layout, resources)
+        copies?.requireSpace(total + if (cached == null && !live) bytes.size else 0, layout, resources)
         var received = 0L
         fun report(files: Int) = progress(JSONObject().put("type", "progress").put("version", layout.version)
             .put("files", files).put("totalFiles", missing.size).put("bytes", received).put("totalBytes", total))
@@ -171,6 +171,7 @@ internal class PanelTransport(
         val origin = cached?.source ?: CopySource.DOWNLOADED
         storage { copies?.save(layout, bytes, origin) }
         if (live) layout.json.put("livePage", announcement?.opt("page") as? String)
+            .put("liveSelection", announcement?.optLong("selection") ?: 0L)
         resources.expose(layout.resources)
         return LayoutResponse(200, layout, origin == CopySource.APPLIED)
     }

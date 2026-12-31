@@ -15,6 +15,7 @@ function afterInputFrame(callback: () => void) {
 }
 
 export function panelPublication(apply: (layout: Layout) => void, busy: () => boolean, defer = afterInputFrame) {
+  let targetVersion = 0;
   let latestVersion = 0;
   let pending: Layout | undefined;
   let cancelDeferred: (() => void) | undefined;
@@ -27,17 +28,19 @@ export function panelPublication(apply: (layout: Layout) => void, busy: () => bo
   }
 
   return {
-    target(version: number) {
+    target(version: number, returning = false) {
       // The newest snapshot may still be downloading when the gesture ends.
-      if (isLive(latestVersion) !== isLive(version)) latestVersion = 0;
-      latestVersion = Math.max(latestVersion, version - 1);
-      if (pending && (pending.version < version || isLive(pending.version) !== isLive(version))) {
+      if (returning || isLive(targetVersion || latestVersion) !== isLive(version)) latestVersion = 0;
+      else if (version < targetVersion) return;
+      targetVersion = version;
+      if (pending && (returning || pending.version < version || isLive(pending.version) !== isLive(version))) {
         const discarded = pending.version;
         pending = undefined;
         return discarded;
       }
     },
     receive(layout: Layout) {
+      if (targetVersion && (isLive(layout.version) !== isLive(targetVersion) || layout.version < targetVersion)) return;
       if (layout.version <= latestVersion) return;
       latestVersion = layout.version;
       pending = layout;
@@ -54,6 +57,7 @@ export function panelPublication(apply: (layout: Layout) => void, busy: () => bo
     },
     disconnect() {
       pending = undefined;
+      targetVersion = 0;
       latestVersion = 0;
       cancelDeferred?.();
       cancelDeferred = undefined;

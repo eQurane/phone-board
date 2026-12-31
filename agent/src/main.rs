@@ -65,12 +65,15 @@ struct Data {
     media_preview: Option<Instant>,
 }
 impl Data {
+    fn working_layout(&self) -> &Layout {
+        self.delivery.previous.as_ref().unwrap_or(&self.layout)
+    }
+
     fn panel_layout(&self) -> &Layout {
         self.live
             .shown
             .as_ref()
-            .or(self.delivery.previous.as_ref())
-            .unwrap_or(&self.layout)
+            .unwrap_or_else(|| self.working_layout())
     }
 
     // APK 0.6 retries /layout with exponential backoff up to eight seconds.

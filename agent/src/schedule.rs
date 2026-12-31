@@ -364,7 +364,7 @@ pub fn run(app: App, quit: watch::Receiver<bool>, wake: Receiver<()>) {
             };
             let mut plan = grace.plan(s.panel_layout(), screen, *app.session.borrow(), clock());
             if s.live.shown.is_some() {
-                let published = s.delivery.previous.as_ref().unwrap_or(&s.layout);
+                let published = s.working_layout();
                 plan.retain_ms = plan.window.max(published.monitoring.minutes * 60_000);
                 plan.sample_keys
                     .extend(published.selected().iter().map(|k| sampling_key(k)));

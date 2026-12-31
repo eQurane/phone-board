@@ -53,6 +53,7 @@ function Editor() {
   const orientation = draft?.orientation ?? 'auto';
   const view = history.view ?? initialView(draft?.saved.orientation);
   const landscape = view === 'landscape';
+  const [pageClick, setPageClick] = useState(0);
   const [pageSelection, setPageSelection] = useState<Partial<Record<ViewOrientation, string>>>({});
   const [widgetDraft, setWidgetDraft] = useState<WidgetDraft>();
   const restore = useCallback((published: Layout, data?: Workspace) => {
@@ -168,7 +169,7 @@ function Editor() {
   const previewDiscord = connected ? agent?.discord : undefined;
   const demo = hasDiscord && (sample ?? previewDiscord?.status !== 'connected');
   const phoneOnline = connected && agent?.connected;
-  const liveControls = useLivePreview(connected ? agent : null, draft, view, pageId, widgetDraft?.current,
+  const liveControls = useLivePreview(connected ? agent : null, draft, view, pageId, pageClick, widgetDraft?.current,
     readOnly || publishing || previewing, autosave.preview, autosave.previewError);
   const phoneScreen = phoneOnline ? agent?.screen : null;
   const upgradeRequired = connected && agent?.upgradeRequired;
@@ -211,6 +212,7 @@ function Editor() {
   }
 
   function selectPage(id: string) {
+    setPageClick(n => n + 1);
     editGroup.current.active = undefined;
     setPageSelection(current => ({ ...current, [view]: id }));
   }

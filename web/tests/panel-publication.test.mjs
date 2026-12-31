@@ -31,6 +31,27 @@ function createPanel() {
   };
 }
 
+test('an interrupted first Live Preview cannot suppress smaller publication numbers', () => {
+  const panel = createPanel();
+  panel.receive(1);
+  panel.publication.target(2 ** 52);
+  panel.publication.target(2);
+  panel.receive(2);
+  panel.receive(2 ** 52);
+  assert.deepEqual(panel.applied,[1,2]);
+});
+
+test('exit cancels an undeliverable publication and returns to the working copy', () => {
+  const panel = createPanel();
+  panel.receive(1);
+  panel.publication.target(2 ** 52);
+  panel.receive(2 ** 52);
+  panel.publication.target(2);
+  panel.publication.target(1,true);
+  panel.receive(1);
+  assert.deepEqual(panel.applied,[1,2 ** 52,1]);
+});
+
 test('a panel applies a publication immediately when idle', () => {
   const panel = createPanel();
   panel.receive(1);

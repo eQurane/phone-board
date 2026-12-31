@@ -321,6 +321,22 @@ class PanelTransportTest {
             assertFalse(requests.contains("/layout"))
             assertTrue(requests.contains("/resources/$key"))
             assertEquals(logo, File(cache, key).readText())
+            // An in-memory preview may reference a different image. Even a
+            // space check during that preview must retain the working files.
+            val previewImage = logo.replace("16", "32").toByteArray()
+            files.store(hidden, previewImage)
+            files.expose(setOf(hidden))
+            val liveCopy = temporary.copy(resources=setOf(hidden))
+            copies.save(liveCopy, liveCopy.json.toString().toByteArray(), CopySource.DOWNLOADED)
+            copies.promote(liveCopy)
+            copies.collect(files)
+            assertTrue(files.missing(setOf(key,hidden)).isEmpty())
+            assertTrue(transport.fetchLayout(revision, PanelCopies(dir)).applied)
+            val workingCopy = requireNotNull(transport.fetchLayout(revision, copies).layout)
+            copies.promote(workingCopy)
+            copies.collect(files)
+            assertTrue(files.missing(setOf(key)).isEmpty())
+            assertEquals(listOf(hidden),files.missing(setOf(hidden)))
             // Preparing a newer snapshot must not evict files under the user's finger.
             admin("publish", maximum.put("version", 6).apply {
                 getJSONObject("dashboards").getJSONObject("landscape").getJSONArray("pages")

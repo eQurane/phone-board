@@ -22,7 +22,11 @@ pub struct Preview {
     #[serde(skip)]
     pub page: Option<String>,
     #[serde(skip)]
-    pub prepared: Vec<Layout>,
+    pub selection: u64,
+    #[serde(skip)]
+    prepared: Vec<Layout>,
+    #[serde(skip)]
+    pub restored: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -32,6 +36,8 @@ pub struct Request {
     run: Option<u64>,
     layout: Option<Layout>,
     page: Option<String>,
+    #[serde(default)]
+    selection: u64,
 }
 
 impl Preview {
@@ -58,6 +64,34 @@ impl Preview {
         true
     }
 
+    pub fn candidate(&self, version: u64, committed: bool) -> Option<&Layout> {
+        if let Some(layout) = self.shown.as_ref() {
+            if version <= layout.version {
+                return (version == layout.version).then_some(layout);
+            }
+        }
+        self.prepared
+            .iter()
+            .find(|l| committed && l.version == version)
+    }
+
+    pub fn commit(&mut self, version: u64) -> bool {
+        let Some(index) = self.prepared.iter().position(|l| l.version == version) else {
+            return false;
+        };
+        self.shown = Some(self.prepared.remove(index));
+        self.prepared.retain(|l| l.version > version);
+        true
+    }
+
+    pub fn publishing(&mut self) {
+        if self.run.is_some() {
+            self.applying = true;
+            self.failed = false;
+            self.target = None;
+        }
+    }
+
     pub fn finish(&mut self, app: &App, publication: u64) {
         if self.run.is_none() || self.returning {
             return;
@@ -70,6 +104,8 @@ impl Preview {
 }
 
 pub fn edit(app: &App, data: &mut Data, request: Request) -> Value {
+    let session = request.session;
+    let requested_run = request.run;
     let accept = || -> Result<Option<u64>, &'static str> {
         let live = &mut data.live;
         if !data.connected
@@ -85,7 +121,7 @@ pub fn edit(app: &App, data: &mut Data, request: Request) -> Value {
             live.finish(app, data.layout.version);
             return Ok(None);
         };
-        if live.applying || !data.delivery.confirmed {
+        if live.applying || (!data.delivery.confirmed && live.run.is_none()) {
             return Err("Дождитесь применения публикации");
         }
         // Reserve the upper half of JS safe integers for ephemeral versions.
@@ -107,6 +143,7 @@ pub fn edit(app: &App, data: &mut Data, request: Request) -> Value {
         }
         live.run.get_or_insert(layout.version);
         live.page = request.page;
+        live.selection = request.selection;
         live.failed = false;
         let version = layout.version;
         live.target = Some(layout);
@@ -115,6 +152,6 @@ pub fn edit(app: &App, data: &mut Data, request: Request) -> Value {
     };
     match accept() {
         Ok(run) => json!({"type":"preview","run":run}),
-        Err(error) => json!({"type":"preview","error":error}),
+        Err(error) => json!({"type":"preview","error":error,"session":session,"run":requested_run}),
     }
 }

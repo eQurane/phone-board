@@ -65,7 +65,11 @@ internal class PanelDelivery(
     }
 
     fun offer(event: JSONObject) {
-        if (closed || event.optLong("version").olderThan(target?.optLong("version") ?: 1L)) return
+        if (closed) return
+        val version = event.optLong("version")
+        if (event.optBoolean("returning")) {
+            if (version.isLive || version.olderThan(committed?.version ?: 0L)) return
+        } else if (version.olderThan(target?.optLong("version") ?: 1L)) return
         target = event
         downloads.execute { receive(event, 0) }
     }
@@ -108,7 +112,7 @@ internal class PanelDelivery(
             if (!current()) return
             val layout = result.layout ?: throw DeliveryFailure(if (result.code == 426) "incompatible" else "network")
             ready(layout)
-            if (result.applied && committed == null && !event.optBoolean("returning")) resume(version, event.getString("sha256"))
+            if (result.applied && !event.optBoolean("returning")) resume(version, event.getString("sha256"))
             else send("""{"type":"saved","version":$version}""")
         } catch (error: Exception) {
             if (!current()) return

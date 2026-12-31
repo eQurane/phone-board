@@ -6,10 +6,10 @@ export type PageSelection = Partial<Record<ViewOrientation, string>>;
 export type WidgetDraft = { initial: Widget; current: Widget };
 export type Workspace = { layout: Layout; view: ViewOrientation; pages: PageSelection; widget?: WidgetDraft };
 type Snapshot = { draft: Workspace; savedAt: number };
-export type PreviewRequest = { session: number; run?: number; layout?: Layout; page?: string };
+export type PreviewRequest = { session: number; run?: number; layout?: Layout; page?: string; selection?: number };
 type Reply = { type: 'open'; published: Layout; saved: Snapshot | null; generation: number | null; transfer: number | null; error: string | null }
   | { type: 'request'; transfer: number | null }
-  | { type: 'preview'; error?: string }
+  | { type: 'preview'; error?: string; run?: number; session?: number }
   | { type: 'busy' }
   | { type: 'saved'; savedAt: number | null };
 
@@ -18,7 +18,7 @@ export function useEditorDraft(token: string, draft: Draft | null, view: ViewOri
   setGeneration: (value?: number) => void, busy: boolean) {
   const [savedAt, setSavedAt] = useState<number>();
   const [error, setError] = useState('');
-  const [previewError, setPreviewError] = useState('');
+  const [previewError, setPreviewError] = useState<Extract<Reply,{type:'preview'}>>();
   const [owner, setOwner] = useState(false);
   const [disconnected, setDisconnected] = useState(false);
   const [transfer, setTransfer] = useState<number | null>(null);
@@ -61,9 +61,9 @@ export function useEditorDraft(token: string, draft: Draft | null, view: ViewOri
     socket.onmessage = event => {
       const reply: Reply = JSON.parse(event.data);
       if (reply.type === 'preview') {
-        setPreviewError(reply.error ?? '');
+        setPreviewError(reply.error ? reply : undefined);
       } else if (reply.type === 'open') {
-        setPreviewError('');
+        setPreviewError(undefined);
         generation = reply.generation;
         setGeneration(generation ?? undefined);
         setOwner(!!generation);
