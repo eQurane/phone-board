@@ -41,6 +41,10 @@ pub enum Input {
         reason: crate::delivery::Failure,
         retry: u8,
     },
+    #[serde(rename = "endPreview")]
+    EndPreview {
+        version: u64,
+    },
     Saved {
         version: u64,
     },
@@ -274,7 +278,10 @@ pub fn run(app: App, rx: Receiver<Request>, quit: watch::Receiver<bool>) {
         if let Ok(req) = rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
             let authorized = {
                 let s = app.data.blocking_lock();
-                if s.streaming() && s.paired.is_some() && *app.session.borrow() == req.session {
+                if s.controls_allowed()
+                    && s.paired.is_some()
+                    && *app.session.borrow() == req.session
+                {
                     s.viewport.as_ref().and_then(|viewport| {
                         req.input.authorize(
                             s.panel_layout(),

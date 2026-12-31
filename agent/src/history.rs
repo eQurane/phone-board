@@ -28,17 +28,17 @@ impl History {
         }
     }
     pub fn series(&mut self, now: u64, window: u64) -> Vec<(f64, Option<f64>)> {
-        self.trim(now, window);
+        // A smaller temporary preview window must not truncate published history.
+        let samples = self.0.make_contiguous();
+        let samples = &samples[samples.partition_point(|p| now.saturating_sub(p.0) > window)..];
         let x = |t: u64| window.saturating_sub(now.saturating_sub(t));
         let point = |(t, v): Sample| ((x(t) * 100_000 / window) as f64 / 100., v);
-        if self.0.len() <= 2 * COLUMNS as usize {
-            return self.0.iter().copied().map(point).collect();
+        if samples.len() <= 2 * COLUMNS as usize {
+            return samples.iter().copied().map(point).collect();
         }
         let mut result = Vec::with_capacity(2 * COLUMNS as usize + 2);
-        for bucket in self
-            .0
-            .make_contiguous()
-            .chunk_by(|a, b| x(a.0) * COLUMNS / window == x(b.0) * COLUMNS / window)
+        for bucket in
+            samples.chunk_by(|a, b| x(a.0) * COLUMNS / window == x(b.0) * COLUMNS / window)
         {
             // Keep the temporal order of extrema. A gap takes precedence over
             // compression so an offline interval can never become a solid line.

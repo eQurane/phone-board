@@ -54,7 +54,7 @@ struct Rule {
 #[serde(deny_unknown_fields, default)]
 pub struct Settings {
     profile: Profile,
-    minutes: u64,
+    pub minutes: u64,
     hidden: Hidden,
     disconnected: bool,
     rules: BTreeMap<String, Rule>,
@@ -155,6 +155,7 @@ struct Plan {
     charts: BTreeSet<String>,
     disabled: BTreeSet<String>,
     window: u64,
+    retain_ms: u64,
     version: u64,
     display: bool,
 }
@@ -178,6 +179,7 @@ impl Plan {
             selected: layout.selected(),
             version: layout.version,
             window: cfg.minutes * 60000,
+            retain_ms: cfg.minutes * 60000,
             display,
             ..Default::default()
         };
@@ -360,12 +362,19 @@ pub fn run(app: App, quit: watch::Receiver<bool>, wake: Receiver<()>) {
             } else {
                 Screen::Disconnected
             };
-            grace.plan(s.panel_layout(), screen, *app.session.borrow(), clock())
+            let mut plan = grace.plan(s.panel_layout(), screen, *app.session.borrow(), clock());
+            if s.live.shown.is_some() {
+                let published = s.delivery.previous.as_ref().unwrap_or(&s.layout);
+                plan.retain_ms = plan.window.max(published.monitoring.minutes * 60_000);
+                plan.sample_keys
+                    .extend(published.selected().iter().map(|k| sampling_key(k)));
+            }
+            plan
         };
         let active = plan.active.keys().cloned().collect::<BTreeSet<_>>();
         let now = clock();
         for h in store.history.values_mut() {
-            h.trim(now, plan.window);
+            h.trim(now, plan.retain_ms);
         }
         let due = schedule.due(&plan, now);
         let changed = active != previous;

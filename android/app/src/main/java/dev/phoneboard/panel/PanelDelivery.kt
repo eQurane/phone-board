@@ -39,15 +39,18 @@ internal class PanelDelivery(
     // Only the WSS worker processes visibility and authorizations to present.
     private var committed: PanelLayout? = null
     private var failedPromotion: Long? = null
+    private var presenting: Long? = null
 
     fun present(version: Long) {
+        presenting = version
         if (failedPromotion == version) failedPromotion = null
     }
 
     fun visible(layout: PanelLayout, request: String) {
         val version = layout.version
         if (closed || failedPromotion == version) return
-        if (committed?.version == version) return send(request)
+        if (committed?.version == version && presenting != version) return send(request)
+        if (presenting == version) presenting = null
         try {
             storage { copies.promote(layout) }
         } catch (error: Exception) {
@@ -62,13 +65,14 @@ internal class PanelDelivery(
     }
 
     fun offer(event: JSONObject) {
-        if (closed || event.optLong("version") < (target?.optLong("version") ?: 1L)) return
+        if (closed || event.optLong("version").olderThan(target?.optLong("version") ?: 1L)) return
         target = event
         downloads.execute { receive(event, 0) }
     }
 
     fun discard(version: Long) {
-        if (closed || version >= (target?.optLong("version") ?: return)) return
+        val wanted = target?.optLong("version") ?: return
+        if (closed || version == wanted || wanted.olderThan(version)) return
         downloads.execute {
             if (closed || !copies.discard(version)) return@execute
             // A fast space check may have run before WebView cancelled its
@@ -104,7 +108,7 @@ internal class PanelDelivery(
             if (!current()) return
             val layout = result.layout ?: throw DeliveryFailure(if (result.code == 426) "incompatible" else "network")
             ready(layout)
-            if (result.applied) resume(version, event.getString("sha256"))
+            if (result.applied && committed == null && !event.optBoolean("returning")) resume(version, event.getString("sha256"))
             else send("""{"type":"saved","version":$version}""")
         } catch (error: Exception) {
             if (!current()) return

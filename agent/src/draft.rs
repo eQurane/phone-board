@@ -167,6 +167,7 @@ impl Editors {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum Command {
+    Preview(crate::live::Request),
     Take,
     Save {
         generation: u64,
@@ -178,8 +179,13 @@ enum Command {
 // The socket identifies the tab. A fresh generation also fences delayed writes
 // if ownership moves away and back to that same tab.
 impl Editors {
-    fn command(&mut self, db: &Connection, id: u64, text: &str) -> Option<Value> {
-        match serde_json::from_str(text) {
+    fn command(
+        &mut self,
+        db: &Connection,
+        id: u64,
+        command: Result<Command, serde_json::Error>,
+    ) -> Option<Value> {
+        match command {
             Ok(Command::Take) => {
                 if self.owner.is_none() {
                     self.assign(Some(id));
@@ -228,8 +234,17 @@ async fn session(app: App, mut socket: WebSocket) {
     let (id, mut changes) = app.data.lock().await.editors.join();
     changes.mark_changed();
     let mut generation = None;
+    let mut ping = tokio::time::interval(Duration::from_secs(8));
+    let mut pong = std::time::Instant::now();
     loop {
         let response = tokio::select! {
+            _ = ping.tick() => {
+                if pong.elapsed() > Duration::from_secs(25)
+                    || !matches!(timeout(Duration::from_secs(3),socket.send(Message::Ping(Default::default()))).await,Ok(Ok(()))) {
+                    break;
+                }
+                continue
+            }
             _ = changes.changed() => {
                 let s = app.data.lock().await;
                 changes.borrow_and_update();
@@ -248,18 +263,38 @@ async fn session(app: App, mut socket: WebSocket) {
             message = socket.recv() => match message {
                 Some(Ok(Message::Text(text))) => {
                     let mut s = app.data.lock().await;
-                    let crate::Data { editors, db, .. } = &mut *s;
-                    editors.command(db,id,&text)
+                    match serde_json::from_str(&text) {
+                        Ok(Command::Preview(request)) => Some(if s.editors.owner == Some(id)
+                            && s.editors.generation == request.generation {
+                            crate::live::edit(&app, &mut s, request)
+                        } else { json!({"type":"preview","error":"Редактирование в другой вкладке"}) }),
+                        command => {
+                            let crate::Data { editors, db, live, layout, .. } = &mut *s;
+                            let before = editors.owner;
+                            let result = editors.command(db,id,command);
+                            if before != editors.owner { live.finish(&app, layout.version); }
+                            result
+                        }
+                    }
                 }
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                Some(Ok(Message::Pong(_))) => { pong = std::time::Instant::now(); continue },
+                Some(Ok(Message::Ping(_))) => continue,
                 _ => break,
             }
         };
         if let Some(value) = response {
-            if !send(&mut socket, value).await {
+            if !matches!(
+                timeout(Duration::from_secs(5), send(&mut socket, value)).await,
+                Ok(true)
+            ) {
                 break;
             }
         }
     }
-    app.data.lock().await.editors.leave(id);
+    let mut s = app.data.lock().await;
+    if s.editors.owner == Some(id) {
+        let version = s.layout.version;
+        s.live.finish(&app, version);
+    }
+    s.editors.leave(id);
 }

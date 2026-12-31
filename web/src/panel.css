@@ -1,4 +1,9 @@
 .panel-screen { height: 100vh; height: 100dvh; display: grid; }
+.live-badge {
+  position: fixed; z-index: 100; border-radius: 20px; padding: 9px 14px;
+  border: 1px solid #ffffff66; background: #a61d40cb; color: white;
+  font: 700 13px system-ui; letter-spacing: .06em; box-shadow: 0 2px 8px #0004;
+}
 .panel-screen button { touch-action: manipulation; }
 .panel-screen.read-only { grid-template-rows: auto minmax(0, 1fr); }
 .panel-screen.read-only [role="status"] { padding: 6px 12px; background: #493816; color: #ffe9ac; font-size: 13px; }

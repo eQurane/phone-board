@@ -4,6 +4,10 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
+// Protocol 9 keeps temporary versions disjoint from publication numbers.
+internal val Long.isLive: Boolean get() = this >= (1L shl 52)
+internal fun Long.olderThan(other: Long) = isLive == other.isLive && this < other
+
 internal data class PanelLayout(val version: Long, val json: JSONObject, val resources: Set<String> = emptySet()) {
     fun firstPageCards(landscape: Boolean): JSONArray {
         val orientation = if (landscape) "landscape" else "portrait"

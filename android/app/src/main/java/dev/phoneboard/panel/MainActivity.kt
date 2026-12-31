@@ -62,7 +62,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
         setContentView(root)
         updateView()
         panel.load()
-        connection = PanelConnection(store, this)
+        connection = PanelConnection(store, this, panel.hasBridge)
         connection.start()
     }
 
@@ -87,7 +87,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
 
     override fun layoutTarget(version: Long) {
         if (status != PanelStatus.Connected) return
-        if (version > (latestLayout?.version ?: 0L)) latestLayout = displayedLayout
+        if (version != latestLayout?.version) latestLayout = displayedLayout
         if (foreground) panel.send("""{"type":"target","version":$version}""")
     }
 
@@ -223,7 +223,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
                 request.optBoolean("visible")) {
                 val layout = connection.displayedLayout() ?: return
                 displayedLayout = layout
-                if ((latestLayout?.version ?: 0L) < layout.version) latestLayout = layout
+                if (latestLayout == null || latestLayout!!.version.olderThan(layout.version)) latestLayout = layout
                 applyOrientation(layout)
             }
         }

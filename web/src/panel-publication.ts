@@ -1,5 +1,8 @@
 import type { Layout } from './model';
 
+// Protocol 9 reserves the upper half of safe integers for temporary snapshots.
+export const isLive = (version: number) => version >= 2 ** 52;
+
 function afterInputFrame(callback: () => void) {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   const frame = requestAnimationFrame(() => {
@@ -26,8 +29,9 @@ export function panelPublication(apply: (layout: Layout) => void, busy: () => bo
   return {
     target(version: number) {
       // The newest snapshot may still be downloading when the gesture ends.
+      if (isLive(latestVersion) !== isLive(version)) latestVersion = 0;
       latestVersion = Math.max(latestVersion, version - 1);
-      if (pending && pending.version < version) {
+      if (pending && (pending.version < version || isLive(pending.version) !== isLive(version))) {
         const discarded = pending.version;
         pending = undefined;
         return discarded;

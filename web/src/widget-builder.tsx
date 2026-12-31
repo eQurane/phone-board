@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { BuilderPreview } from './live-preview';
 import type { DraftControls, WidgetDraft } from './editor-draft';
 import type { MetricDescriptor, Metrics, Monitoring } from './model';
 import { isContainer, kinds, parameters, validWidget, type Kind, type Layer, type Widget } from './widgets';
@@ -40,6 +41,7 @@ export function WidgetBuilder({ draft, setDraft, autosave, catalog, metrics, mon
   catalog: MetricDescriptor[]; metrics: Metrics | null; monitoring?: Monitoring;
   folders: string[]; count: number; busy: boolean; onSave: (widget: Widget) => void; onBack: () => void;
 }) {
+  const previewControls = useContext(BuilderPreview);
   const [session, setSession] = useState(() => startSession(draft.current));
   const { widget, ids, past, future } = session;
   const [left, toggleLeft] = useState(true);
@@ -134,6 +136,7 @@ export function WidgetBuilder({ draft, setDraft, autosave, catalog, metrics, mon
       <button className="icon-button" title="Отменить (Ctrl+Z)" disabled={!past.length} onClick={() => travel('undo')}>↶</button>
       <button className="icon-button" title="Повторить (Ctrl+Y)" disabled={!future.length} onClick={() => travel('redo')}>↷</button>
       <span className="widget-spacer" />
+      {previewControls}
       <span>{autosave.status}</span>
       {autosave.error && <span role="alert">{autosave.error}</span>}
       <span>{valid ? 'Затронуто карточек · ' + count : 'Проверьте название, размеры, источники и файлы'}</span>

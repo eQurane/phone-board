@@ -52,6 +52,12 @@
 .workspace-heading p { margin: 8px 0 0; color: var(--muted); font-size: 14px; }
 .agent-status { display: flex; align-items: center; gap: 8px; white-space: nowrap; color: var(--muted); font-size: 12px; padding-bottom: 2px; }
 .workspace-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; }
+.live-controls, .live-controls label { display: flex; align-items: center; gap: 7px; }
+.live-controls { flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+.live-controls .button { border-color: #468a78; color: #87e9c7; }
+.live-controls .button[aria-pressed=true] { color: white; background: #a61d40; border-color: #ef728a; }
+.live-controls [role=alert] { color: #ff9caa; }
+.live-controls input[type=color] { width: 36px; }
 .header-actions[inert] { opacity: .55; }
 .workspace[inert] { user-select: none; }
 .widget-toolbar [role="alert"] { color: #f1b9bb; }

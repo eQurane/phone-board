@@ -82,7 +82,7 @@ export type Dashboard = {
   transition?: DashboardTransition;
 };
 type OrientedDashboards = { dashboards: Record<ViewOrientation, Dashboard> };
-export type Layout = OrientedDashboards & { version: number; orientation?: Orientation; monitoring?: Monitoring };
+export type Layout = OrientedDashboards & { version: number; livePage?: string; orientation?: Orientation; monitoring?: Monitoring };
 export type MetricDescriptor = {
   id: Metric; label: string; group: string; color: string; bar: boolean;
   quickAdd?: boolean;
@@ -120,6 +120,7 @@ export type MediaState = { player: MediaPlayer | null; mixer: { master: MixerCha
 export type MediaAction = 'play' | 'pause' | 'previous' | 'next' | 'seek' | 'volume' | 'mute';
 export type MediaCommand = { action: MediaAction | 'volumeUp' | 'volumeDown' | 'unmute'; target: string; value?: number; button?: string };
 export type PanelRequest =
+  | { type: 'endPreview'; version: number }
   | { type: 'discard'; version: number }
   | ({ type: 'discordCommand'; id: number; version: number; card: string } & DiscordPanelCommand)
   | ({ type: 'command'; id: number; version: number; card:string } & MediaCommand)
@@ -146,7 +147,9 @@ export type AgentState = {
   };
   catalog?: MetricDescriptor[];
   panelProtocol?: number | null;
+  panelMinutes?: number;
   panelSession?: number | null;
+  live?: { supported: boolean; run: number | null; applying: boolean; returning: boolean; failed: boolean };
   panelVisible?: boolean | null;
   panelPages?: Record<ViewOrientation, string[]> | null;
   screen?: PanelScreen | null;

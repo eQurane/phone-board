@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Draft, Layout, ViewOrientation } from './model';
 import type { Widget } from './widgets';
 
@@ -6,8 +6,10 @@ export type PageSelection = Partial<Record<ViewOrientation, string>>;
 export type WidgetDraft = { initial: Widget; current: Widget };
 export type Workspace = { layout: Layout; view: ViewOrientation; pages: PageSelection; widget?: WidgetDraft };
 type Snapshot = { draft: Workspace; savedAt: number };
+export type PreviewRequest = { session: number; run?: number; layout?: Layout; page?: string };
 type Reply = { type: 'open'; published: Layout; saved: Snapshot | null; generation: number | null; transfer: number | null; error: string | null }
   | { type: 'request'; transfer: number | null }
+  | { type: 'preview'; error?: string }
   | { type: 'busy' }
   | { type: 'saved'; savedAt: number | null };
 
@@ -16,10 +18,11 @@ export function useEditorDraft(token: string, draft: Draft | null, view: ViewOri
   setGeneration: (value?: number) => void, busy: boolean) {
   const [savedAt, setSavedAt] = useState<number>();
   const [error, setError] = useState('');
+  const [previewError, setPreviewError] = useState('');
   const [owner, setOwner] = useState(false);
   const [disconnected, setDisconnected] = useState(false);
   const [transfer, setTransfer] = useState<number | null>(null);
-  const channel = useRef<{ update(data: Workspace): void; take(): void; flush(id?: number): void }>(undefined);
+  const channel = useRef<{ preview(request: PreviewRequest): void; update(data: Workspace): void; take(): void; flush(id?: number): void }>(undefined);
   useEffect(() => {
     if (!token) return;
     const socket = new WebSocket('/api/draft');
@@ -37,6 +40,11 @@ export function useEditorDraft(token: string, draft: Draft | null, view: ViewOri
       pending = false;
     }
     channel.current = {
+      preview(request) {
+        if (generation && socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({type:'preview',generation,...request}));
+        }
+      },
       update(data) {
         if (!generation) return;
         pending = !!current;
@@ -52,7 +60,10 @@ export function useEditorDraft(token: string, draft: Draft | null, view: ViewOri
     socket.onopen = () => socket.send(token);
     socket.onmessage = event => {
       const reply: Reply = JSON.parse(event.data);
-      if (reply.type === 'open') {
+      if (reply.type === 'preview') {
+        setPreviewError(reply.error ?? '');
+      } else if (reply.type === 'open') {
+        setPreviewError('');
         generation = reply.generation;
         setGeneration(generation ?? undefined);
         setOwner(!!generation);
@@ -106,7 +117,8 @@ export function useEditorDraft(token: string, draft: Draft | null, view: ViewOri
     if (owner && transfer && !busy) channel.current?.flush(transfer);
   }, [owner, transfer, busy]);
   const time = savedAt && new Date(savedAt).toLocaleTimeString('ru-RU', {hour:'2-digit',minute:'2-digit'});
-  return { status: time ? 'Сохранён в ' + time : '', error, owner, disconnected, transferring: !!transfer,
+  const preview = useCallback((request: PreviewRequest) => channel.current?.preview(request), []);
+  return { preview, previewError, status: time ? 'Сохранён в ' + time : '', error, owner, disconnected, transferring: !!transfer,
     take: () => channel.current?.take(),
     // Run after React commits the pointer/drop event and the builder reports its new widget.
     afterDrag: () => queueMicrotask(() => channel.current?.flush()) };

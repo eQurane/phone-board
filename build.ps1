@@ -40,6 +40,7 @@ if (!$SkipTests) {
     cargo test --locked --release --target $target @options
     node tests/smoke.mjs
     node tests/smoke.mjs --delivery
+    node tests/smoke.mjs --live
 }
 $out = 'out\0.8'
 New-Item -ItemType Directory -Path $out -Force | Out-Null

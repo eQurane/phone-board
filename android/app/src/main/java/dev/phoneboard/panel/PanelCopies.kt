@@ -53,6 +53,7 @@ internal class PanelCopies(
     // queued. Each verified publication keeps its own atomic promotion source.
     private fun staged(version: Long) = File(directory, "layout.next.$version")
     private var latest: PanelLayout? = null
+    @Volatile private var preview: PanelLayout? = null
     @Volatile private var applied: PanelLayout? = null
     // WebView can be finishing a gesture or have a visibility callback in flight.
     private val presented = ConcurrentHashMap<Long, PanelLayout>()
@@ -60,7 +61,10 @@ internal class PanelCopies(
     fun presenting(layout: PanelLayout) { presented[layout.version] = layout }
     fun presented(version: Long) = presented[version]
     fun discard(version: Long) = presented.remove(version) != null
-    fun disconnected() = presented.clear()
+    fun disconnected() {
+        preview = null
+        presented.clear()
+    }
 
     private fun removeStagedExcept(keep: Set<Long>) {
         for (file in directory.listFiles().orEmpty()) {
@@ -104,6 +108,10 @@ internal class PanelCopies(
     }
 
     fun save(layout: PanelLayout, bytes: ByteArray, source: CopySource) {
+        if (layout.version.isLive) {
+            latest = layout
+            return
+        }
         if (source == CopySource.DOWNLOADED) writeVerified(staged(layout.version), bytes)
         if (source == CopySource.APPLIED) {
             applied = layout
@@ -115,21 +123,30 @@ internal class PanelCopies(
     }
 
     fun promote(layout: PanelLayout) {
+        if (layout.version.isLive) {
+            preview = layout
+            return
+        }
         if (applied?.version != layout.version) {
             Files.move(staged(layout.version).toPath(), working.toPath(), ATOMIC_MOVE)
             applied = layout
         }
+        preview = null
     }
 
     fun collect(resources: PanelResources) {
         val layout = applied ?: return
         legacy.delete()
-        presented.keys.removeAll { it <= layout.version }
+        val live = preview
+        presented.keys.removeAll {
+            if (it.isLive) live == null && latest?.version?.isLive != true || live != null && it <= live.version
+            else it <= layout.version
+        }
         retain(latest?.takeIf { it.version > layout.version }, resources)
     }
 
     private fun retain(target: PanelLayout?, resources: PanelResources) {
-        val keep = presented.values.toList() + listOfNotNull(target, applied)
+        val keep = presented.values.toList() + listOfNotNull(target, applied, preview)
         removeStagedExcept(keep.mapTo(mutableSetOf()) { it.version })
         resources.retain(keep.flatMapTo(mutableSetOf()) { it.resources })
     }
@@ -139,6 +156,7 @@ internal class PanelCopies(
         working.delete()
         removeStagedExcept(emptySet())
         presented.clear()
+        preview = null
         latest = null
         applied = null
     }

@@ -23,7 +23,7 @@ internal sealed interface PanelStatus {
     data object Connected : PanelStatus
 }
 
-internal class PanelConnection(private val store: PanelStore, private val listener: Listener) {
+internal class PanelConnection(private val store: PanelStore, private val listener: Listener, private val supportsLive: Boolean) {
     interface Listener {
         fun statusChanged(status: PanelStatus)
         fun layoutTarget(version: Long)
@@ -108,6 +108,11 @@ internal class PanelConnection(private val store: PanelStore, private val listen
 
     fun sendBridgeRequest(message: JSONObject): Boolean {
         val session = events?.takeIf { !stopped && it.isOpen } ?: return false
+        if (message.optString("type") == "endPreview") {
+            val version = session.shown?.version ?: return false
+            if (!version.isLive || version != message.optLong("version")) return false
+            return sendPanelRequest("""{"type":"endPreview","version":$version}""")
+        }
         if (message.optString("type") == "discard") {
             val version = message.optLong("version")
             if (version > 0 && version != session.shown?.version) session.delivery.discard(version)
@@ -130,7 +135,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
 
     fun visible(version: Long, request: String): Boolean {
         val session = events?.takeIf { !stopped && it.isOpen } ?: return false
-        if (version < (session.shown?.version ?: 0L)) return false
+        if (version.olderThan(session.shown?.version ?: 0L)) return false
         val layout = session.shown?.takeIf { it.version == version }
             ?: store.copies.presented(version) ?: return false
         if (session.shown !== layout) {
@@ -276,7 +281,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
                     }
                 }
             }
-        })
+        }, supportsLive)
         session.socket = socket
         if (stopped) socket.cancel()
     }
@@ -289,7 +294,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
             }
             "layout" -> {
                 val version = event.optLong("version", -1)
-                if (version <= 0 || version < session.wanted) return
+                if (version <= 0 || version.olderThan(session.wanted)) return
                 session.wanted = version
                 deliver {
                     if (events === session && session.isOpen) layoutTarget(version)

@@ -93,6 +93,7 @@ pub fn phone(app: App) -> Router {
     Router::new()
         .route("/pair", post(pair))
         .route("/layout", get(layout))
+        .route("/live/{version}", get(live_layout))
         .route("/resources/{id}", get(panel_resource))
         .route("/events", get(events))
         .layer(DefaultBodyLimit::max(2048))
@@ -181,7 +182,7 @@ async fn state(State(app): State<App>, uri: Uri) -> Json<Value> {
                 "portrait":panel.portrait.pages.iter().map(|p|&p.id).collect::<Vec<_>>(),
                 "landscape":panel.landscape.pages.iter().map(|p|&p.id).collect::<Vec<_>>()
             })),
-            "delivery":s.delivery,"migrationNotice":s.migration_notice,"upgradeRequired":s.upgrade_required(),
+            "live":s.live,"panelMinutes":s.panel_layout().monitoring.minutes,"delivery":s.delivery,"migrationNotice":s.migration_notice,"upgradeRequired":s.upgrade_required(),
             "panelProtocol":s.connected.then_some(PANEL_PROTOCOL),"panelVisible":s.viewport.as_ref().map(|v|v.visible),"screen":s.screen,
             "panelSession":s.connected.then(|| *app.session.borrow()),
             "discord":s.discord.panel(),
@@ -350,7 +351,7 @@ async fn publish(
     headers: HeaderMap,
     Json(mut layout): Json<Layout>,
 ) -> Reply {
-    if !layout.valid() {
+    if !layout.valid() || layout.version >= crate::live::FIRST_VERSION - 1 {
         return Err((StatusCode::BAD_REQUEST, "Некорректный макет"));
     }
     let mut s = editing(&app, &headers).await?;
@@ -384,6 +385,10 @@ async fn publish(
     let _ = resources::collect(&s.db, &app.resources);
     let old = std::mem::replace(&mut s.layout, layout);
     s.delivery.publish(old);
+    if s.live.run.is_some() {
+        s.live.applying = true;
+        s.live.target = None;
+    }
     if s.delivery.previous.is_none() {
         reset_readings(&app, &mut s);
     }
@@ -559,6 +564,7 @@ async fn revoke(State(app): State<App>) -> Reply {
     s.delivery = Default::default();
     s.pending = None;
     s.connected = false;
+    s.live = Default::default();
     s.incompatible_panel = None;
     s.page_commands = None;
     s.viewport = None;
@@ -606,7 +612,13 @@ async fn panel_resource(
     {
         let mut s = app.data.lock().await;
         check_panel(&mut s, &hash, &headers)?;
-        if !s.layout.visible_resources().any(|key| key == id) {
+        if !s.layout.visible_resources().any(|key| key == id)
+            && !s
+                .live
+                .target
+                .as_ref()
+                .is_some_and(|l| l.visible_resources().any(|key| key == id))
+        {
             return Err(MISSING);
         }
     }
@@ -621,6 +633,29 @@ async fn panel_resource(
         return Ok([(header::CONTENT_LENGTH, file.len().to_string())].into_response());
     }
     resource(&app, &id).await
+}
+
+async fn live_layout(
+    State(app): State<App>,
+    headers: HeaderMap,
+    axum::extract::Path(version): axum::extract::Path<u64>,
+) -> Result<impl IntoResponse, Error> {
+    let hash = phone_hash(&headers)?;
+    let mut s = app.data.lock().await;
+    check_panel(&mut s, &hash, &headers)?;
+    let layout = s
+        .live
+        .target
+        .as_ref()
+        .filter(|l| l.version == version)
+        .ok_or(MISSING)?;
+    Ok((
+        [
+            ("cache-control", "no-store".to_string()),
+            (PROTOCOL_HEADER, PANEL_PROTOCOL.to_string()),
+        ],
+        Json(json!(layout)),
+    ))
 }
 
 async fn layout(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoResponse, Error> {
@@ -650,10 +685,11 @@ async fn events(
     let mut s = app.data.lock().await;
     check_panel(&mut s, &hash, &headers)?;
     drop(s);
+    let supports_live = headers.get("x-phoneboard-live").is_some_and(|v| v == "1");
     Ok(ws
         .max_message_size(4096)
         .max_frame_size(4096)
-        .on_upgrade(move |socket| stream(app.clone(), hash, socket)))
+        .on_upgrade(move |socket| stream(app.clone(), hash, socket, supports_live)))
 }
 fn reading(m: Option<Metrics>, version: Option<u64>) -> Option<Message> {
     m.map(|metrics| {
@@ -704,7 +740,23 @@ fn resume_panel(s: &mut Data, version: u64, digest: &str) -> Option<Message> {
 async fn revision(app: &App, version: &mut tokio::sync::watch::Receiver<u64>) -> Message {
     let s = app.data.lock().await;
     version.borrow_and_update();
+    if let Some(target) = &s.live.target {
+        return Message::Text(
+            json!({"type":"layout","version":target.version,"sha256":layout_digest(target),
+            "live":true,"page":s.live.page})
+            .to_string()
+            .into(),
+        );
+    }
     let digest = layout_digest(&s.layout);
+    if s.live.returning {
+        return Message::Text(
+            json!({"type":"layout","version":s.layout.version,"sha256":digest,
+            "returning":true})
+            .to_string()
+            .into(),
+        );
+    }
     Message::Text(
         json!({"type":"layout","version":s.layout.version,"sha256":digest})
             .to_string()
@@ -715,7 +767,7 @@ fn ack(id: u64, ok: bool) -> Message {
     Message::Text(json!({"type":"ack","id":id,"ok":ok}).to_string().into())
 }
 
-async fn stream(app: App, hash: String, mut socket: WebSocket) {
+async fn stream(app: App, hash: String, mut socket: WebSocket, supports_live: bool) {
     // Subscribe before waking the sampler: static sources only emit once.
     let mut metrics = app.metrics.subscribe();
     // Only this stream receives its commands. Reconnect starts with an empty channel.
@@ -727,6 +779,8 @@ async fn stream(app: App, hash: String, mut socket: WebSocket) {
         }
         app.session.send_modify(|n| *n += 1);
         s.connected = true;
+        s.live = Default::default();
+        s.live.supported = supports_live;
         s.delivery.new_session();
         s.incompatible_panel = None;
         s.page_commands = Some(page_commands);
@@ -748,6 +802,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket) {
     let mut previous = 0;
     let mut command_time = None;
     let mut ping = tokio::time::interval(Duration::from_secs(8));
+    let mut lock_check = tokio::time::interval(Duration::from_millis(500));
     let mut pong = Instant::now();
     let mut msg = Some(revision(&app, &mut version).await);
     loop {
@@ -763,6 +818,15 @@ async fn stream(app: App, hash: String, mut socket: WebSocket) {
         }
         msg = tokio::select! {
             _=generation.changed()=>break,
+            _=lock_check.tick()=>{
+                let mut s=app.data.lock().await;
+                if *generation.borrow()!=id {break}
+                if s.live.run.is_some() && !crate::desktop::unlocked() {
+                    let version=s.layout.version;
+                    s.live.finish(&app,version);
+                }
+                None
+            },
             _=version.changed()=>{
                 Some(revision(&app, &mut version).await)
             },
@@ -816,6 +880,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket) {
                             let mut s=app.data.lock().await;
                             if *generation.borrow()!=id {break}
                             if version==s.layout.version { s.delivery.fail(reason,retry); }
+                            else if s.live.accepts(version) { s.live.failed = retry == 0; }
                             None
                         }
                         Ok(Input::Resume{version:v,sha256})=>{
@@ -828,10 +893,21 @@ async fn stream(app: App, hash: String, mut socket: WebSocket) {
                                 restored
                             } else {None}
                         }
+                        Ok(Input::EndPreview{version})=>{
+                            let mut s=app.data.lock().await;
+                            if *generation.borrow()!=id {break}
+                            if s.live.shown.as_ref().is_some_and(|l| l.version==version) {
+                                let publication=s.layout.version;
+                                s.live.finish(&app,publication);
+                            }
+                            None
+                        }
                         Ok(Input::Saved{version:v})=>{
                             let mut s=app.data.lock().await;
                             if *generation.borrow()!=id {break}
-                            if v==s.layout.version && !s.delivery.ready {
+                            if s.live.prepare(v) {
+                                Some(present(v))
+                            } else if v==s.layout.version && (!s.delivery.ready || s.live.returning) {
                                 s.delivery.saved(v);
                                 first_report=false;
                                 Some(present(v))
@@ -842,18 +918,30 @@ async fn stream(app: App, hash: String, mut socket: WebSocket) {
                             if *generation.borrow()!=id {break}
                             let count=cards.len();
                             let ids=cards.into_iter().collect::<std::collections::BTreeSet<_>>();
-                            let current=s.delivery.ready && s.layout.version==shown;
+                            let preview=s.live.shown.as_ref().filter(|l|l.version==shown);
+                            let prepared=s.live.prepared.iter().position(|l|l.version==shown)
+                                .filter(|_|visible && committed && s.live.shown.as_ref().is_none_or(|l| shown>l.version));
+                            let leaving=s.live.run.is_some() && (s.live.applying || s.live.returning) && visible && committed;
+                            let current=s.delivery.ready && s.layout.version==shown && (s.live.shown.is_none() || leaving);
                             let crossing=visible && committed && s.delivery.in_flight(shown).is_some();
-                            let layout=if current {Some(&s.layout)}
+                            let layout=if let Some(index)=prepared {s.live.prepared.get(index)}
+                                else if preview.is_some() {preview}
+                                else if current {Some(&s.layout)}
                                 else if crossing {s.delivery.in_flight(shown)}
-                                else {s.delivery.previous.as_ref()};
+                                else {s.delivery.previous.as_ref().filter(|_|s.live.shown.is_none())};
                             if count==ids.len() && count<=MAX_VISIBLE_CARDS && layout.is_some_and(|layout|
                                 layout.version==shown &&
                                 ids.iter().all(|key|layout.all_cards().any(|c|c.id==*key && !c.is_navigation()))) {
-                                if crossing {
+                                if let Some(index)=prepared {
+                                    s.live.shown=Some(s.live.prepared.remove(index));
+                                    s.live.prepared.retain(|l|l.version>shown);
+                                    reset_readings(&app,&mut s);
+                                } else if crossing {
+                                    s.live.reset();
                                     s.delivery.commit_in_flight();
                                     reset_readings(&app,&mut s);
-                                } else if current && visible && !s.delivery.confirmed {
+                                } else if current && visible && (!s.delivery.confirmed || leaving) {
+                                    s.live.reset();
                                     s.delivery.applied(shown);
                                     reset_readings(&app,&mut s);
                                 }
@@ -884,11 +972,11 @@ async fn stream(app: App, hash: String, mut socket: WebSocket) {
                                 None
                             } else {Some(ack(serial,false))}
                         }
-                        Ok(input @ Input::Command{id:serial,..})=>{
+                        Ok(input @ Input::Command{id:serial,version,..})=>{
                             let now=Instant::now();
                             let fresh=serial>previous && serial<=9_007_199_254_740_991;
                             if fresh {previous=serial;}
-                            let permit=fresh && command_time.is_none_or(|t:Instant|t.elapsed()>=Duration::from_millis(30));
+                            let permit=fresh && visible_version==Some(version) && command_time.is_none_or(|t:Instant|t.elapsed()>=Duration::from_millis(30));
                             let request=MediaRequest{session:id,received:now,input,reply:reply.clone()};
                             if permit && app.controller.commands.try_send(request).is_ok(){
                                 command_time=Some(now);
@@ -905,6 +993,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket) {
     let mut s = app.data.lock().await;
     if *app.session.borrow() == id {
         s.connected = false;
+        s.live = Default::default();
         s.delivery.new_session();
         s.incompatible_panel = None;
         s.page_commands = None;

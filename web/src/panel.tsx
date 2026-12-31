@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { Dashboard, type ObserveMetric } from './dashboard';
 import { PagedDashboard, type PageTransition } from './paged-dashboard';
 import { firstPageOnly, panelPageSelection } from './panel-page-selection';
-import { panelPublication } from './panel-publication';
+import { isLive, panelPublication } from './panel-publication';
 import { type DiscordPanelCommand, type DiscordPanelState } from './discord';
 import { mediaCommands, type CommandError } from './media-commands';
 import { createPageRotation } from './page-rotation';
@@ -31,8 +31,9 @@ let snapshot: {
   layout: null, view: landscapeQuery.matches ? 'landscape' : 'portrait', metrics: null, media: null, discord: null, errors: new Map(), pending: new Set(),
 };
 const readOnly = !window.PhoneBoard;
-const { pageIds, remember, reconcile } = panelPageSelection(readOnly
-  ? () => ({ getItem: () => null, setItem: () => {} }) : undefined);
+const memoryOnly = () => ({ getItem: () => null, setItem: () => {} });
+const publishedPages = panelPageSelection(readOnly ? memoryOnly : undefined);
+let { pageIds, remember, reconcile } = publishedPages;
 const listeners = new Set<() => void>();
 
 function notify() {
@@ -108,9 +109,11 @@ function rotationActive() {
   return visibilityActive && document.visibilityState === 'visible';
 }
 
-const rotation = createPageRotation(id => {
+const makeRotation = () => createPageRotation(id => {
   if (rotationActive()) selectPage(id, 'rotation');
 });
+const publishedRotation = makeRotation();
+let rotation = publishedRotation;
 const publication = panelPublication(applyPublication, () => rotation.isInteracting() || pageTransition !== null);
 const interaction = observePageInteraction(window, active => {
   if (!active) publication.settle();
@@ -232,6 +235,18 @@ landscapeQuery.addEventListener('change', event => {
 function applyPublication(layout: Layout) {
   const sameVersion = snapshot.layout?.version === layout.version;
   const previous = snapshot.layout ? cardsForView(snapshot.layout, snapshot.view, pageIds[snapshot.view]) : [];
+  const live = isLive(layout.version);
+  if (live !== isLive(snapshot.layout?.version ?? 0)) {
+    rotation.update(snapshot.layout?.dashboards[snapshot.view], pageIds[snapshot.view], false, snapshot.view);
+    rotation = live ? makeRotation() : publishedRotation;
+    ({ pageIds, remember, reconcile } = live ? panelPageSelection(memoryOnly) : publishedPages);
+  }
+  if (live && layout.livePage && layout.livePage !== snapshot.layout?.livePage) {
+    const id = layout.livePage;
+    for (const view of ['portrait', 'landscape'] as const) {
+      if (layout.dashboards[view].pages.some(p => p.id === id)) remember(view, id);
+    }
+  }
   rotation.reconcilePinnedPages(layout.dashboards);
   reconcile(layout);
   const feedback = keepCommandFeedback(previous, cardsForView(layout, snapshot.view, pageIds[snapshot.view]), !sameVersion);
@@ -352,7 +367,10 @@ function Panel() {
     </main>;
   }
   return <main className="panel-screen">
-    {layout && dashboard && <PagedDashboard key={view} pages={dashboard.pages} pageId={pageForView(layout, view, pageId).id}
+    {layout && isLive(layout.version) && <button className="live-badge" aria-label="Завершить Live Preview"
+      style={{ top: (screen?.safeInsets.top ?? 0) + 8, right: (screen?.safeInsets.right ?? 0) + 8 }}
+      onClick={() => post({ type:'endPreview', version:layout.version })}>● LIVE ×</button>}
+    {layout && dashboard && <PagedDashboard key={view + isLive(layout.version)} pages={dashboard.pages} pageId={pageForView(layout, view, pageId).id}
       onPageSelect={id => selectPage(id)} pinned={pinned} navigation={dashboard.navigation} transition={dashboard.transition}
       remainingRotationMs={dashboard.rotation?.enabled ? rotation.remainingMs : undefined}
       transitionDirection={transitionDirection} onTransitionChange={reportTransition}

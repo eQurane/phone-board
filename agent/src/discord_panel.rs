@@ -73,7 +73,7 @@ fn permits(card: &Card, cmd: &PanelCommand) -> bool {
 }
 
 pub fn allowed(app: &App, data: &Data, cmd: &PanelCommand) -> bool {
-    data.streaming()
+    data.controls_allowed()
         && data.paired.is_some()
         && cmd.session == *app.session.borrow()
         && cmd.version == data.panel_layout().version

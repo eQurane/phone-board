@@ -117,8 +117,12 @@ internal class PanelTransport(
         progress: (JSONObject) -> Unit = {},
     ): LayoutResponse {
         val hash = announcement?.getString("sha256")
-        val cached = if (hash == null) null else storage { copies?.cached(announcement.getLong("version"), hash) }
-        val bytes = cached?.bytes ?: client.newCall(authorized("https://$HOST:$port/layout").build())
+        val version = announcement?.getLong("version")
+        val live = version?.isLive == true
+        if (live != (announcement?.optBoolean("live") == true)) throw DeliveryFailure("incompatible")
+        val path = if (live) "live/$version" else "layout"
+        val cached = if (hash == null || live) null else storage { copies?.cached(announcement.getLong("version"), hash) }
+        val bytes = cached?.bytes ?: client.newCall(authorized("https://$HOST:$port/$path").build())
             .execute().use { response ->
                 if (response.code != 200) return LayoutResponse(response.code)
                 if (response.header(PROTOCOL_HEADER) != PANEL_PROTOCOL.toString()) return LayoutResponse(426)
@@ -166,6 +170,7 @@ internal class PanelTransport(
         }
         val origin = cached?.source ?: CopySource.DOWNLOADED
         storage { copies?.save(layout, bytes, origin) }
+        if (live) layout.json.put("livePage", announcement?.opt("page") as? String)
         resources.expose(layout.resources)
         return LayoutResponse(200, layout, origin == CopySource.APPLIED)
     }
@@ -178,8 +183,9 @@ internal class PanelTransport(
         })
     }
 
-    fun openEvents(listener: WebSocketListener): WebSocket =
-        client.newWebSocket(authorized("wss://$HOST:$port/events").build(), listener)
+    fun openEvents(listener: WebSocketListener, supportsLive: Boolean = true): WebSocket =
+        client.newWebSocket(authorized("wss://$HOST:$port/events")
+            .header("X-PhoneBoard-Live", if (supportsLive) "1" else "0").build(), listener)
 
     fun close() {
         client.dispatcher.cancelAll()

@@ -1,3 +1,4 @@
+import { BuilderPreview, useLivePreview } from './live-preview';
 import { DeliveryStatus } from './delivery-status';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -91,9 +92,9 @@ function Editor() {
   }, [readOnly]);
   const [interactivePreview, setInteractivePreview] = useState<{ draft: Draft; view: ViewOrientation; pageId: string }>();
   const previewing = !!interactivePreview;
-  // The agent scales every live series to the published window, even while editing a different one.
+  // Series use the window of the snapshot actually shown on the phone.
   const draftMonitoring = (interactivePreview?.draft ?? draft)?.monitoring ?? defaultMonitoring;
-  const liveMinutes = agent?.layout.monitoring?.minutes ?? defaultMonitoring.minutes;
+  const liveMinutes = agent?.panelMinutes ?? agent?.layout.monitoring?.minutes ?? defaultMonitoring.minutes;
   const previewMonitoring = useMemo(() => ({ ...draftMonitoring, minutes: liveMinutes }), [draftMonitoring, liveMinutes]);
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
   const [picker, setPicker] = useState<{ mode: 'add' | 'library' | 'history' } | { mode: 'change'; cardId: string }>();
@@ -167,6 +168,8 @@ function Editor() {
   const previewDiscord = connected ? agent?.discord : undefined;
   const demo = hasDiscord && (sample ?? previewDiscord?.status !== 'connected');
   const phoneOnline = connected && agent?.connected;
+  const liveControls = useLivePreview(connected ? agent : null, draft, view, pageId, widgetDraft?.current,
+    readOnly || publishing || previewing, autosave.preview, autosave.previewError);
   const phoneScreen = phoneOnline ? agent?.screen : null;
   const upgradeRequired = connected && agent?.upgradeRequired;
   const dirty = !!draft && isDirty(draft);
@@ -333,7 +336,7 @@ function Editor() {
   }
 
   function canOpenOnPhone(id: string): boolean {
-    return !previewing && !!agent && phoneScreen?.orientation === view && agent.panelVisible === true && agent.panelSession != null
+    return !agent?.live?.run && !previewing && !!agent && phoneScreen?.orientation === view && agent.panelVisible === true && agent.panelSession != null
       && (agent.panelProtocol ?? 0) >= panelProtocol && agent.panelPages?.[view].includes(id) === true;
   }
 
@@ -416,6 +419,7 @@ function Editor() {
           {autosave.error && <div className="notice error-notice" role="alert">{autosave.error}</div>}
         </div>
         <div className="workspace-actions">
+          {!widgetDraft && liveControls}
           {autosave.owner && <button className="button" disabled={!dirty || readOnly || publishing || previewing}
             onClick={() => {
               if (confirm('Вернуть макет к последней публикации? Обе библиотеки сохранятся.')) {
@@ -606,6 +610,7 @@ function Editor() {
       onCopy={confirmCopyPage} onClose={() => setCopyPageId(undefined)} />}
     {draft && (picker?.mode === 'add' || picker?.mode === 'library') && <WidgetContext.Provider
       value={{media:connected ? agent?.media : null, discord:previewDiscord}}>
+      <BuilderPreview.Provider value={liveControls}>
       <WidgetLibrary client={client} history={history} monitoring={previewMonitoring}
       editing={widgetDraft} setEditing={setWidgetDraft} autosave={autosave}
       busy={libraryBusy} setBusy={setLibraryBusy}
@@ -617,6 +622,7 @@ function Editor() {
       }}
       catalog={catalog} ready={[navigationOption, ...quickAdd]} metrics={agent?.metrics ?? null} adding={picker.mode === 'add'}
       commit={commit} onAdd={widget => addCard(widgetCard(adaptWidgetLinks(widget,pages)))} onChoose={chooseMetric} onClose={() => setPicker(undefined)} />
+      </BuilderPreview.Provider>
     </WidgetContext.Provider>}
     {picker?.mode === 'history' && <Publications client={client} commit={commit} busy={libraryBusy} setBusy={setLibraryBusy}
       onClose={() => setPicker(undefined)} />}

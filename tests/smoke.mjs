@@ -231,7 +231,7 @@ async function delivery(){
   const samples=[];
   async function connect(){
     socket=new WebSocket(endpoint.replace('https:', 'wss:')+'/events',{
-      headers:{...auth(credential),'X-PhoneBoard-Protocol':'9'},ca:leaf.pem
+      headers:{...auth(credential),'X-PhoneBoard-Protocol':'9','X-PhoneBoard-Live':'1'},ca:leaf.pem
     });
     socket.on('message',data=>samples.push(JSON.parse(data)));
     await once(socket,'open');
@@ -246,6 +246,57 @@ async function delivery(){
   assert.equal((await state()).applied,null);
   visibility(1,cardsFrom(initial));
   await until(async()=> (await state()).applied===1);
+  if (process.argv.includes('--live')) {
+    const tab=new WebSocket(editor.replace('http:', 'ws:')+'/api/draft',{origin:editor});
+    const answers=[];
+    tab.on('message',data=>answers.push(JSON.parse(data)));
+    try {
+      await once(tab,'open');
+      tab.send(token);
+      await until(()=>answers.length);
+      const generation=answers.shift().generation;
+      const session=(await admin('state')).panelSession;
+      const layout=wire(1,[{...cardsFrom(initial)[0],label:'LIVE',metric:'ram'}]);
+      const preview={type:'preview',generation,session,layout,page:'portrait'};
+      tab.send(JSON.stringify(preview));
+      await until(()=>answers.length);
+      assert.equal(answers[0].type,'preview');
+      const run=answers.shift().run;
+      assert.ok(run);
+      await until(()=>samples.some(s=>s.type==='layout' && s.version===run));
+      const live=await mobile('/live/'+run);
+      assert.equal(cardsFrom(live)[0].label,'LIVE');
+      assert.deepEqual(await mobile('/layout'),initial);
+      assert.equal((await admin('history')).length,1);
+      const commit=(version,cards)=>send({type:'visibility',version,cards,visible:true,committed:true});
+      send({type:'saved',version:run});
+      await until(()=>samples.some(s=>s.type==='present'&&s.version===run),20);
+      assert.deepEqual((await admin('state')).panelPages.portrait,initial.dashboards.portrait.pages.map(p=>p.id));
+      commit(run,cardsFrom(live).map(c=>c.id));
+      await until(()=>samples.some(s=>s.type==='metrics'&&s.version===run&&s.metrics.values.ram));
+      send({type:'visibility',version:1,cards:[],visible:true});
+      send({type:'command',version:1,id:1,action:'mute',card:cardsFrom(live)[0].id,target:'not-a-session',value:1});
+      await until(()=>samples.some(s=>s.type==='ack'&&s.id===1&&!s.ok));
+      assert.deepEqual((await admin('state')).panelPages.portrait,['portrait']);
+      assert.equal((await state()).applied,1);
+      samples.length=0;
+      send({type:'endPreview',version:run});
+      await until(()=>samples.some(s=>s.type==='layout'&&s.version===1));
+      send({type:'saved',version:1});
+      await until(()=>samples.some(s=>s.type==='present'&&s.version===1));
+      commit(1,[]);
+      await until(async()=>!(await admin('state')).live.run);
+      await mobile('/live/'+run,null,404);
+      assert.equal((await admin('history')).length,1);
+      console.log('PASS: visible live snapshot, stale commands and return to publication');
+    } finally { tab.terminate(); }
+    if (process.argv.includes('--browser')) {
+      const {default:check}=await import('./live.cjs');
+      samples.length=0;
+      await check({url:editor+'/#'+token,samples,send,admin,mobile,until});
+    }
+    return;
+  }
   const empty=wire(1,[]);
   empty.dashboards.portrait.pages[0].id='new-only';
   await admin('publish',empty);
@@ -1014,7 +1065,7 @@ try{
   if(process.argv.includes('--upgrade')) {
     assert.ok(process.env.PHONEBOARD_07_EXE);
     await upgrade();
-  } else if(process.argv.includes('--delivery')) await delivery();
+  } else if(process.argv.includes('--delivery') || process.argv.includes('--live')) await delivery();
   else {
     if(process.argv.includes('--resources')) await start();
     else await smoke();

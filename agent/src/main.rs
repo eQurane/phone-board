@@ -11,6 +11,7 @@ mod draft;
 mod gpu;
 mod history;
 mod io_metrics;
+mod live;
 mod media;
 mod monitor;
 mod panel_screen;
@@ -51,6 +52,7 @@ struct Data {
     db: rusqlite::Connection,
     layout: Layout,
     delivery: delivery::Delivery,
+    live: live::Preview,
     paired: Option<String>,
     pending: Option<api::Pending>,
     adb: String,
@@ -64,7 +66,11 @@ struct Data {
 }
 impl Data {
     fn panel_layout(&self) -> &Layout {
-        self.delivery.previous.as_ref().unwrap_or(&self.layout)
+        self.live
+            .shown
+            .as_ref()
+            .or(self.delivery.previous.as_ref())
+            .unwrap_or(&self.layout)
     }
 
     // APK 0.6 retries /layout with exponential backoff up to eight seconds.
@@ -72,6 +78,11 @@ impl Data {
     fn upgrade_required(&self) -> bool {
         self.incompatible_panel
             .is_some_and(|seen| seen.elapsed() < Duration::from_secs(12))
+    }
+
+    fn controls_allowed(&self) -> bool {
+        self.streaming()
+            && (self.live.shown.is_none() || (!self.live.returning && desktop::unlocked()))
     }
 
     fn streaming(&self) -> bool {
@@ -143,6 +154,7 @@ async fn run(headless: bool) -> Result<()> {
             db: p.db,
             layout: p.layout,
             delivery: Default::default(),
+            live: Default::default(),
             paired: p.paired,
             pending: None,
             connected: false,
