@@ -11,7 +11,7 @@ import java.io.IOException
 internal class PanelStore(context: Context) {
     val resources = PanelResources(File(context.noBackupFilesDir, "resources"))
     private val pairingFile = AtomicFile(File(context.noBackupFilesDir, "pairing.json"))
-    private val layoutFile = AtomicFile(File(context.noBackupFilesDir, "layout.json"))
+    val copies = PanelCopies(context.noBackupFilesDir)
 
     fun loadPairing(): Pairing? {
         return try {
@@ -35,19 +35,9 @@ internal class PanelStore(context: Context) {
         pairingFile.write(json.toString())
     }
 
-    fun saveLayout(layout: PanelLayout) {
-        val json = layout.json.toString()
-        val previous = try {
-            layoutFile.readFully().decodeToString()
-        } catch (_: IOException) {
-            null
-        }
-        if (previous != json) layoutFile.write(json)
-    }
-
     fun reset() {
         pairingFile.delete()
-        layoutFile.delete()
+        copies.clear()
         resources.clear()
     }
 

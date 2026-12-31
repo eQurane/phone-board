@@ -269,12 +269,17 @@ window.addEventListener('message', event => {
     return;
   }
   if (update.type === 'screen') snapshot = { ...snapshot, screen: update.screen };
+  if (update.type === 'target') {
+    publication.target(update.version);
+    return;
+  }
   if (update.type === 'layout') {
     if (readOnly) applyPublication(firstPageOnly(update.layout));
     else publication.receive(update.layout);
     return;
   }
-  if (update.type === 'metrics') snapshot = { ...snapshot, metrics: update.metrics };
+  if (update.type === 'metrics' && (update.version === undefined || update.version === snapshot.layout?.version))
+    snapshot = { ...snapshot, metrics: update.metrics };
   if (update.type === 'media' && (update.version === undefined || update.version === snapshot.layout?.version)) {
     snapshot = { ...snapshot, media: update.media };
     queueVisibility();
@@ -337,7 +342,7 @@ function Panel() {
   useLayoutEffect(refreshIntersections, [layout?.version, view, pageId]);
   if (readOnly && layout && dashboard) {
     const page = dashboard.pages[0];
-    return <main className="panel-screen read-only">
+    return <main className="panel-screen read-only" data-version={layout.version}>
       <div role="status">Доступна только первая страница. Обновите Android System WebView.</div>
       <Dashboard cards={page.cards} pageName={page.name} appearance={page.appearance} landscape={view === 'landscape'}
         canvas={page.canvas} responsiveOrder={page.responsiveOrder} workspace={dashboard.workspace}

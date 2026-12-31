@@ -137,6 +137,12 @@ export type AgentState = {
   pending: Pending | null;
   migrationNotice?: boolean;
   upgradeRequired?: boolean;
+  delivery?: {
+    applied: number | null; saved: number | null; confirmed: boolean; ready: boolean;
+    progress: { files: number; totalFiles: number; bytes: number; totalBytes: number } | null;
+    error: 'space' | 'storage' | 'checksum' | 'incompatible' | 'network' | null;
+    retry: number;
+  };
   catalog?: MetricDescriptor[];
   panelProtocol?: number | null;
   panelSession?: number | null;
@@ -148,7 +154,8 @@ export type PanelUpdate =
   | { type: 'discord'; version: number; discord: DiscordPanelState }
   | { type: 'layout'; layout: Layout }
   | { type: 'screen'; screen: PanelScreen }
-  | { type: 'metrics'; metrics: Metrics }
+  | { type: 'target'; version: number }
+  | { type: 'metrics'; metrics: Metrics; version?: number }
   | { type: 'media'; media: MediaState; version?: number }
   | { type: 'ack'; id: number; ok: boolean }
   | { type: 'openPage'; version: number; orientation: ViewOrientation; pageId: string }
@@ -157,7 +164,7 @@ export type PanelUpdate =
 
 export const cardLimit = 12;
 export const pageLimit = 32;
-export const panelProtocol = 8;
+export const panelProtocol = 9;
 
 export function usesDiscord(card: Card) {
   return isDiscordMetric(card.metric) || !!card.widget?.layers.some(l =>
@@ -523,7 +530,13 @@ export function parsePanelUpdate(data: unknown): PanelUpdate | null {
     const layout = readLayout(value.layout);
     return layout ? { type: 'layout', layout } : null;
   }
-  if (value.type === 'metrics' && isMetrics(value.metrics)) return { type: 'metrics', metrics: value.metrics };
+  if (value.type === 'target' && typeof value.version === 'number' && Number.isSafeInteger(value.version))
+    return { type: 'target', version: value.version };
+  if (value.type === 'metrics' && isMetrics(value.metrics)) {
+    if (value.version === undefined) return { type: 'metrics', metrics: value.metrics };
+    if (typeof value.version === 'number' && Number.isSafeInteger(value.version))
+      return { type: 'metrics', metrics: value.metrics, version: value.version };
+  }
   if (value.type === 'media' && isMediaState(value.media)) {
     if (value.version === undefined) return { type:'media', media:value.media };
     if (typeof value.version === 'number' && Number.isSafeInteger(value.version))

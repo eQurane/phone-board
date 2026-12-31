@@ -3,34 +3,31 @@ package dev.phoneboard.panel
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 internal class PanelResources(private val directory: File) {
     @Volatile private var active = emptySet<String>()
 
-    fun prepare(keys: Set<String>, fetch: (String) -> ByteArray) {
-        if (keys.isNotEmpty()) directory.mkdirs()
-        for (key in keys) {
-            val file = File(directory, key)
-            if (file.isFile && file.length() <= MAX_BYTES && matches(key, file.readBytes())) continue
-            val bytes = fetch(key)
-            if (!matches(key, bytes)) throw IOException("Invalid resource checksum")
-            val temp = File.createTempFile("download", ".tmp", directory)
-            try {
-                temp.writeBytes(bytes)
-                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
-            } finally {
-                temp.delete()
-            }
-        }
-        // A failed download leaves the last complete publication available.
+    fun missing(keys: Set<String>) = keys.filterNot { key ->
+        val file = File(directory, key)
+        file.isFile && file.length() <= MAX_BYTES && matches(key, file.readBytes())
+    }
+
+    fun store(key: String, data: ByteArray) {
+        if (!matches(key, data)) throw DeliveryFailure("checksum")
+        directory.mkdirs()
+        writeVerified(File(directory, key), data)
+    }
+
+    // WebView can request both sets until it reports the committed layout.
+    fun expose(keys: Set<String>) { active = active + keys }
+
+    fun retain(keys: Set<String>) {
         active = keys
         directory.listFiles()?.filterNot { it.name in keys }?.forEach { it.delete() }
     }
 
-    fun clear() = prepare(emptySet()) { error("No resources") }
+    fun clear() = retain(emptySet())
 
     fun open(key: String): InputStream? = try {
         if (key in active) File(directory, key).inputStream() else null

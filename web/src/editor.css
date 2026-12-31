@@ -248,3 +248,13 @@
 .page-menu button { min-height: 28px; padding: 4px 6px; border: 0; border-radius: 4px; background: transparent; color: inherit; text-align: left; cursor: pointer; }
 .page-menu button:hover:not(:disabled) { background: #2c343d; }
 .page-menu button:disabled { opacity: .45; cursor: default; }
+
+.delivery-status { margin-top: 7px; color: var(--muted); font-size: 13px; }
+.delivery-status summary { cursor: pointer; width: fit-content; color: #d3dbe5; }
+.delivery-status summary.synced { color: var(--accent); }
+.delivery-status summary.failed, .delivery-status [role=alert] { color: var(--warning); }
+.delivery-status dl { display: grid; grid-template-columns: auto auto; gap: 6px 24px; padding: 12px; margin: 8px 0 0;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+.delivery-status dd { margin: 0; color: #f0f2f4; text-align: right; font-variant-numeric: tabular-nums; }
+.delivery-status [role=alert] { margin-top: 8px; max-width: 380px; }
+.delivery-status button { margin-left: 8px; }

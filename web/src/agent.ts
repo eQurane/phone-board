@@ -67,6 +67,7 @@ export function agentClient(token: string) {
     approve: (code: string) => post('approve', { code }),
     dismissMigration: () => post('dismiss-migration', {}),
     revoke: () => post('revoke', {}),
+    retryDelivery: (version: number) => post('retry-delivery', {version}),
     publish: (layout: Layout) => post('publish', layout),
     library: (): Promise<Library> => request('library'),
     resource: async (key: string) => (await fetchResponse('resources/' + key)).blob(),

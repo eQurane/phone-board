@@ -6,7 +6,6 @@ import android.os.SystemClock
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.RejectedExecutionException
@@ -27,6 +26,7 @@ internal sealed interface PanelStatus {
 internal class PanelConnection(private val store: PanelStore, private val listener: Listener) {
     interface Listener {
         fun statusChanged(status: PanelStatus)
+        fun layoutTarget(version: Long)
         fun layoutReceived(layout: PanelLayout)
         fun metricsReceived(metrics: String)
         fun panelEventReceived(message: String)
@@ -34,7 +34,11 @@ internal class PanelConnection(private val store: PanelStore, private val listen
 
     private data class DiscordEvent(val version: Long, val message: String)
 
-    private class EventSession(val supportsDiscord: Boolean, val supportsWidgets: Boolean) {
+    private class EventSession {
+        lateinit var delivery: PanelDelivery
+        @Volatile var wanted = 0L
+        @Volatile var prepared: PanelLayout? = null
+        @Volatile var shown: PanelLayout? = null
         @Volatile var socket: WebSocket? = null
         @Volatile var isOpen = false
         @Volatile var media: String? = null
@@ -48,7 +52,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
     private var status: PanelStatus = PanelStatus.Searching
     private var pairing: Pairing? = null
     private var offer: Pairing? = null
-    private var latestLayout: PanelLayout? = null
+    private val downloads = ScheduledThreadPoolExecutor(1)
     private var approvalDeadline = 0L
     private var retryDelay = 1_000L
     private var scheduled: ScheduledFuture<*>? = null
@@ -75,7 +79,6 @@ internal class PanelConnection(private val store: PanelStore, private val listen
                 store.reset()
                 pairing = null
                 offer = null
-                latestLayout = null
                 replaceTransport(null)
                 retryDelay = 1_000L
                 show(PanelStatus.Searching)
@@ -89,6 +92,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
         stopped = true
         closeEvents()
         transport?.close()
+        downloads.shutdownNow()
         worker.shutdownNow()
         main.removeCallbacksAndMessages(null)
     }
@@ -98,11 +102,28 @@ internal class PanelConnection(private val store: PanelStore, private val listen
 
     fun sendBridgeRequest(message: JSONObject): Boolean {
         val session = events?.takeIf { !stopped && it.isOpen } ?: return false
-        if (!session.supportsWidgets) {
-            if (message.has("button")) return false
-            if (message.opt("type") == "command") message.remove("card")
+        val request = PanelMediaProtocol.request(message, supportsDiscord = true) ?: return false
+        if (message.optString("type") == "visibility" && message.optBoolean("visible")) {
+            return visible(message.getLong("version"), request)
         }
-        val request = PanelMediaProtocol.request(message, session.supportsDiscord) ?: return false
+        return session.socket?.send(request) == true
+    }
+
+    fun visible(version: Long, request: String): Boolean {
+        val session = events?.takeIf { !stopped && it.isOpen } ?: return false
+        if (session.shown?.version != version) {
+            val layout = session.prepared?.takeIf { it.version == version && version == session.wanted } ?: return false
+            session.shown = layout
+            session.discord = null
+            downloads.execute {
+                try {
+                    store.copies.activate(layout, store.resources)
+                } catch (error: IOException) {
+                    // The verified staged copy is still backed by layout.next.
+                    // Keep both resource sets and retry promotion on reconnect.
+                }
+            }
+        }
         return session.socket?.send(request) == true
     }
 
@@ -152,16 +173,14 @@ internal class PanelConnection(private val store: PanelStore, private val listen
             return
         }
 
-        val layout = try {
-            client.fetchLayout().layout
+        val approved = try {
+            client.approvalStatus() == 200
         } catch (exception: IOException) {
             if (handleChangedCertificate(exception)) return
-            null
-        } catch (_: JSONException) {
-            null
+            false
         }
 
-        if (layout == null) {
+        if (!approved) {
             schedule(minOf(1_500, remaining)) { pollApproval() }
             return
         }
@@ -175,49 +194,32 @@ internal class PanelConnection(private val store: PanelStore, private val listen
 
         pairing = candidate
         offer = null
-        publishLayout(layout)
         openEvents(client)
     }
 
     private fun connect() {
         val saved = pairing ?: return
         val client = transport ?: PanelTransport(saved, store.resources).also(::replaceTransport)
-        val layout = fetchLayout(client) ?: return
-        publishLayout(layout)
         openEvents(client)
-    }
-
-    private fun fetchLayout(client: PanelTransport): PanelLayout? {
-        return try {
-            val response = client.fetchLayout()
-            when (response.code) {
-                200 -> response.layout
-                426 -> {
-                    reconnect("Обновите агент Phone Board на ПК и приложение на телефоне до совместимых версий 0.7.")
-                    null
-                }
-                401, 403 -> {
-                    requireReset("Компьютер отозвал доступ. Подключите телефон заново.")
-                    null
-                }
-                else -> {
-                    reconnect("Агент пока не может загрузить панель.")
-                    null
-                }
-            }
-        } catch (exception: IOException) {
-            if (!handleChangedCertificate(exception)) reconnect("Проверьте USB-подключение и Phone Board Agent.")
-            null
-        } catch (_: JSONException) {
-            reconnect("Агент отправил данные панели в неизвестном формате.")
-            null
-        }
     }
 
     private fun openEvents(client: PanelTransport) {
         if (stopped) return
         show(PanelStatus.Connecting)
-        val session = EventSession(client.supportsDiscord, client.supportsWidgets)
+        val session = EventSession()
+        session.delivery = PanelDelivery(downloads, client, store.copies, { message ->
+            if (events === session && session.isOpen) session.socket?.send(message)
+        }) { layout ->
+            withEvents(session) {
+                if (session.isOpen && session.wanted == layout.version) {
+                    session.prepared = layout
+                    show(PanelStatus.Connected)
+                    deliver {
+                        if (events === session && session.isOpen && layout.version == session.wanted) layoutReceived(layout)
+                    }
+                }
+            }
+        }
         events = session
         val socket = client.openEvents(object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -225,7 +227,6 @@ internal class PanelConnection(private val store: PanelStore, private val listen
                 withEvents(session) {
                     if (session.isOpen) {
                         retryDelay = 1_000L
-                        show(PanelStatus.Connected)
                     }
                 }
             }
@@ -233,7 +234,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (text.length <= PanelMediaProtocol.MAX_EVENT_LENGTH) {
                     withEvents(session) {
-                        if (session.isOpen) receiveEvent(client, session, text)
+                        if (session.isOpen) receiveEvent(session, text)
                     }
                 }
             }
@@ -247,6 +248,10 @@ internal class PanelConnection(private val store: PanelStore, private val listen
                 session.isOpen = false
                 withEvents(session) {
                     when {
+                        response?.code == 426 -> {
+                            closeEvents()
+                            show(PanelStatus.Offline("Обновите агент Phone Board на ПК до 0.8."))
+                        }
                         response?.code == 401 || response?.code == 403 -> {
                             requireReset("Компьютер отозвал доступ. Подключите телефон заново.")
                         }
@@ -259,22 +264,28 @@ internal class PanelConnection(private val store: PanelStore, private val listen
         if (stopped) socket.cancel()
     }
 
-    private fun receiveEvent(client: PanelTransport, session: EventSession, text: String) {
+    private fun receiveEvent(session: EventSession, text: String) {
         val event = PanelMediaProtocol.parse(text) ?: return
         when (event.optString("type")) {
             "metrics" -> if (event.optJSONObject("metrics") != null) deliver {
                 if (events === session && session.isOpen) metricsReceived(text)
             }
-            "layout" -> if (event.optLong("version", -1) != latestLayout?.version) {
-                fetchLayout(client)?.let(::publishLayout)
+            "layout" -> {
+                val version = event.optLong("version", -1)
+                if (version <= 0 || version < session.wanted) return
+                session.wanted = version
+                deliver {
+                    if (events === session && session.isOpen) layoutTarget(version)
+                }
+                session.delivery.offer(event)
             }
             "media" -> if (event.optJSONObject("media") != null) {
                 session.media = text
                 deliverPanelEvent(session, text)
             }
             "discord" -> {
-                val version = latestLayout?.version ?: return
-                if (!session.supportsDiscord || !PanelMediaProtocol.validDiscord(event, version)) return
+                val version = session.shown?.version ?: return
+                if (!PanelMediaProtocol.validDiscord(event, version)) return
                 session.discord = DiscordEvent(version, text)
                 deliver {
                     if (events === session && session.isOpen && session.discord?.version == version) {
@@ -283,7 +294,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
                 }
             }
             "ack" -> if (PanelMediaProtocol.validAck(event)) deliverPanelEvent(session, text)
-            "openPage" -> if (latestLayout?.let { PanelMediaProtocol.validOpenPage(event, it) } == true) {
+            "openPage" -> if (session.shown?.let { PanelMediaProtocol.validOpenPage(event, it) } == true) {
                 deliverPanelEvent(session, text)
             }
         }
@@ -295,22 +306,11 @@ internal class PanelConnection(private val store: PanelStore, private val listen
         }
     }
 
-    private fun publishLayout(layout: PanelLayout) {
-        if (latestLayout?.version != layout.version) events?.discord = null
-        latestLayout = layout
-        try {
-            store.saveLayout(layout)
-        } catch (_: IOException) {
-            // A cache write failure does not invalidate the live layout.
-        }
-        deliver { layoutReceived(layout) }
-    }
-
     private fun reconnect(detail: String) {
         closeEvents()
         show(PanelStatus.Offline(detail))
         schedule(retryDelay) { if (pairing == null) findAgent() else connect() }
-        retryDelay = (retryDelay * 2).coerceAtMost(8_000)
+        retryDelay = (retryDelay * 2).coerceAtMost(30_000)
     }
 
     private fun handleChangedCertificate(error: Throwable): Boolean {
@@ -333,6 +333,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
     private fun closeEvents() {
         val oldEvents = events
         events = null
+        oldEvents?.delivery?.close()
         oldEvents?.socket?.cancel()
     }
 

@@ -89,7 +89,7 @@ impl Worker<'_> {
                     _ => continue,
                 }
                 let wanted = |part| {
-                    data.layout.all_cards().any(|c| {
+                    data.panel_layout().all_cards().any(|c| {
                         contains(c, part)
                             && (data
                                 .last_editor

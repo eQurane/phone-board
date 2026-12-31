@@ -1,3 +1,4 @@
+import { DeliveryStatus } from './delivery-status';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AgentError, agentClient, getEditorToken } from './agent';
@@ -340,7 +341,7 @@ function Editor() {
     if (!canOpenOnPhone(id) || !agent || agent.panelSession == null) return;
     setNotice(undefined);
     try {
-      await client.openPage(agent.layout.version, view, id, agent.panelSession);
+      await client.openPage(agent.delivery?.applied ?? agent.layout.version, view, id, agent.panelSession);
     } catch (error) {
       setNotice({ text: errorText(error, 'Не удалось открыть страницу на телефоне.'), error: true });
     }
@@ -357,7 +358,7 @@ function Editor() {
     try {
       await client.publish(sent);
       published = true;
-      setNotice({ text: 'Макет опубликован', error: false });
+      setNotice({ text: `Опубликовано на ПК · #${sent.version + 1}`, error: false });
     } catch (error) {
       if (error instanceof AgentError && error.status === 409) {
         const latest = await client.state(AbortSignal.timeout(3000)).catch(() => null);
@@ -408,6 +409,10 @@ function Editor() {
       <div className="workspace-heading">
         <div><h1>Панель мониторинга</h1>
           <p>Черновик · <span>{autosave.status || 'Ещё не сохранён'}</span></p>
+          {connected && agent && <DeliveryStatus agent={agent}
+            version={Math.max(agent.layout.version, draft?.saved.version ?? 0)}
+            retry={readOnly ? undefined : () => void client.retryDelivery(agent.layout.version).catch(error =>
+              setNotice({ error: true, text: errorText(error, 'Не удалось повторить доставку.') }))} />}
           {autosave.error && <div className="notice error-notice" role="alert">{autosave.error}</div>}
         </div>
         <div className="workspace-actions">
@@ -457,7 +462,7 @@ function Editor() {
           setNotice({ error: true, text: 'Не удалось закрыть уведомление. Попробуйте ещё раз.' }))}>Понятно</button>
       </div>}
       {upgradeRequired && <div className="notice pairing-notice" role="status">
-        <Icon name="phone" size={17} />Обновите Phone Board на телефоне до 0.7, чтобы опубликовать этот макет.
+        <Icon name="phone" size={17} />Обновите Phone Board на телефоне до 0.8, чтобы опубликовать этот макет.
       </div>}
       {conflict && <div className="notice error-notice" role="alert">
         <Icon name="alert" size={17} />
