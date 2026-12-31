@@ -105,7 +105,7 @@ pub struct Editors {
     owner: Option<u64>,
     generation: u64,
     requested: Option<u64>,
-    failed: Option<u64>,
+    failure: Option<(u64, &'static str)>,
     changes: watch::Sender<()>,
 }
 
@@ -114,7 +114,41 @@ impl Editors {
         self.generation += 1;
         self.owner = owner;
         self.requested = None;
-        self.failed = None;
+        self.failure = None;
+        self.changes.send_replace(());
+    }
+
+    fn join(&mut self) -> (u64, watch::Receiver<()>) {
+        self.next_id += 1;
+        if self.owner.is_none() {
+            self.assign(Some(self.next_id));
+        }
+        (self.next_id, self.changes.subscribe())
+    }
+
+    fn leave(&mut self, id: u64) {
+        if self.owner == Some(id) {
+            let waiting = self.requested;
+            self.assign(None);
+            // A disconnected writer cannot confirm a handoff. Require an explicit
+            // decision to resume from the last durable snapshot.
+            self.failure = waiting.map(|tab| {
+                (
+                    tab,
+                    "Передача прервана. Доступен последний сохранённый черновик.",
+                )
+            });
+        } else if self.requested == Some(id) {
+            self.requested = None;
+            self.changes.send_replace(());
+        }
+    }
+
+    fn fail_transfer(&mut self) {
+        self.failure = self
+            .requested
+            .take()
+            .map(|tab| (tab, "Прежняя вкладка не смогла сохранить черновик"));
         self.changes.send_replace(());
     }
 
@@ -143,38 +177,42 @@ enum Command {
 
 // The socket identifies the tab. A fresh generation also fences delayed writes
 // if ownership moves away and back to that same tab.
-fn command(s: &mut crate::Data, id: u64, text: &str) -> Option<Value> {
-    let editors = &mut s.editors;
-    match serde_json::from_str(text) {
-        Ok(Command::Take) => {
-            if editors.owner.is_none() {
-                editors.assign(Some(id));
-            } else if editors.owner != Some(id) && editors.requested.is_none() {
-                editors.requested = Some(id);
-                editors.failed = None;
-                editors.changes.send_replace(());
-            } else {
-                return Some(json!({"type":"busy"}));
-            }
-            None
-        }
-        Ok(Command::Save {
-            generation,
-            draft,
-            transfer,
-        }) if editors.owner == Some(id) && editors.generation == generation => {
-            let saved = save(&s.db, draft).ok();
-            if transfer.is_some() && transfer == editors.requested {
-                if saved.is_some() {
-                    editors.assign(transfer);
+impl Editors {
+    fn command(&mut self, db: &Connection, id: u64, text: &str) -> Option<Value> {
+        match serde_json::from_str(text) {
+            Ok(Command::Take) => {
+                if self.owner.is_none() {
+                    self.assign(Some(id));
+                } else if self.owner != Some(id) && self.requested.is_none() {
+                    self.requested = Some(id);
+                    self.failure = None;
+                    self.changes.send_replace(());
                 } else {
-                    editors.failed = editors.requested.take();
+                    return Some(json!({"type":"busy"}));
                 }
+                None
             }
-            editors.changes.send_replace(());
-            Some(json!({"type":"saved","savedAt":saved}))
+            Ok(Command::Save {
+                generation,
+                draft,
+                transfer,
+            }) if self.owner == Some(id) && self.generation == generation => {
+                let saved = save(db, draft).ok();
+                if saved.is_none() && self.requested.is_some() {
+                    self.fail_transfer();
+                } else if transfer.is_some() && transfer == self.requested {
+                    self.assign(transfer);
+                } else if saved.is_some() {
+                    self.changes.send_replace(());
+                }
+                Some(json!({"type":"saved","savedAt":saved}))
+            }
+            Err(_) if self.owner == Some(id) && self.requested.is_some() => {
+                self.fail_transfer();
+                Some(json!({"type":"saved","savedAt":null}))
+            }
+            _ => Some(json!({"type":"saved","savedAt":null})),
         }
-        _ => Some(json!({"type":"saved","savedAt":null})),
     }
 }
 
@@ -187,16 +225,7 @@ async fn session(app: App, mut socket: WebSocket) {
     if token.as_str() != app.admin {
         return;
     }
-    let (id, mut changes) = {
-        let mut s = app.data.lock().await;
-        let editors = &mut s.editors;
-        editors.next_id += 1;
-        let id = editors.next_id;
-        if editors.owner.is_none() {
-            editors.assign(Some(id));
-        }
-        (id, editors.changes.subscribe())
-    };
+    let (id, mut changes) = app.data.lock().await.editors.join();
     changes.mark_changed();
     let mut generation = None;
     loop {
@@ -211,12 +240,17 @@ async fn session(app: App, mut socket: WebSocket) {
                 } else {
                     generation = current;
                     let Ok(saved) = read(&s.db) else { break };
+                    let error = editors.failure.filter(|(tab,_)| *tab == id).map(|(_,message)| message);
                     Some(json!({"type":"open","published":s.layout,"saved":saved,"generation":current,
-                        "transfer":editors.requested,"failed":editors.failed == Some(id)}))
+                        "transfer":editors.requested,"error":error}))
                 }
             }
             message = socket.recv() => match message {
-                Some(Ok(Message::Text(text))) => command(&mut *app.data.lock().await,id,&text),
+                Some(Ok(Message::Text(text))) => {
+                    let mut s = app.data.lock().await;
+                    let crate::Data { editors, db, .. } = &mut *s;
+                    editors.command(db,id,&text)
+                }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                 _ => break,
             }
@@ -227,12 +261,5 @@ async fn session(app: App, mut socket: WebSocket) {
             }
         }
     }
-    let mut s = app.data.lock().await;
-    let editors = &mut s.editors;
-    if editors.owner == Some(id) {
-        editors.assign(editors.requested);
-    } else if editors.requested == Some(id) {
-        editors.requested = None;
-        editors.changes.send_replace(());
-    }
+    app.data.lock().await.editors.leave(id);
 }

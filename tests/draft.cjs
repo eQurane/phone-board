@@ -1,37 +1,13 @@
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
-const { once } = require('node:events');
-const { mkdtemp } = require('node:fs/promises');
-const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { createInterface } = require('node:readline');
 const { chromium } = require('playwright-core');
-const { cleanProfile } = require('./test-profile.cjs');
+const { editorProfile } = require('./test-profile.cjs');
 
 async function check() {
-  const dir = await mkdtemp(join(tmpdir(), 'phoneboard-builder-'));
-  const exe = process.env.PHONEBOARD_EXE || join(__dirname, '../target/x86_64-pc-windows-gnullvm/release/phoneboard.exe');
-  let agent, url, browser;
-  async function start() {
-    agent = spawn(exe, ['--headless','--no-adb','--exit-on-eof'], {
-      windowsHide:true, env:{...process.env, PHONEBOARD_TEST_PROFILE:dir}, stdio:['pipe','pipe','inherit'],
-    });
-    const output = createInterface({input:agent.stdout});
-    url = await Promise.race([
-      once(output,'line').then(([line]) => new URL(line)),
-      once(agent,'exit').then(() => { throw Error('Agent startup failed'); }),
-    ]);
-    output.close();
-  }
-  async function stop() {
-    if (agent?.pid && agent.exitCode === null) {
-      const closed = once(agent,'close');
-      agent.stdin.end();
-      await closed;
-    }
-  }
+  const { dir, start, stop, clean } = await editorProfile();
+  let url, browser;
   const errors = [];
-  async function open(freeze = false) {
+  async function open({freeze = false, failLibrary = false} = {}) {
     const page = await browser.newPage({viewport:{width:1440,height:900}});
     if (freeze) {
       await page.clock.install({time:new Date(2026,0,1)});
@@ -39,6 +15,7 @@ async function check() {
     }
     page.setDefaultTimeout(6000);
     page.on('pageerror', e => errors.push(e.message));
+    if (failLibrary) await page.route('**/api/library', route => route.fulfill({status:500}), {times:1});
     await page.goto(url.href);
     return page;
   }
@@ -50,11 +27,11 @@ async function check() {
     return response.json();
   }
   try {
-    await start();
+    url = await start();
     browser = await chromium.launch({channel:'chrome', headless:true});
     const original = (await api('state')).layout;
     const publications = await api('history');
-    let page = await open(true);
+    let page = await open({freeze:true});
     const button = name => page.getByRole('button',{name,exact:true});
     const click = name => button(name).click();
     const saved = () => page.getByText(/^Сохранён в \d\d:\d\d$/).waitFor();
@@ -99,7 +76,7 @@ async function check() {
     await page.getByText('Есть неопубликованные изменения').waitFor();
     await page.close();
     await stop();
-    await start();
+    url = await start();
     page = await open();
     await saved();
     assert.equal(await button('Горизонтальный').getAttribute('aria-pressed'),'true');
@@ -120,19 +97,26 @@ async function check() {
     await name().fill('Не закончен');
     await page.close();
     await stop();
-    await start();
-    page = await open();
+    url = await start();
+    page = await open({failLibrary:true});
     assert.equal(await name().inputValue(),'Не закончен');
+    await click('Загрузить библиотеку повторно');
+    await button('← Назад').waitFor();
     assert.equal(await page.getByRole('treeitem').count(),1);
     assert.ok(await page.getByTitle('Отменить (Ctrl+Z)').isDisabled());
     assert.deepEqual(await api('library'), library);
     await click('← Назад');
     await click('Отбросить');
     await click('Закрыть');
-    let replay;
+    let replay, interruptTransfer = false;
     await page.routeWebSocket('**/api/draft', socket => {
       const server = socket.connectToServer();
       socket.onMessage(message => {
+        if (interruptTransfer && message.startsWith('{') && JSON.parse(message).transfer) {
+          void server.close();
+          void socket.close();
+          return;
+        }
         if (message.startsWith('{') && JSON.parse(message).type==='save') replay = () => server.send(message);
         server.send(message);
       });
@@ -148,15 +132,19 @@ async function check() {
     assert.equal(await viewer.getByRole('button',{name:'Добавить страницу'}).evaluate(b=>!!b.closest('[inert]') || b.disabled),true);
     const time = page.getByText(/^Сохранён в \d\d:\d\d$/);
     const before = await time.textContent();
+    await click('Действия со страницей «Страница 2»');
+    await click('Копировать в другую ориентацию');
     // Hold a real writer lock on the disposable profile, without changing any records.
     const lock = new (require('node:sqlite').DatabaseSync)(join(dir,'profile.db'));
     try {
       lock.exec('BEGIN IMMEDIATE');
       await take.click();
+      await page.locator('dialog[open][inert]').waitFor();
       await page.getByText('Не удалось сохранить черновик').waitFor({timeout:15000});
       await viewer.getByText('Прежняя вкладка не смогла сохранить черновик').waitFor();
       assert.equal(await time.textContent(),before);
     } finally { lock.close(); }
+    await click('Отмена');
     await click('Добавить страницу');
     await take.click();
     await button('Редактировать здесь').waitFor();
@@ -183,6 +171,24 @@ async function check() {
     assert.deepEqual(await api('library'),library);
     assert.deepEqual(await api('history'),publications);
     console.log('PASS: reset requires confirmation and is one undo');
+    await click('Виджеты');
+    await click('+ Создать виджет');
+    await name().fill('Передача виджета');
+    await previous.getByRole('button',{name:'Редактировать здесь'}).click();
+    assert.equal(await previous.getByLabel('Название виджета').inputValue(),'Передача виджета');
+    await take.waitFor();
+    interruptTransfer = true;
+    await take.click();
+    await previous.getByText(/Нет связи с хранилищем/).first().waitFor();
+    await viewer.getByText(/Передача прервана/).waitFor();
+    assert.ok(await previous.getByLabel('Название виджета').isDisabled() ||
+      await previous.getByLabel('Название виджета').evaluate(input => Boolean(input.closest('[inert]'))));
+    await take.click();
+    assert.equal(await name().inputValue(),'Передача виджета');
+    await click('← Назад');
+    await click('Отбросить');
+    await click('Закрыть');
+    console.log('PASS: widget handoff and disconnect before acknowledgement');
     await previous.close();
     await page.close();
     // Seed a historical publication. The second image will only be used by the builder.
@@ -216,7 +222,7 @@ async function check() {
     for (const id of [old,fresh]) await api('resources/remove',{id,revision:(await api('library')).revision});
     for (let i=0;i<10;i++) ({version} = await api('publish',{...original,version}));
     await stop();
-    await start();
+    url = await start();
     page = await open();
     await page.locator('.widget-canvas-sheet image[href^="blob:"]').waitFor();
     await click('← Назад');
@@ -227,8 +233,7 @@ async function check() {
     console.log('PASS: both drafts keep their resources beyond the last ten publications');
   } finally {
     await browser?.close();
-    await stop();
-    await cleanProfile(dir);
+    await clean();
   }
 }
 check().catch(e => { console.error(e); process.exitCode = 1; });

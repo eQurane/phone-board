@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { agentClient } from './agent';
-import type { WidgetDraft } from './editor-draft';
+import type { DraftControls, WidgetDraft } from './editor-draft';
 import { isLayout, receiveLayout, type Draft, type DraftHistory, type MetricDescriptor, type Metrics, type Monitoring } from './model';
 import { duplicateWidget, fromReady, newWidget, planChange, type Library, type Widget } from './widgets';
 import { WidgetView } from './widget-view';
@@ -15,13 +15,13 @@ type Losses = Pick<ReturnType<typeof planChange>, 'removed'>;
 function describeLosses(change: Losses) {
   return change.removed.map(item => item.place + ' · слой ' + item.layer + ' · ' + names[item.field]);
 }
-type Actions = { client: Client; onClose: () => void; commit: (update: (draft: Draft) => Draft) => void };
+type Actions = { client: Client; onClose: () => void; commit: (update: (draft: Draft) => Draft) => void;
+  busy: boolean; setBusy: (value:boolean) => void };
 
-export function Publications({ client, onClose, commit }: Actions) {
+export function Publications({ client, onClose, commit, busy, setBusy }: Actions) {
   const ref = useRef<HTMLDialogElement>(null);
   const [entries, setEntries] = useState<Awaited<ReturnType<Client['history']>>>([]);
   const pending = useRef<AbortController | null>(null);
-  const [restoring, setRestoring] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
     ref.current?.showModal();
@@ -36,7 +36,7 @@ export function Publications({ client, onClose, commit }: Actions) {
     if (pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
-    setRestoring(true);
+    setBusy(true);
     try {
       const snapshot = await client.snapshot(version, controller.signal);
       if (controller.signal.aborted) return;
@@ -46,10 +46,9 @@ export function Publications({ client, onClose, commit }: Actions) {
     } catch (e) {
       if (!controller.signal.aborted) {
         pending.current = null;
-        setRestoring(false);
         setError(String(e));
       }
-    }
+    } finally { setBusy(false); }
   }
   return <dialog className="widget-dialog publications" ref={ref} onCancel={close} aria-label="История публикаций">
     <header className="widget-toolbar"><h2>История публикаций</h2>
@@ -59,15 +58,14 @@ export function Publications({ client, onClose, commit }: Actions) {
     {entries.map(({ version, publishedAt }, i) => <div className="publication" key={version}>
       <span>№ {version} {i === 0 && '· Текущая'}</span>
       <time>{publishedAt ? new Date(publishedAt * 1000).toLocaleString('ru-RU') : 'Дата неизвестна'}</time>
-      <button className="button" disabled={restoring} onClick={() => void restore(version)}>В черновик</button>
+      <button className="button" disabled={busy} onClick={() => void restore(version)}>В черновик</button>
     </div>)}
   </dialog>;
 }
 
 export function WidgetLibrary({ client, history, catalog, ready, metrics, monitoring, adding, onChoose, onAdd, onClose, commit, planSave, replaceFile,
   editing, setEditing, autosave, busy, setBusy }: Actions & {
-  editing?: WidgetDraft; setEditing: (next?: WidgetDraft) => void; autosave: {status:string; error:string; transferring:boolean; afterDrag:()=>void};
-  busy: boolean; setBusy: (value:boolean) => void;
+  editing?: WidgetDraft; setEditing: (next?: WidgetDraft) => void; autosave: DraftControls;
   monitoring: Monitoring;
   replaceFile: (id: string, key: string) => void;
   history: DraftHistory; catalog: MetricDescriptor[]; ready: MetricDescriptor[]; metrics: Metrics | null; adding: boolean;
@@ -86,10 +84,12 @@ export function WidgetLibrary({ client, history, catalog, ready, metrics, monito
   const [query, search] = useState('');
   const [sort, sortBy] = useState('default');
   const [error, setError] = useState('');
+  const [attempt, retry] = useState(0);
   useEffect(() => {
     ref.current?.showModal();
-    client.library().then(setLibrary).catch(e => setError(e.message));
-  }, [client]);
+    setError('');
+    client.library().then(setLibrary).catch(e => setError(e.message || 'Не удалось загрузить библиотеку'));
+  }, [client, attempt]);
 
   const draft = history.draft;
   if (!draft) return null;
@@ -171,20 +171,23 @@ export function WidgetLibrary({ client, history, catalog, ready, metrics, monito
   if (sort === 'name') visible.sort((a,b) => a.name.localeCompare(b.name, 'ru'));
   if (sort === 'count') visible.sort((a,b) => (counts.get(b.id) ?? 0) - (counts.get(a.id) ?? 0));
 
-  return <dialog ref={ref} inert={autosave.transferring} className={'widget-dialog' + (editing ? ' fullscreen' : '')} aria-label="Библиотека виджетов"
+  return <dialog ref={ref} className={'widget-dialog' + (editing ? ' fullscreen' : '')} aria-label="Библиотека виджетов"
     onClose={e => { if (e.target === e.currentTarget) onClose(); }} onCancel={e => {
       if (e.target !== e.currentTarget) return;
       if (editing || deleting || resourcesOpen || busy) e.preventDefault();
       if (!busy && resourcesOpen) showResources(false);
       if (!busy && deleting) remove(undefined);
     }}>
-    {error && <div className="notice error-notice" role="alert">{error}</div>}
+    {error && <div className="notice error-notice" role="alert">{error}
+      {!library && <button className="button" onClick={() => retry(n => n + 1)}>Загрузить библиотеку повторно</button>}
+    </div>}
     {resourcesOpen && library ? <ResourceLibrary {...{library,history,upload,busy}} remove={removeFile} close={() => showResources(false)} />
     : editing ? <WidgetBuilder draft={editing} setDraft={setEditing} autosave={autosave} catalog={catalog} metrics={metrics} monitoring={monitoring}
       pages={(['portrait','landscape'] as const).flatMap(view => draft.dashboards[view].pages.map((page,i) =>
         ({id:page.id,name:(view === 'portrait' ? 'Вертикально' : 'Горизонтально') + ' · ' + (i+1) + '. ' + page.name})))}
       resources={library?.resources ?? []} upload={upload}
-      count={counts.get(editing.current.id) ?? 0} folders={folders} onSave={save} busy={busy || !library || autosave.transferring} onBack={() => { edit(undefined); setError(''); }} />
+      count={counts.get(editing.current.id) ?? 0} folders={folders} onSave={save} busy={busy || !library || autosave.transferring || autosave.disconnected}
+      onBack={() => { edit(undefined); setError(''); }} />
     : deleting && removal ? <section className="widget-delete" inert={busy}>
       <h2>Удалить «{deleting.name}»?</h2>
       <p>Связанные карточки · {removal.uses.length}</p>

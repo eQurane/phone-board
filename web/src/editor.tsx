@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AgentError, agentClient, getEditorToken } from './agent';
 import { useEditorDraft, type Workspace, type WidgetDraft } from './editor-draft';
@@ -80,6 +80,14 @@ function Editor() {
   const [libraryBusy, setLibraryBusy] = useState(false);
   const autosave = useEditorDraft(token, draft, view, pageSelection, widgetDraft, restore, client.setGeneration, publishing || libraryBusy);
   const readOnly = !autosave.owner || autosave.transferring;
+  // Modal dialogs escape their parent's inert state. Freeze them until the
+  // agent confirms the handoff or returns control after a failed write.
+  useLayoutEffect(() => {
+    if (!readOnly) return;
+    const dialogs = document.querySelectorAll<HTMLDialogElement>('dialog[open]:not([inert])');
+    dialogs.forEach(dialog => { dialog.inert = true; });
+    return () => dialogs.forEach(dialog => { dialog.inert = false; });
+  }, [readOnly]);
   const [interactivePreview, setInteractivePreview] = useState<{ draft: Draft; view: ViewOrientation; pageId: string }>();
   const previewing = !!interactivePreview;
   // The agent scales every live series to the published window, even while editing a different one.
@@ -409,7 +417,7 @@ function Editor() {
                 commit(current => receiveLayout(null, current.saved), view);
               }
             }}>Сбросить черновик</button>}
-          {draft && !autosave.owner && <>
+          {draft && !autosave.owner && !autosave.disconnected && <>
             <span>Только просмотр</span>
             <button className="button primary-button" disabled={autosave.transferring} onClick={autosave.take}>Редактировать здесь</button>
           </>}
@@ -586,7 +594,7 @@ function Editor() {
           onChooseMetric={cardId => setPicker({ mode: 'change', cardId })} onChange={updateCard} onMove={reorderCard} onRemove={removeCard} />
       </div>
     </main>
-    {autosave.owner && <>
+    {(autosave.owner || (autosave.disconnected && widgetDraft)) && <>
     {deletingPage && <RemoveLinkedPageDialog page={deletingPage} destinations={pages.filter(item => item !== deletingPage)}
       links={countPageLinks(pages, deletingPage.id)} onRemove={confirmRemovePage} onClose={() => setRemovePageId(undefined)} />}
     {copyingPage && <CopyPageDialog page={copyingPage} target={copyTarget} destinationPages={copyDestinationPages}
@@ -605,7 +613,8 @@ function Editor() {
       catalog={catalog} ready={[navigationOption, ...quickAdd]} metrics={agent?.metrics ?? null} adding={picker.mode === 'add'}
       commit={commit} onAdd={widget => addCard(widgetCard(adaptWidgetLinks(widget,pages)))} onChoose={chooseMetric} onClose={() => setPicker(undefined)} />
     </WidgetContext.Provider>}
-    {picker?.mode === 'history' && <Publications client={client} commit={commit} onClose={() => setPicker(undefined)} />}
+    {picker?.mode === 'history' && <Publications client={client} commit={commit} busy={libraryBusy} setBusy={setLibraryBusy}
+      onClose={() => setPicker(undefined)} />}
     {picker?.mode === 'change' && <MetricPicker catalog={quickAdd} selected={pickerCard?.metric} add={false}
       onChoose={chooseMetric} onClose={() => setPicker(undefined)} />}
     {showPairing && <PairingDialog agent={connected ? agent : null} pending={pending} paired={!!paired} online={!!phoneOnline}

@@ -1,29 +1,14 @@
 // Run with a local playwright-core and installed Chrome. See README for the offline setup.
 const { chromium } = require('playwright-core');
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
-const { once } = require('node:events');
-const { mkdtemp } = require('node:fs/promises');
-const { cleanProfile } = require('./test-profile.cjs');
-const { tmpdir } = require('node:os');
+const { editorProfile } = require('./test-profile.cjs');
 const { join } = require('node:path');
-const { createInterface } = require('node:readline');
 
 async function check() {
-  const dir = await mkdtemp(join(tmpdir(), 'phoneboard-builder-'));
-  const exe = process.env.PHONEBOARD_EXE || join(__dirname, '../target/x86_64-pc-windows-gnullvm/release/phoneboard.exe');
-  const agent = spawn(exe, ['--headless', '--no-adb', '--exit-on-eof'], {
-    windowsHide: true, env: {...process.env, PHONEBOARD_TEST_PROFILE:dir, PHONEBOX_TEST_PROFILE:dir},
-    stdio:['pipe','pipe','inherit'],
-  });
+  const profile = await editorProfile();
   let browser;
   try {
-    const output = createInterface({input:agent.stdout});
-    const url = await Promise.race([
-      once(output,'line').then(([line]) => new URL(line)),
-      once(agent,'exit').then(() => { throw Error('Agent startup failed'); }),
-    ]);
-    output.close();
+    const url = await profile.start();
     browser = await chromium.launch({channel:'chrome', headless:true});
     const page = await browser.newPage({viewport:{width:1440,height:900}});
     page.setDefaultTimeout(5000);
@@ -319,12 +304,7 @@ async function check() {
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();
-    if (agent.exitCode === null && agent.pid) {
-      const closed = once(agent,'close');
-      agent.stdin.end();
-      await closed;
-    }
-    await cleanProfile(dir);
+    await profile.clean();
   }
 }
 check().catch(e => { console.error(e); process.exitCode = 1; });

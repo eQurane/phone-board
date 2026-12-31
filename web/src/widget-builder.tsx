@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { WidgetDraft } from './editor-draft';
+import type { DraftControls, WidgetDraft } from './editor-draft';
 import type { MetricDescriptor, Metrics, Monitoring } from './model';
 import { isContainer, kinds, parameters, validWidget, type Kind, type Layer, type Widget } from './widgets';
 import { WidgetCanvas } from './widget-canvas';
@@ -36,7 +36,7 @@ function makeLayer(widget: Widget, kind: Kind): Layer {
 export function WidgetBuilder({ draft, setDraft, autosave, catalog, metrics, monitoring, folders, count, busy, onSave, onBack, resources, upload, pages }: {
   pages: {id:string;name:string}[];
   resources: Resource[]; upload: Upload;
-  draft: WidgetDraft; setDraft: (draft: WidgetDraft) => void; autosave: {status:string; error:string; afterDrag:()=>void};
+  draft: WidgetDraft; setDraft: (draft: WidgetDraft) => void; autosave: DraftControls;
   catalog: MetricDescriptor[]; metrics: Metrics | null; monitoring?: Monitoring;
   folders: string[]; count: number; busy: boolean; onSave: (widget: Widget) => void; onBack: () => void;
 }) {

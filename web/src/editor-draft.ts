@@ -6,7 +6,7 @@ export type PageSelection = Partial<Record<ViewOrientation, string>>;
 export type WidgetDraft = { initial: Widget; current: Widget };
 export type Workspace = { layout: Layout; view: ViewOrientation; pages: PageSelection; widget?: WidgetDraft };
 type Snapshot = { draft: Workspace; savedAt: number };
-type Reply = { type: 'open'; published: Layout; saved: Snapshot | null; generation: number | null; transfer: number | null; failed: boolean }
+type Reply = { type: 'open'; published: Layout; saved: Snapshot | null; generation: number | null; transfer: number | null; error: string | null }
   | { type: 'request'; transfer: number | null }
   | { type: 'busy' }
   | { type: 'saved'; savedAt: number | null };
@@ -17,6 +17,7 @@ export function useEditorDraft(token: string, draft: Draft | null, view: ViewOri
   const [savedAt, setSavedAt] = useState<number>();
   const [error, setError] = useState('');
   const [owner, setOwner] = useState(false);
+  const [disconnected, setDisconnected] = useState(false);
   const [transfer, setTransfer] = useState<number | null>(null);
   const channel = useRef<{ update(data: Workspace): void; take(): void; flush(id?: number): void }>(undefined);
   useEffect(() => {
@@ -56,7 +57,7 @@ export function useEditorDraft(token: string, draft: Draft | null, view: ViewOri
         setGeneration(generation ?? undefined);
         setOwner(!!generation);
         setTransfer(reply.transfer);
-        setError(reply.failed ? 'Прежняя вкладка не смогла сохранить черновик' : '');
+        setError(reply.error ?? '');
         setSavedAt(reply.saved?.savedAt);
         current = undefined;
         restore(reply.published, reply.saved && !generation ? { ...reply.saved.draft, widget:undefined } : reply.saved?.draft);
@@ -74,16 +75,25 @@ export function useEditorDraft(token: string, draft: Draft | null, view: ViewOri
     };
     socket.onclose = () => {
       channel.current = undefined;
+      generation = null;
       setGeneration();
+      setOwner(false);
+      setDisconnected(true);
+      setTransfer(null);
       setError('Нет связи с хранилищем черновика. Откройте редактор заново.');
     };
     function close() {
       flush();
       socket.close();
     }
+    function resume(e: PageTransitionEvent) {
+      if (e.persisted) location.reload();
+    }
     window.addEventListener('pagehide', close);
+    window.addEventListener('pageshow', resume);
     return () => {
       window.removeEventListener('pagehide', close);
+      window.removeEventListener('pageshow', resume);
       close();
     };
   }, [token, restore, setGeneration]);
@@ -96,8 +106,10 @@ export function useEditorDraft(token: string, draft: Draft | null, view: ViewOri
     if (owner && transfer && !busy) channel.current?.flush(transfer);
   }, [owner, transfer, busy]);
   const time = savedAt && new Date(savedAt).toLocaleTimeString('ru-RU', {hour:'2-digit',minute:'2-digit'});
-  return { status: time ? 'Сохранён в ' + time : '', error, owner, transferring: !!transfer,
+  return { status: time ? 'Сохранён в ' + time : '', error, owner, disconnected, transferring: !!transfer,
     take: () => channel.current?.take(),
     // Run after React commits the pointer/drop event and the builder reports its new widget.
     afterDrag: () => queueMicrotask(() => channel.current?.flush()) };
 }
+
+export type DraftControls = Pick<ReturnType<typeof useEditorDraft>, 'status' | 'error' | 'transferring' | 'disconnected' | 'afterDrag'>;

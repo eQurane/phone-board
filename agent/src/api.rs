@@ -216,6 +216,15 @@ struct Upload {
     name: String,
 }
 
+async fn editing<'a>(
+    app: &'a App,
+    headers: &HeaderMap,
+) -> Result<tokio::sync::MutexGuard<'a, Data>, Error> {
+    let data = app.data.lock().await;
+    data.editors.check(headers)?;
+    Ok(data)
+}
+
 async fn upload(
     State(app): State<App>,
     headers: HeaderMap,
@@ -224,8 +233,7 @@ async fn upload(
 ) -> Reply {
     let item = Resource::identify(query.name, &bytes)
         .ok_or((StatusCode::BAD_REQUEST, "Проверьте имя и формат файла"))?;
-    let s = app.data.lock().await;
-    s.editors.check(&headers)?;
+    let s = editing(&app, &headers).await?;
     let mut library = Library::read(&s.db).map_err(|_| STORAGE)?;
     if library.revision != query.revision {
         return Err(STALE);
@@ -284,8 +292,7 @@ async fn remove_resource(
     headers: HeaderMap,
     Json(change): Json<Removal>,
 ) -> Reply {
-    let s = app.data.lock().await;
-    s.editors.check(&headers)?;
+    let s = editing(&app, &headers).await?;
     let mut library = Library::read(&s.db).map_err(|_| STORAGE)?;
     if library.revision != change.revision {
         return Err(STALE);
@@ -315,8 +322,7 @@ async fn save_library(
     if !value.valid() {
         return Err((StatusCode::BAD_REQUEST, "Проверьте настройки виджета"));
     }
-    let s = app.data.lock().await;
-    s.editors.check(&headers)?;
+    let s = editing(&app, &headers).await?;
     if Library::read(&s.db).map_err(|_| STORAGE)?.resources != value.resources
         || !value.save(&s.db).map_err(|_| STORAGE)?
     {
@@ -341,8 +347,7 @@ async fn publish(
     if !layout.valid() {
         return Err((StatusCode::BAD_REQUEST, "Некорректный макет"));
     }
-    let mut s = app.data.lock().await;
-    s.editors.check(&headers)?;
+    let mut s = editing(&app, &headers).await?;
     if s.layout.version != layout.version {
         return Err((StatusCode::CONFLICT, "Обновите страницу. Макет уже изменён"));
     }
