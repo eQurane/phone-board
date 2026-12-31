@@ -46,6 +46,7 @@ pub enum Input {
     },
     Resume {
         version: u64,
+        sha256: String,
     },
     Visibility {
         #[serde(default)]

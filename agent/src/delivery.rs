@@ -78,7 +78,10 @@ impl Delivery {
     }
 
     pub fn fail(&mut self, reason: Failure, retry: u8) {
-        if !self.ready && retry <= 30 {
+        // A verified staged file can still fail its final atomic rename.
+        let promotion = matches!(reason, Failure::Storage | Failure::Space);
+        if !self.confirmed && (!self.ready || promotion) && retry <= 30 {
+            self.ready = false;
             self.error = Some(reason);
             self.retry = retry;
         }

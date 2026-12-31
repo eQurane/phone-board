@@ -67,7 +67,7 @@ internal fun probeLeaf(port: Int = PORT): ByteArray {
 
 internal class PanelTransport(
     private val pairing: Pairing,
-    private val resources: PanelResources,
+    val resources: PanelResources,
     private val port: Int = PORT,
     events: okhttp3.EventListener = okhttp3.EventListener.NONE,
 ) {
@@ -104,13 +104,20 @@ internal class PanelTransport(
     fun approvalStatus(): Int = client.newCall(authorized("https://$HOST:$port/layout").head().build())
         .execute().use { it.code }
 
+    fun previous(copies: PanelCopies, target: Long): WorkingCopy? {
+        val copy = copies.previous(target) ?: return null
+        if (resources.missing(copy.layout.resources).isNotEmpty()) return null
+        resources.expose(copy.layout.resources)
+        return copy
+    }
+
     fun fetchLayout(
         announcement: JSONObject? = null,
         copies: PanelCopies? = null,
         progress: (JSONObject) -> Unit = {},
     ): LayoutResponse {
         val hash = announcement?.getString("sha256")
-        val cached = if (hash == null) null else storage { copies?.cached(hash) }
+        val cached = if (hash == null) null else storage { copies?.cached(announcement.getLong("version"), hash) }
         val bytes = cached?.bytes ?: client.newCall(authorized("https://$HOST:$port/layout").build())
             .execute().use { response ->
                 if (response.code != 200) return LayoutResponse(response.code)
@@ -133,7 +140,7 @@ internal class PanelTransport(
             }
         }
         val total = sizes.values.sum()
-        copies?.requireSpace(total + if (cached == null) bytes.size else 0)
+        copies?.requireSpace(total + if (cached == null) bytes.size else 0, layout, resources)
         var received = 0L
         fun report(files: Int) = progress(JSONObject().put("type", "progress").put("version", layout.version)
             .put("files", files).put("totalFiles", missing.size).put("bytes", received).put("totalBytes", total))
@@ -154,8 +161,8 @@ internal class PanelTransport(
                 }
                 if (source.read() != -1) throw DeliveryFailure("checksum")
             }
-            storage { resources.store(key, data) }
             report(index + 1)
+            storage { resources.store(key, data) }
         }
         val origin = cached?.source ?: CopySource.DOWNLOADED
         storage { copies?.save(layout, bytes, origin) }

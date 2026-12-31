@@ -98,6 +98,17 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
         syncPanel()
     }
 
+    override fun restoreLayout(previous: PanelLayout?) {
+        // Reset WebView's version filter so it can show the prior publication
+        // and accept another attempt at the same number.
+        panel.send("""{"type":"offline"}""")
+        displayedLayout = previous
+        latestLayout = previous
+        previous?.let(::applyOrientation)
+        updateView()
+        syncPanel()
+    }
+
     private fun applyOrientation(layout: PanelLayout) {
         val orientation = when (layout.json.optString("orientation")) {
             "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -172,6 +183,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
             connection.sendPanelRequest(PanelMediaProtocol.stopVisibility(displayedLayout?.version ?: layout.version))
             return
         }
+        if (!connection.presenting(layout)) return
         panel.send(JSONObject().put("type", "layout").put("layout", layout.json).toString())
         if (panel.hasBridge) {
             panel.send("""{"type":"foreground"}""")

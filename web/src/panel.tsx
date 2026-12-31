@@ -270,7 +270,8 @@ window.addEventListener('message', event => {
   }
   if (update.type === 'screen') snapshot = { ...snapshot, screen: update.screen };
   if (update.type === 'target') {
-    publication.target(update.version);
+    const discarded = publication.target(update.version);
+    if (discarded !== undefined) post({ type:'discard', version:discarded });
     return;
   }
   if (update.type === 'layout') {

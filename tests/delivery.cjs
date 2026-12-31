@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright-core');
 
-module.exports = async function checkDelivery(url, send, published) {
+module.exports = async function checkDelivery(url, send, published, connectOldPanel) {
   const browser = await chromium.launch({channel:'chrome', headless:true});
   try {
     const page = await browser.newPage({viewport:{width:1440,height:900}});
@@ -41,6 +41,15 @@ module.exports = async function checkDelivery(url, send, published) {
     await summary.waitFor();
     assert.equal(await label.inputValue(),'Следующая правка');
     await page.getByText('Есть неопубликованные изменения',{exact:true}).waitFor();
+    await connectOldPanel();
+    await details.getByText('Требуется обновление APK').waitFor();
+    const [checked] = await Promise.all([
+      page.waitForResponse(r=>r.url().endsWith('/api/retry-delivery')),
+      details.getByRole('button',{name:'Повторить'}).click(),
+    ]);
+    assert.equal(checked.status(),426);
+    await page.getByText('Обновите APK Phone Board до версии 0.8',{exact:true}).waitFor();
+    assert.equal(await page.getByRole('button',{name:'Применить',exact:true}).isDisabled(),true);
     console.log('PASS: delayed publication response, progress, retry and independent draft');
   } finally { await browser.close(); }
 };

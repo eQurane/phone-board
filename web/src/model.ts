@@ -120,6 +120,7 @@ export type MediaState = { player: MediaPlayer | null; mixer: { master: MixerCha
 export type MediaAction = 'play' | 'pause' | 'previous' | 'next' | 'seek' | 'volume' | 'mute';
 export type MediaCommand = { action: MediaAction | 'volumeUp' | 'volumeDown' | 'unmute'; target: string; value?: number; button?: string };
 export type PanelRequest =
+  | { type: 'discard'; version: number }
   | ({ type: 'discordCommand'; id: number; version: number; card: string } & DiscordPanelCommand)
   | ({ type: 'command'; id: number; version: number; card:string } & MediaCommand)
   | { type: 'workArea'; orientation: ViewOrientation; viewportWidth: number; viewportHeight: number; width: number; height: number }

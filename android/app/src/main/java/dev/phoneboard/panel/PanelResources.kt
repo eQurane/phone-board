@@ -22,7 +22,7 @@ internal class PanelResources(private val directory: File) {
     fun expose(keys: Set<String>) { active = active + keys }
 
     fun retain(keys: Set<String>) {
-        active = keys
+        active = active.intersect(keys)
         directory.listFiles()?.filterNot { it.name in keys }?.forEach { it.delete() }
     }
 

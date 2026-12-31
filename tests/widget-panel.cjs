@@ -134,10 +134,15 @@ async function check() {
     await page.waitForTimeout(380);
     await page.mouse.move(7,7);
     await page.mouse.down();
-    for (const n of [1,2,3]) await emit({type:'layout',layout:{...layout,version:version+n}});
+    for (const n of [1,2,3]) {
+      await emit({type:'target',version:version+n});
+      await emit({type:'layout',layout:{...layout,version:version+n}});
+    }
     await page.waitForTimeout(150);
     const switches = () => page.evaluate(v=>window.sent.filter(m=>m.type==='visibility'&&m.visible&&m.version>v).map(m=>m.version),version);
     assert.deepEqual(await switches(),[]);
+    assert.deepEqual(await page.evaluate(()=>window.sent.filter(m=>m.type==='discard').map(m=>m.version)),
+      [version+1,version+2]);
     await page.mouse.up();
     await page.waitForFunction(v=>window.sent.some(m=>m.type==='visibility'&&m.visible&&m.version===v),version+3);
     assert.deepEqual([...new Set(await switches())],[version+3]);

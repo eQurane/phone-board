@@ -28,10 +28,38 @@ internal class PanelDelivery(
     private val transport: PanelTransport,
     private val copies: PanelCopies,
     private val send: (String) -> Unit,
+    private val restoring: (PanelLayout) -> Unit = {},
+    private val rollback: (PanelLayout, PanelLayout?) -> Unit = { _, _ -> },
     private val ready: (PanelLayout) -> Unit,
 ) {
     @Volatile private var target: JSONObject? = null
     @Volatile private var closed = false
+    private var reconciled = false
+    private var waitingForSpace: JSONObject? = null
+    // Only the WSS worker processes visibility and authorizations to present.
+    private var committed: PanelLayout? = null
+    private var failedPromotion: Long? = null
+
+    fun present(version: Long) {
+        if (failedPromotion == version) failedPromotion = null
+    }
+
+    fun visible(layout: PanelLayout, request: String) {
+        val version = layout.version
+        if (closed || failedPromotion == version) return
+        if (committed?.version == version) return send(request)
+        try {
+            storage { copies.promote(layout) }
+        } catch (error: Exception) {
+            failedPromotion = version
+            rollback(layout, committed)
+            send("""{"type":"failed","version":$version,"reason":"${failureReason(error)}","retry":0}""")
+            return
+        }
+        committed = layout
+        send(JSONObject(request).put("committed", true).toString())
+        if (!closed) downloads.execute { copies.collect(transport.resources) }
+    }
 
     fun offer(event: JSONObject) {
         if (closed || event.optLong("version") < (target?.optLong("version") ?: 1L)) return
@@ -39,28 +67,56 @@ internal class PanelDelivery(
         downloads.execute { receive(event, 0) }
     }
 
-    fun close() { closed = true }
+    fun discard(version: Long) {
+        if (closed || version >= (target?.optLong("version") ?: return)) return
+        downloads.execute {
+            if (closed || !copies.discard(version)) return@execute
+            // A fast space check may have run before WebView cancelled its
+            // pending layout. Re-evaluate only after releasing that reference.
+            waitingForSpace?.takeIf { it === target }?.let { receive(it, 0) }
+        }
+    }
+
+    fun close() {
+        closed = true
+        copies.disconnected()
+    }
 
     private fun receive(event: JSONObject, previous: Int) {
         fun current() = !closed && target === event
         if (!current()) return
+        waitingForSpace = null
         val version = event.getLong("version")
         try {
+            if (!reconciled) {
+                val working = try { transport.previous(copies, version) } catch (_: IOException) { null }
+                if (!current()) return
+                reconciled = true
+                if (working != null) {
+                    restoring(working.layout)
+                    resume(working.layout.version, working.sha256)
+                }
+            }
             val result = transport.fetchLayout(event, copies) {
                 if (!current()) throw IOException("Superseded")
                 send(it.toString())
             }
             if (!current()) return
             val layout = result.layout ?: throw DeliveryFailure(if (result.code == 426) "incompatible" else "network")
-            val type = if (result.applied) "resume" else "saved"
             ready(layout)
-            send("""{"type":"$type","version":$version}""")
+            if (result.applied) resume(version, event.getString("sha256"))
+            else send("""{"type":"saved","version":$version}""")
         } catch (error: Exception) {
             if (!current()) return
             val reason = failureReason(error)
+            if (reason == "space") waitingForSpace = event
             val retry = retrySeconds(reason, previous)
             send("""{"type":"failed","version":$version,"reason":"$reason","retry":$retry}""")
             if (retry > 0) downloads.schedule({ receive(event, retry) }, retry.toLong(), TimeUnit.SECONDS)
         }
+    }
+
+    private fun resume(version: Long, hash: String) {
+        send("""{"type":"resume","version":$version,"sha256":"$hash"}""")
     }
 }

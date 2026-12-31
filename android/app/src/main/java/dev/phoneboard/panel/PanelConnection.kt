@@ -28,6 +28,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
         fun statusChanged(status: PanelStatus)
         fun layoutTarget(version: Long)
         fun layoutReceived(layout: PanelLayout)
+        fun restoreLayout(previous: PanelLayout?)
         fun metricsReceived(metrics: String)
         fun panelEventReceived(message: String)
     }
@@ -37,6 +38,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
     private class EventSession {
         lateinit var delivery: PanelDelivery
         @Volatile var wanted = 0L
+        @Volatile var restoring: PanelLayout? = null
         @Volatile var downloaded: PanelLayout? = null
         @Volatile var prepared: PanelLayout? = null
         @Volatile var shown: PanelLayout? = null
@@ -98,35 +100,45 @@ internal class PanelConnection(private val store: PanelStore, private val listen
         main.removeCallbacksAndMessages(null)
     }
 
-    fun sendPanelRequest(message: String): Boolean =
-        events?.takeIf { !stopped && it.isOpen }?.socket?.send(message) == true
+    fun sendPanelRequest(message: String): Boolean {
+        val session = events?.takeIf { !stopped && it.isOpen } ?: return false
+        withEvents(session) { if (session.isOpen) session.socket?.send(message) }
+        return true
+    }
 
     fun sendBridgeRequest(message: JSONObject): Boolean {
         val session = events?.takeIf { !stopped && it.isOpen } ?: return false
+        if (message.optString("type") == "discard") {
+            val version = message.optLong("version")
+            if (version > 0 && version != session.shown?.version) session.delivery.discard(version)
+            return true
+        }
         val request = PanelMediaProtocol.request(message, supportsDiscord = true) ?: return false
         if (message.optString("type") == "visibility" && message.optBoolean("visible")) {
             return visible(message.getLong("version"), request)
         }
-        return session.socket?.send(request) == true
+        withEvents(session) { if (session.isOpen) session.socket?.send(request) }
+        return true
+    }
+
+    fun presenting(layout: PanelLayout): Boolean {
+        val session = events?.takeIf { !stopped && it.isOpen } ?: return false
+        if (session.shown !== layout && session.prepared !== layout) return false
+        store.copies.presenting(layout)
+        return true
     }
 
     fun visible(version: Long, request: String): Boolean {
         val session = events?.takeIf { !stopped && it.isOpen } ?: return false
-        if (session.shown?.version != version) {
-            val layout = session.prepared?.takeIf { it.version == version } ?: return false
+        if (version < (session.shown?.version ?: 0L)) return false
+        val layout = session.shown?.takeIf { it.version == version }
+            ?: store.copies.presented(version) ?: return false
+        if (session.shown !== layout) {
             session.shown = layout
             session.discord = null
-            downloads.execute {
-                try {
-                    store.copies.activate(layout, store.resources)
-                } catch (error: IOException) {
-                    // The verified staged copy is still backed by layout.next.
-                    // Keep both resource sets and retry promotion on reconnect.
-                }
-            }
-            return session.socket?.send(JSONObject(request).put("committed", true).toString()) == true
         }
-        return session.socket?.send(request) == true
+        withEvents(session) { if (session.isOpen) session.delivery.visible(layout, request) }
+        return true
     }
 
     fun displayedLayout(): PanelLayout? = events?.shown
@@ -214,6 +226,16 @@ internal class PanelConnection(private val store: PanelStore, private val listen
         val session = EventSession()
         session.delivery = PanelDelivery(downloads, client, store.copies, { message ->
             if (events === session && session.isOpen) session.socket?.send(message)
+        }, restoring = { session.restoring = it }, rollback = { failed, previous ->
+            deliver {
+                if (events === session && session.isOpen && session.shown === failed &&
+                    session.prepared === failed) {
+                    session.shown = previous
+                    session.prepared = previous
+                    store.copies.discard(failed.version)
+                    restoreLayout(previous)
+                }
+            }
         }) { layout -> session.downloaded = layout }
         events = session
         val socket = client.openEvents(object : WebSocketListener() {
@@ -275,12 +297,18 @@ internal class PanelConnection(private val store: PanelStore, private val listen
                 session.delivery.offer(event)
             }
             "present" -> {
-                val layout = session.downloaded ?: return
-                if (layout.version != event.optLong("version") || layout.version != session.wanted) return
+                val version = event.optLong("version")
+                val previous = session.restoring?.takeIf { it.version == version && session.prepared == null }
+                val layout = previous ?: session.downloaded?.takeIf {
+                    it.version == version && version == session.wanted
+                } ?: return
+                session.restoring = null
+                session.delivery.present(version)
                 session.prepared = layout
                 show(PanelStatus.Connected)
                 deliver {
-                    if (events === session && session.isOpen && layout.version == session.wanted) layoutReceived(layout)
+                    if (events === session && session.isOpen && session.prepared === layout &&
+                        (previous != null || layout.version == session.wanted)) layoutReceived(layout)
                 }
             }
             "media" -> if (event.optJSONObject("media") != null) {

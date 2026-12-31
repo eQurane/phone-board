@@ -24,7 +24,7 @@ export function DeliveryStatus({ agent, version, retry }: {
   const { applied, saved, confirmed } = delivery;
   const current = version === agent.layout.version;
   const progress = current && delivery.progress;
-  const error = current && delivery.error;
+  const error = agent.upgradeRequired ? 'incompatible' : current && delivery.error;
   const synced = current && confirmed && applied === version && agent.connected;
   const stage = agent.upgradeRequired ? 'Требуется обновление APK'
     : !agent.connected ? 'Ожидание подключения'

@@ -288,7 +288,8 @@ async function delivery(){
     safeInsets:{top:0,right:0,bottom:0,left:0}}});
   await until(async()=> (await admin('state')).screen?.orientation==='portrait');
   assert.equal((await admin('state')).panelVisible,null);
-  send({type:'resume',version:2});
+  const hashOf = version => samples.findLast(s=>s.type==='layout'&&s.version===version)?.sha256;
+  send({type:'resume',version:2,sha256:hashOf(2)});
   send({type:'visibility',version:2,visible:true,cards:[]});
   await until(async()=> (await admin('state')).panelVisible===true);
   for(let version=2;version<=4;version++) await admin('publish',wire(version,cardsFrom(initial)));
@@ -297,12 +298,13 @@ async function delivery(){
   assert.equal((await state()).applied,2);
   await disconnect();
   await connect();
-  send({type:'resume',version:5});
+  await until(()=>hashOf(5));
+  send({type:'resume',version:5,sha256:hashOf(5)});
   await until(async()=> (await state()).applied===5);
   visibility(5,cardsFrom(initial));
   report(2,false,[]);
   send({type:'failed',version:2,reason:'space',retry:0});
-  send({type:'resume',version:2});
+  send({type:'resume',version:2,sha256:hashOf(2)});
   await until(async()=> (await admin('state')).panelVisible===true);
   assert.equal((await state()).applied,5);
   assert.equal((await state()).error,null);
@@ -325,10 +327,57 @@ async function delivery(){
     send({type:'visibility',version:6,visible:true,committed:true,cards:[]});
     await delay(120);
     assert.equal((await state()).applied,7);
+    // #8 reached the screen, but the USB link dropped before its first visibility report.
+    await admin('publish',wire(7,cardsFrom(initial)));
+    await until(()=>samples.some(s=>s.type==='layout'&&s.version===8));
+    const resume={type:'resume',version:8,sha256:hashOf(8)};
+    send({type:'saved',version:8});
+    await until(()=>samples.some(s=>s.type==='present'&&s.version===8));
+    await disconnect();
+    await admin('publish',wire(8,[]));
+    for (const restart of [false,true]) {
+      if (restart) { await stop(); await start(); }
+      samples.length=0;
+      await connect();
+      send(resume);
+      send({type:'failed',version:9,reason:'space',retry:0});
+      await until(async()=> (await state()).error==='space');
+      assert.equal((await state()).applied,8,'recover the actual phone version before delivering #9');
+      assert.equal((await state()).confirmed,false);
+      await until(()=>samples.some(s=>s.type==='present'&&s.version===8));
+      send({type:'visibility',version:8,visible:true,cards:cardsFrom(initial).map(c=>c.id)});
+      await until(()=>samples.some(s=>s.type==='metrics'&&s.version===8));
+      await disconnect();
+    }
+    await connect();
+    send({...resume,sha256:'0'.repeat(64)});
+    send({type:'visibility',version:8,visible:true,cards:[]});
+    send({type:'failed',version:9,reason:'space',retry:0});
+    await until(async()=> (await state()).error==='space');
+    assert.equal((await admin('state')).panelVisible,null,'mismatched snapshot must not restore permissions');
+    await admin('retry-delivery',{version:9});
+    send({type:'saved',version:9});
+    await until(()=>samples.some(s=>s.type==='present'&&s.version===9));
+    send({type:'failed',version:9,reason:'storage',retry:0});
+    await until(async()=> (await state()).error==='storage',10);
+    assert.equal((await state()).applied,8);
+    assert.equal((await state()).ready,false);
+    await admin('retry-delivery',{version:9});
+    report(9,true,[]);
+    await until(async()=> (await state()).applied===9);
+    send(resume);
+    send({type:'visibility',version:8,visible:true,cards:[]});
+    await delay(120);
+    assert.equal((await state()).applied,9);
   }
   if(process.argv.includes('--browser')) {
     const {default:check}=await import('./delivery.cjs');
-    await check(editor+'/#'+token,send,()=>mobile('/layout'));
+    await check(editor+'/#'+token,send,()=>mobile('/layout'),async()=>{
+      await disconnect();
+      await mobile('/layout',null,426,'8');
+    });
+    assert.equal((await admin('history')).length,6);
+    assert.equal((await admin('state')).upgradeRequired,true);
   }
   console.log('PASS: saved vs applied, old readings, reconnect, supersession and stale reports');
 }

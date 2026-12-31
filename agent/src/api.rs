@@ -402,6 +402,11 @@ async fn retry_delivery(
     Json(request): Json<Retry>,
 ) -> Reply {
     let mut s = editing(&app, &headers).await?;
+    // An old APK cannot open WSS. Recheck compatibility without clearing
+    // the publication guard or queuing work for another session.
+    if s.upgrade_required() {
+        return Err(UPGRADE);
+    }
     if !s.connected || request.version != s.layout.version || s.delivery.error.is_none() {
         return Err(PANEL_UNAVAILABLE);
     }
@@ -659,11 +664,47 @@ fn reading(m: Option<Metrics>, version: Option<u64>) -> Option<Message> {
         )
     })
 }
+fn layout_digest(layout: &Layout) -> String {
+    // Hash the exact JSON returned by /layout, including both dashboards.
+    hex::encode(Sha256::digest(json!(layout).to_string()))
+}
+
+fn present(version: u64) -> Message {
+    Message::Text(
+        json!({"type":"present","version":version})
+            .to_string()
+            .into(),
+    )
+}
+
+fn resume_panel(s: &mut Data, version: u64, digest: &str) -> Option<Message> {
+    if s.delivery.applied.is_some_and(|last| version < last) || version > s.layout.version {
+        return None;
+    }
+    if version == s.layout.version {
+        if layout_digest(&s.layout) != digest {
+            return None;
+        }
+        s.delivery.applied(version);
+        s.delivery.saved(version);
+    } else {
+        // Never grant permissions from a phone-supplied layout. Only restore an
+        // exact match from our history, leaving the newer delivery pending.
+        let previous = profile::snapshot(&s.db, version).ok()??;
+        if previous.version != version || layout_digest(&previous) != digest {
+            return None;
+        }
+        s.delivery.previous = Some(previous);
+        s.delivery.applied = Some(version);
+        s.delivery.saved = s.delivery.saved.max(Some(version));
+    }
+    Some(present(version))
+}
+
 async fn revision(app: &App, version: &mut tokio::sync::watch::Receiver<u64>) -> Message {
     let s = app.data.lock().await;
     version.borrow_and_update();
-    // Hash the exact JSON returned by /layout, including both dashboards.
-    let digest = hex::encode(Sha256::digest(json!(s.layout).to_string()));
+    let digest = layout_digest(&s.layout);
     Message::Text(
         json!({"type":"layout","version":s.layout.version,"sha256":digest})
             .to_string()
@@ -777,16 +818,23 @@ async fn stream(app: App, hash: String, mut socket: WebSocket) {
                             if version==s.layout.version { s.delivery.fail(reason,retry); }
                             None
                         }
-                        Ok(report @ (Input::Saved{version:v} | Input::Resume{version:v}))=>{
+                        Ok(Input::Resume{version:v,sha256})=>{
+                            let mut s=app.data.lock().await;
+                            if *generation.borrow()!=id {break}
+                            if first_report {
+                                first_report=false;
+                                let restored=resume_panel(&mut s,v,&sha256);
+                                if restored.is_some() { reset_readings(&app,&mut s); }
+                                restored
+                            } else {None}
+                        }
+                        Ok(Input::Saved{version:v})=>{
                             let mut s=app.data.lock().await;
                             if *generation.borrow()!=id {break}
                             if v==s.layout.version && !s.delivery.ready {
-                                if matches!(report, Input::Resume{..}) && first_report {
-                                    s.delivery.applied(v);
-                                }
                                 s.delivery.saved(v);
                                 first_report=false;
-                                Some(Message::Text(json!({"type":"present","version":v}).to_string().into()))
+                                Some(present(v))
                             } else {None}
                         }
                         Ok(Input::Visibility{version:shown,visible,cards,committed})=>{
