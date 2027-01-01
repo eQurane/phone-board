@@ -33,6 +33,7 @@ use tokio::sync::{watch, Mutex};
 
 type App = Arc<Agent>;
 struct Agent {
+    usb: Option<usb::Service>,
     wake: std::sync::mpsc::SyncSender<()>,
     controller: controller::Controller,
     data: Mutex<Data>,
@@ -55,7 +56,8 @@ struct Data {
     live: live::Preview,
     paired: Option<String>,
     pending: Option<api::Pending>,
-    adb: String,
+    usb: usb::Status,
+    usb_settings: usb::Settings,
     connected: bool,
     incompatible_panel: Option<Instant>,
     migration_notice: bool,
@@ -140,6 +142,7 @@ async fn run(headless: bool) -> Result<()> {
     let (discord, changes) = discord::Integration::new(&p.db);
     let (wake, alarms) = std::sync::mpsc::sync_channel(1);
     let app = Arc::new(Agent {
+        usb: (!manual).then(|| usb::Service::new(dir.clone())),
         wake,
         controller,
         host,
@@ -154,6 +157,7 @@ async fn run(headless: bool) -> Result<()> {
             discord,
             viewport: None,
             screen: None,
+            usb_settings: usb::Settings::load(&p.db)?,
             db: p.db,
             layout: p.layout,
             delivery: Default::default(),
@@ -167,12 +171,11 @@ async fn run(headless: bool) -> Result<()> {
             page_commands: None,
             last_editor: None,
             media_preview: None,
-            adb: if manual {
+            usb: usb::Status::new(if manual {
                 "ADB отключён"
             } else {
                 "Поиск USB"
-            }
-            .into(),
+            }),
         }),
     });
     let url = format!("http://{}/#{}", app.host, app.admin);
@@ -219,7 +222,7 @@ async fn run(headless: bool) -> Result<()> {
         }
     } else {
         let stop = stop.clone();
-        let runtime = (!manual).then(tokio::runtime::Handle::current);
+        let runtime = (!manual).then(|| (tokio::runtime::Handle::current(), Arc::downgrade(&app)));
         std::thread::spawn(move || desktop::tray(url, stop, runtime));
     }
     tokio::select! {

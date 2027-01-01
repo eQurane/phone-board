@@ -13,7 +13,8 @@ fn wide(s: &str) -> Vec<u16> {
 }
 static URL: OnceLock<String> = OnceLock::new();
 static STOP: OnceLock<tokio::sync::watch::Sender<bool>> = OnceLock::new();
-static LAUNCH: OnceLock<tokio::runtime::Handle> = OnceLock::new();
+type Launcher = (tokio::runtime::Handle, std::sync::Weak<crate::Agent>);
+static LAUNCH: OnceLock<Launcher> = OnceLock::new();
 pub fn unlocked() -> bool {
     unsafe {
         let mut raw = null_mut();
@@ -92,8 +93,10 @@ unsafe extern "system" fn handler(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             } else if action == 2 {
                 DestroyWindow(hwnd);
             } else if action == 3 {
-                if let Some(runtime) = LAUNCH.get() {
-                    runtime.spawn(crate::usb::launch_panel());
+                if let Some((runtime, app)) = LAUNCH.get() {
+                    if let Some(app) = app.upgrade() {
+                        runtime.spawn(crate::usb::launch_panel(app));
+                    }
                 }
             }
         }
@@ -104,11 +107,7 @@ unsafe extern "system" fn handler(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     }
     0
 }
-pub fn tray(
-    url: String,
-    stop: tokio::sync::watch::Sender<bool>,
-    runtime: Option<tokio::runtime::Handle>,
-) {
+pub fn tray(url: String, stop: tokio::sync::watch::Sender<bool>, runtime: Option<Launcher>) {
     let _ = URL.set(url);
     if let Some(runtime) = runtime {
         let _ = LAUNCH.set(runtime);

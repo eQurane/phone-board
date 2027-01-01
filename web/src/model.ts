@@ -134,6 +134,8 @@ export type AgentState = {
   media?: MediaState | null;
   discord?: DiscordPanelState;
   adb: string;
+  usbSettings?: { autoOpen: boolean; wake: boolean };
+  usb?: { missing: boolean; device: { serial: string; transport: string } | null };
   paired: boolean;
   connected: boolean;
   pending: Pending | null;
@@ -463,6 +465,11 @@ export function isAgentState(value: unknown): value is AgentState {
     && (value.media == null || isMediaState(value.media))
     && (value.discord === undefined || isDiscordPanelState(value.discord))
     && typeof value.adb === 'string' && typeof value.paired === 'boolean' && typeof value.connected === 'boolean'
+    && (value.usbSettings === undefined || (isObject(value.usbSettings)
+      && typeof value.usbSettings.autoOpen === 'boolean' && typeof value.usbSettings.wake === 'boolean'))
+    && (value.usb === undefined || (isObject(value.usb) && typeof value.usb.missing === 'boolean'
+      && (value.usb.device === null || (isObject(value.usb.device)
+        && typeof value.usb.device.serial === 'string' && typeof value.usb.device.transport === 'string'))))
     && (value.migrationNotice === undefined || typeof value.migrationNotice === 'boolean')
     && (value.upgradeRequired === undefined || typeof value.upgradeRequired === 'boolean')
     && (value.catalog === undefined || isCatalog(value.catalog))

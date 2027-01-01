@@ -185,6 +185,16 @@
 .adb-status { display: flex; gap: 8px; align-items: center; padding-top: 13px; border-top: 1px solid var(--border); color: #b0bac5; font-size: 12px; }
 .adb-status span:last-child { margin-left: auto; text-align: right; }
 .pair-dialog .dialog-message { margin-bottom: 0; }
+.pair-dialog:has(.phone-sections) { width: min(540px, 94vw); overflow-wrap: anywhere; }
+.phone-sections { display: flex; flex-wrap: wrap; gap: 6px; margin: 16px 0; }
+.phone-sections button { flex: auto; font-size: 13px; }
+.phone-sections button[aria-pressed=true] { color: var(--accent); border-color: #466c60; background: #1b2c27; }
+.pair-dialog label { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.pair-dialog input { accent-color: var(--accent); }
+.pair-dialog a { color: var(--accent); }
+.apk-picker { position: relative; justify-content: center; }
+.apk-picker input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.apk-picker:focus-within { outline: 2px solid var(--accent); }
 
 @media (max-width: 990px) {
   .workspace { grid-template-columns: minmax(165px, 185px) minmax(300px, 1fr) minmax(215px, 245px); gap: 10px; }

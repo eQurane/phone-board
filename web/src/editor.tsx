@@ -876,6 +876,22 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
   const dialog = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [section, setSection] = useState('Подключение');
+  const [manual, setManual] = useState(false);
+  const device = agent?.usb?.device;
+  const [apk, setApk] = useState<File>();
+  useEffect(() => { setApk(undefined); }, [device?.serial, device?.transport, section]);
+  const [settings, setSettings] = useState(agent?.usbSettings);
+  useEffect(() => { if (pending) setSection('Подключение'); }, [pending?.code]);
+  useEffect(() => { setSettings(agent?.usbSettings); }, [agent?.usbSettings?.autoOpen, agent?.usbSettings?.wake]);
+
+  function changeSettings(next: NonNullable<typeof settings>) {
+    setSettings(next);
+    void perform(async () => {
+      try { await client.usbSettings(next); }
+      catch (error) { setSettings(agent?.usbSettings); throw error; }
+    }, 'Сохранено на ПК');
+  }
 
   useEffect(() => { dialog.current?.showModal(); }, []);
 
@@ -898,6 +914,43 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
       <button type="button" className="icon-button" aria-label="Закрыть" onClick={() => dialog.current?.close()}><Icon name="close" /></button>
     </div>
     <h2 id="pair-title">Подключение телефона</h2>
+    <div className="phone-sections">
+      {['Подключение', 'Поведение панели', 'Приложение'].map(name =>
+        <button key={name} type="button" className="button" disabled={busy} aria-pressed={section === name}
+          onClick={() => { setSection(name); setMessage(''); }}>{name}</button>)}
+    </div>
+    {section === 'Приложение' ? <>
+      <p>Для новой установки или обновления Phone Board выберите PhoneBoard-debug.apk. Для прежнего Phone Box нужен PhoneBoard-PhoneBox-upgrade-debug.apk с той же подписью.</p>
+      {device ? <>
+        <p>Телефон по USB · <strong>{device.serial}</strong></p>
+        {apk ? <>
+          <p>Установить <strong>{apk.name}</strong> на этот телефон? При обновлении Android сохранит данные приложения. Используйте APK из доверенного источника.</p>
+          <button className="button primary-button dialog-action" disabled={busy} onClick={() => void perform(async () => {
+            await client.installApk(device,apk);
+            setApk(undefined);
+          }, 'APK установлен. Откройте панель на телефоне или из трея.')}>
+            {busy ? 'Проверьте запрос на телефоне…' : 'Подтвердить установку'}</button>
+          <button className="button dialog-action" disabled={busy} onClick={() => setApk(undefined)}>Отмена</button>
+        </> : <label className="button dialog-action apk-picker">Выбрать APK
+          <input type="file" accept=".apk" disabled={busy} onChange={e => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (!file) return;
+            if (file.size > 64 * 1024 * 1024) { setMessage('Размер APK больше 64 МиБ.'); return; }
+            setMessage('');
+            setApk(file);
+          }} />
+        </label>}
+      </> : <p>{agent?.adb} Проверьте раздел «Подключение».</p>}
+      <p>Для ручной установки откройте APK на телефоне. Не удаляйте прежнюю панель, чтобы сохранить привязку.</p>
+    </> : section === 'Поведение панели' ? settings && <>
+      <label><input type="checkbox" disabled={busy || !agent} checked={settings.autoOpen}
+        onChange={e => changeSettings({...settings,autoOpen:e.target.checked})}/>Открывать при подключении USB</label>
+      <p>Если выключено, запустите панель на телефоне или из трея. Уже открытая панель подключится сама.</p>
+      <label><input type="checkbox" disabled={busy || !agent} checked={settings.wake}
+        onChange={e => changeSettings({...settings,wake:e.target.checked})}/>Пробуждать и разблокировать</label>
+      <p>При запуске по USB экран включится. Простое смахивание можно пропустить. PIN-код, пароль или графический ключ вводите на телефоне.</p>
+    </> : <>
     {pending ? <>
       <p>Сверьте этот код с кодом в приложении Phone Board на телефоне и подтвердите, если они совпадают.</p>
       <div className="pair-code" aria-label={`Код ${pending.code}`}>{pending.code}</div>
@@ -910,6 +963,18 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
         onClick={() => void perform(onRevoke, 'Привязка удалена.')}>Отвязать телефон</button>
     </> : <p>{agent ? 'Подключите телефон к ПК по USB и откройте на нём приложение Phone Board. Когда телефон запросит подключение, здесь появится код.' : 'Подключение станет доступно, когда агент будет на связи.'}</p>}
     {agent?.adb && <div className="adb-status"><Icon name="plug" size={16} /><span>ADB</span><span>{agent.adb}</span></div>}
+    {agent?.usb?.missing && (manual ? <>
+      <p>Установите Platform Tools в Android SDK (ANDROID_HOME или ANDROID_SDK_ROOT). Агент повторяет поиск каждые 10 секунд.</p>
+      <button className="button dialog-action" onClick={() => setManual(false)}>Вернуться к загрузке</button>
+    </> : <>
+      <p>Загрузить Android SDK Platform Tools с сайта Google в папку Phone Board? Системный PATH не изменится.</p>
+      <p><a href="https://developer.android.com/tools/releases/platform-tools" target="_blank" rel="noreferrer">Условия Android SDK и ручная установка</a></p>
+      <button className="button primary-button dialog-action" disabled={busy}
+        onClick={() => void perform(client.prepareUsb,'Инструменты готовы. Проверяем USB…')}>
+        {busy ? 'Загрузка…' : 'Принять условия и загрузить'}</button>
+      <button className="button dialog-action" disabled={busy} onClick={() => setManual(true)}>Не сейчас</button>
+    </>)}
+    </>}
     {message && <p className="dialog-message" role="status">{message}</p>}
   </dialog>;
 }

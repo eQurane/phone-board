@@ -81,6 +81,12 @@ pub fn editor(app: App) -> Router {
         )
         .route("/api/discord/voice", post(crate::discord::voice))
         .route("/api/approve", post(approve))
+        .route("/api/usb/settings", post(usb_settings))
+        .route("/api/usb/tools", post(usb_tools))
+        .route(
+            "/api/usb/apk",
+            post(usb_apk).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
         .route("/api/revoke", post(revoke))
         .route_layer(middleware::from_fn_with_state(app.clone(), editor_auth));
     private
@@ -146,6 +152,37 @@ async fn assets(uri: Uri) -> Response {
       (header::CONTENT_SECURITY_POLICY,"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'"),
       (header::REFERRER_POLICY,"no-referrer")],file.contents()).into_response()
 }
+async fn usb_apk(
+    State(app): State<App>,
+    axum::extract::Query(device): axum::extract::Query<crate::usb::Device>,
+    apk: axum::body::Bytes,
+) -> Reply {
+    app.usb
+        .as_ref()
+        .ok_or(FORBIDDEN)?
+        .install(device, &apk)
+        .await
+        .map_err(|reason| (StatusCode::CONFLICT, reason))?;
+    Ok(Json(json!({})))
+}
+
+async fn usb_tools(State(app): State<App>) -> Reply {
+    app.usb
+        .as_ref()
+        .ok_or(FORBIDDEN)?
+        .prepare(&app)
+        .await
+        .map_err(|reason| (StatusCode::CONFLICT, reason))?;
+    Ok(Json(json!({})))
+}
+
+async fn usb_settings(State(app): State<App>, Json(settings): Json<crate::usb::Settings>) -> Reply {
+    let mut data = app.data.lock().await;
+    settings.save(&data.db).map_err(|_| STORAGE)?;
+    data.usb_settings = settings;
+    Ok(Json(json!(settings)))
+}
+
 async fn state(State(app): State<App>, uri: Uri) -> Json<Value> {
     let mut s = app.data.lock().await;
     if s.paired.is_none() && !s.active() {
@@ -177,7 +214,8 @@ async fn state(State(app): State<App>, uri: Uri) -> Json<Value> {
         .filter(|p| p.expires > Instant::now())
         .map(|p| json!({"code":p.code,"name":p.name}));
     Json(
-        json!({"layout":s.layout,"metrics":metrics,"adb":s.adb,"paired":s.paired.is_some(),"connected":s.connected,"pending":pending,
+        json!({"layout":s.layout,"metrics":metrics,"adb":s.usb.message,"usb":s.usb,"paired":s.paired.is_some(),"connected":s.connected,"pending":pending,
+            "usbSettings": s.usb_settings,
             "panelPages":s.streaming().then(||json!({
                 "portrait":panel.portrait.pages.iter().map(|p|&p.id).collect::<Vec<_>>(),
                 "landscape":panel.landscape.pages.iter().map(|p|&p.id).collect::<Vec<_>>()

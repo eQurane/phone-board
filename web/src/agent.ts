@@ -65,6 +65,10 @@ export function agentClient(token: string) {
       return value;
     },
     approve: (code: string) => post('approve', { code }),
+    usbSettings: (settings: NonNullable<AgentState['usbSettings']>) => post('usb/settings', settings),
+    prepareUsb: () => post('usb/tools', {}),
+    installApk: (device: {serial:string; transport:string}, file: File) =>
+      request('usb/apk?' + new URLSearchParams(device), {method:'POST', body:file}),
     dismissMigration: () => post('dismiss-migration', {}),
     revoke: () => post('revoke', {}),
     retryDelivery: (version: number) => post('retry-delivery', {version}),
