@@ -159,23 +159,21 @@ async function check() {
     await page.waitForFunction(v=>window.sent.some(m=>m.type==='visibility'&&m.version===v),liveVersion+1);
     await emit({type:'media',version:liveVersion+1,media:{player,mixer}});
     const pause=button('Пауза');
-    await pause.waitFor();
+    const actions = ()=>page.evaluate(()=>window.sent.filter(m=>m.action).length);
+    async function cancelledPress(control, update, changed, reason, position) {
+      const before = await actions();
+      await control.hover({position});
+      await page.mouse.down();
+      await update();
+      await changed.waitFor();
+      await page.mouse.up();
+      assert.equal(await actions(),before,reason);
+    }
     // Live telemetry can change the meaning of a toggle without a new layout.
-    await pause.hover();
-    await page.mouse.down();
-    await emit({type:'media',version:liveVersion+1,media:{player:{...player,playing:false},mixer}});
-    await button('Слушать').waitFor();
-    await page.mouse.up();
-    assert.equal(await page.evaluate(()=>window.sent.filter(m=>m.action).length),5,
-      'an interrupted Pause must not start playback');
-    const gain=button('Громче');
-    await gain.hover();
-    await page.mouse.down();
-    await emit({type:'media',version:liveVersion+1,media:{player,mixer:{master,
-      apps:[{...mixer.apps[0],id:'replacement',volume:51}]}}});
-    await page.getByText('51 %',{exact:true}).waitFor();
-    await page.mouse.up();
-    assert.equal(await page.evaluate(()=>window.sent.filter(m=>m.action).length),5,
+    await cancelledPress(pause,()=>emit({type:'media',version:liveVersion+1,media:{player:{...player,playing:false},mixer}}),
+      button('Слушать'),'an interrupted Pause must not start playback');
+    await cancelledPress(button('Громче'),()=>emit({type:'media',version:liveVersion+1,media:{player,mixer:{master,
+      apps:[{...mixer.apps[0],id:'replacement',volume:51}]}}}),page.getByText('51 %',{exact:true}),
       'a new audio session with the same name must not inherit a press');
     await emit({type:'media',version:liveVersion+1,media:{player,mixer}});
     await pause.hover();
@@ -209,21 +207,12 @@ async function check() {
     await page.waitForFunction(v=>window.sent.some(m=>m.type==='visibility'&&m.version===v&&m.cards.length===2),builtIn.version);
     const updateMedia=(player,mixer)=>emit({type:'media',version:builtIn.version,media:{player,mixer}});
     await updateMedia(player,mixer);
-    const actions = ()=>page.evaluate(()=>window.sent.filter(m=>m.action).length);
     const before = await actions();
-    await pause.hover();
-    await page.mouse.down();
-    await updateMedia({...player,playing:false},mixer);
-    await button('Воспроизвести').waitFor();
-    await page.mouse.up();
-    assert.equal(await actions(),before,'a built-in player must not invert the pressed action');
+    await cancelledPress(pause,()=>updateMedia({...player,playing:false},mixer),
+      button('Воспроизвести'),'a built-in player must not invert the pressed action');
     const mute=button('Звук · Master');
-    await mute.hover();
-    await page.mouse.down();
-    await updateMedia(player,{...mixer,master:{...master,muted:true}});
-    await page.getByRole('button',{name:'Звук · Master',pressed:false}).waitFor();
-    await page.mouse.up();
-    assert.equal(await actions(),before,'a mute press must not unmute the channel');
+    await cancelledPress(mute,()=>updateMedia(player,{...mixer,master:{...master,muted:true}}),
+      page.getByRole('button',{name:'Звук · Master',pressed:false}),'a mute press must not unmute the channel');
     await mute.click();
     assert.equal(await actions(),before+1);
     const voice=publication(version+5,'fit','fit');
@@ -240,12 +229,8 @@ async function check() {
     }});
     await memberMute(false);
     const member=button('Приглушение — Test');
-    await member.hover({position:{x:5,y:12}});
-    await page.mouse.down();
-    await memberMute(true);
-    await page.getByRole('button',{name:'Приглушение — Test',pressed:true}).waitFor();
-    await page.mouse.up();
-    assert.equal(await actions(),before+1,'a changed Discord state must not invert a pending mute');
+    await cancelledPress(member,()=>memberMute(true),page.getByRole('button',{name:'Приглушение — Test',pressed:true}),
+      'a changed Discord state must not invert a pending mute',{x:5,y:12});
     await member.press('Enter');
     assert.equal(await actions(),before+2);
     assert.deepEqual(errors,[]);

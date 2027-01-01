@@ -266,7 +266,7 @@ function Members({ state, send, preview }: { state: DiscordPanelState; send?: Se
 
 function MemberRow({ member, revision, send }: { member: Member; revision: number; send?: Send }) {
   const { id, name, self, bot, speaking, mute, deaf, localMute, volume } = member;
-  const click = useCommandClick([revision,id,localMute], send && (() => send('memberMute', Number(!localMute), id)));
+  const click = useCommandClick({revision, id, localMute}, send && (() => send('memberMute', Number(!localMute), id)));
   const identity = <div className="discord-widget-member-identity">
     <Avatar name={name} id={id} image={member.avatar} speaking={speaking} />
     <div className="discord-widget-member-text">

@@ -77,13 +77,13 @@ export function ControlShape({ layer, fontSize }: {layer:Layer; fontSize:number}
   const [failed, fail] = useState<string>();
   const [confirmation,confirm] = useState<number>();
   const leaving = layer.action === 'disconnect' && confirmation !== undefined && confirmation === controls.discord?.revision;
-  const active = layer.kind === 'button' && command(layer,controls);
+  const active = layer.kind === 'button' ? command(layer,controls) : undefined;
   const run = active ? () => {
     if (layer.action === 'disconnect' && !leaving) return confirm(controls.discord?.revision);
     confirm(undefined);
     active.execute();
   } : undefined;
-  const click = useCommandClick([active && active.request,leaving],run);
+  const click = useCommandClick(active && { ...active.request, leaving }, run);
   useEffect(()=>{
     if (confirmation === undefined) return;
     const timer = setTimeout(()=>confirm(undefined),4000);

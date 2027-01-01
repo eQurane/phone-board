@@ -37,7 +37,12 @@ module.exports = async function check({url, samples, send, admin, mobile, until,
     const emit = event => panel.evaluate(data=>window.postMessage(JSON.stringify(data),'*'),event);
     await panel.addInitScript(()=>{
       window.sent=[];
-      window.PhoneBoard={postMessage:raw=>window.sent.push(JSON.parse(raw))};
+      window.commands=[];
+      window.PhoneBoard={postMessage:raw=>{
+        const message = JSON.parse(raw);
+        if (message.type==='command' || message.type==='discordCommand') window.commands.push(message);
+        window.sent.push(message);
+      }};
     });
     await panel.goto(pathToFileURL(join(__dirname,'../web/dist/panel/index.html')).href);
     const offers = () => samples.filter(m=>m.type==='layout');
@@ -119,15 +124,30 @@ module.exports = async function check({url, samples, send, admin, mobile, until,
       assert.equal(channel.volume,from);
       await emit(media());
       await button(panel,'Громче').click();
-      const command = await panel.evaluate(()=>window.sent.find(m=>m.type==='command'));
+      const command = await panel.evaluate(()=>window.commands.at(-1));
       assert.deepEqual(command,{type:'command',id,version,card:'second',
         button:'gain',action:'volumeUp',target:channel.id});
       send(command);
-      await until(()=>samples.some(m=>m.type==='ack' && m.id===id && m.ok));
+      const ack = ()=>samples.find(m=>m.type==='ack' && m.id===id);
+      await until(ack);
+      assert.equal(ack().ok,true);
+      // Lose the second acknowledgement with the connection, after Windows acted.
+      if (id===1) await emit(ack());
       await until(()=>channels()?.[0].volume===from+5);
+      await emit(media());
+      const slider = panel.getByRole('slider',{name:'Громкость · '+app,exact:true});
+      await until(async()=>await slider.inputValue()===String(from+5));
+      assert.equal(await panel.getByText(/ПК не ответил|Действие не выполнено/).count(),0);
       console.log('PASS: isolated session volume',from,'->',from+5);
     }
     if (app) await raiseVolume(edited.version,1,37);
+    await button(panel,'Обзор').click();
+    await panel.getByRole('button',{name:'Закрепить',pressed:false}).waitFor();
+    const overview = await panel.waitForFunction(()=>{
+      const last = window.sent.findLast(m=>m.type==='visibility');
+      return last?.cards.length===1 && last.cards[0]==='first' && last;
+    });
+    send(await overview.jsonValue());
     await button(panel,'Завершить Live Preview').click();
     send(await panel.evaluate(()=>window.sent.find(m=>m.type==='endPreview')));
     await present(m=>m.returning && m.version===2);
@@ -162,9 +182,12 @@ module.exports = async function check({url, samples, send, admin, mobile, until,
     await panel.getByText('Опубликованный микшер',{exact:true}).waitFor();
     await editor.locator('summary').filter({hasText:'Синхронизировано'}).waitFor();
     await editor.getByText('Есть неопубликованные изменения',{exact:true}).waitFor();
-    assert.deepEqual(published.dashboards.portrait.pages[0].cards[0].rect,moved.dashboards.portrait.pages[0].cards[0].rect);
-    assert.equal(published.dashboards.portrait.pages[0].cards[0].widget.layers[0].color,'#cc77ff');
-    assert.equal(working.dashboards.portrait.pages[0].cards[0].widget.layers[0].color,'#abcdef');
+    assert.deepEqual(await panel.evaluate(()=>window.commands.map(m=>m.id)),app ? [1,2] : [],
+      'reconnecting must not replay an unacknowledged command');
+    const overviewCard = layout=>layout.dashboards.portrait.pages.find(p=>p.id==='first-page').cards.find(c=>c.id==='first');
+    assert.deepEqual(overviewCard(published).rect,overviewCard(moved).rect);
+    assert.equal(overviewCard(published).widget.layers[0].color,'#cc77ff');
+    assert.equal(overviewCard(working).widget.layers[0].color,'#abcdef');
     await editor.goto('about:blank');
     await disconnect();
     await restart();
