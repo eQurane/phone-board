@@ -51,6 +51,10 @@ impl Adb for Phone {
                 self.launches.borrow_mut().push(name.to_string());
                 "Starting: Intent"
             }
+            ["-t", "7", "shell", "input", "keyevent", "KEYCODE_SLEEP"] => {
+                self.screen.borrow_mut().push("sleep".into());
+                ""
+            }
             ["-t", "7", "shell", "input", "keyevent", "KEYCODE_WAKEUP"] => {
                 self.screen.borrow_mut().push("wake".into());
                 ""
@@ -66,6 +70,33 @@ impl Adb for Phone {
 }
 
 const USB: &str = "AB123 device product:test model:Pixel transport_id:7";
+
+#[tokio::test]
+async fn windows_transitions_only_affect_the_selected_phone_and_never_dismiss_keyguard() {
+    let phone = Phone {
+        devices: USB.into(),
+        ..Default::default()
+    };
+    let mut device = select(&phone).await.unwrap_or_else(|_| panic!());
+    let mut settings = crate::startup::Settings::default();
+    for locked in [true, false] {
+        screen_transition(&phone, &device, settings, locked).await;
+    }
+    assert!(phone.screen.borrow().is_empty());
+    settings.sleep_on_lock = true;
+    for locked in [true, false] {
+        screen_transition(&phone, &device, settings, locked).await;
+    }
+    assert_eq!(*phone.screen.borrow(), ["sleep"]);
+    settings.sleep_on_lock = false;
+    settings.wake_on_unlock = true;
+    for locked in [true, false] {
+        screen_transition(&phone, &device, settings, locked).await;
+    }
+    device.transport = "8".into();
+    screen_transition(&phone, &device, settings, false).await;
+    assert_eq!(*phone.screen.borrow(), ["sleep", "wake"]);
+}
 
 #[tokio::test]
 async fn respects_changes_made_while_android_lists_the_packages() {

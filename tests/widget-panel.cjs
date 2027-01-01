@@ -180,13 +180,13 @@ async function check() {
     await page.mouse.down();
     const replaced=structuredClone(live);
     replaced.version=liveVersion+2;
-    replaced.dashboards.landscape.pages[0].cards[0].widget.layers.find(l=>l.id==='toggle').action='nextTrack';
+    replaced.dashboards.landscape.pages[0].cards[0].widget.layers.find(l=>l.id==='toggle').action='lockComputer';
     await emit({type:'target',version:replaced.version});
     await emit({type:'layout',layout:replaced});
     await page.waitForTimeout(100);
     assert.equal(await pause.count(),1);
     await page.mouse.up();
-    await button('Следующий трек').waitFor();
+    await button('Заблокировать компьютер').waitFor();
     const tap=await page.evaluate(()=>window.sent.filter(m=>m.action).at(-1));
     assert.deepEqual([tap.version,tap.action],[liveVersion+1,'pause']);
     await emit({type:'layout',layout:{...live,version:liveVersion+3,liveSelection:1}});
@@ -233,6 +233,12 @@ async function check() {
       'a changed Discord state must not invert a pending mute',{x:5,y:12});
     await member.press('Enter');
     assert.equal(await actions(),before+2);
+    card.widget.layers=[btn('lock','lockComputer',0,0)];
+    await emit({type:'target',version:version+6});
+    await emit({type:'layout',layout:{...layout,version:version+6}});
+    await button('Заблокировать компьютер').click();
+    const lock=await page.evaluate(()=>window.sent.filter(m=>m.action).at(-1));
+    assert.deepEqual([lock.action,lock.target,lock.card,lock.button],['lockComputer','windows',card.id,'lock']);
     assert.deepEqual(errors,[]);
     console.log('PASS: widget media, unavailable targets, voice commands, pinning and page links');
     console.log('PASS: square and wide widgets across nine panel/page scaling combinations');

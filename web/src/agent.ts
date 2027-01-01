@@ -65,6 +65,7 @@ export function agentClient(token: string) {
       return value;
     },
     approve: (code: string) => post('approve', { code }),
+    windows: (settings: NonNullable<AgentState['windows']>) => post('windows', settings),
     usbSettings: (settings: NonNullable<AgentState['usbSettings']>) => post('usb/settings', settings),
     prepareUsb: () => post('usb/tools', {}),
     installApk: (device: UsbDevice, file: File) =>

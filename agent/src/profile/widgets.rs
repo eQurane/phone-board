@@ -160,6 +160,7 @@ impl Layer {
                     | "togglePin"
                     | "play"
                     | "pause"
+                    | "lockComputer"
                     | "playPause"
                     | "nextTrack"
                     | "previousTrack"

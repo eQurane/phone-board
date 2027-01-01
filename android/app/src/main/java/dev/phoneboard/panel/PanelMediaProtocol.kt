@@ -145,6 +145,7 @@ internal object PanelMediaProtocol {
             "play", "pause", "previous", "next" -> !request.has("value")
             "seek" -> button == null && value != null && value in 0..MAX_SAFE_INTEGER
             "volume" -> button == null && value != null && value in 0..100
+            "lockComputer" -> button != null && target == "windows" && !request.has("value")
             "volumeUp", "volumeDown", "unmute" -> button != null && !request.has("value")
             "mute" -> if (button == null) value == 0L || value == 1L else !request.has("value")
             else -> false

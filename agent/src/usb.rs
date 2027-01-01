@@ -199,6 +199,8 @@ pub struct Status {
     device: Option<Device>,
     #[serde(skip)]
     disconnected: bool,
+    #[serde(skip)]
+    pub paired_session: bool,
 }
 
 impl Status {
@@ -405,6 +407,51 @@ impl Connection {
     }
 }
 
+async fn screen_transition(
+    adb: &impl Adb,
+    device: &Device,
+    settings: crate::startup::Settings,
+    locked: bool,
+) {
+    let key = match locked {
+        true if settings.sleep_on_lock => "KEYCODE_SLEEP",
+        false if settings.wake_on_unlock => "KEYCODE_WAKEUP",
+        _ => return,
+    };
+    if select(adb).await.as_ref().ok() == Some(device) {
+        let _ = device
+            .command(adb, &["shell", "input", "keyevent", key])
+            .await;
+    }
+}
+
+pub async fn windows_transition(app: App, locked: bool) {
+    let Some(service) = &app.usb else { return };
+    let (device, settings) = {
+        let data = app.data.lock().await;
+        // Sleeping Android may pause the panel. Remember only this USB transport.
+        if data.paired.is_none() || !data.usb.paired_session {
+            return;
+        }
+        let Some(device) = data.usb.device.clone() else {
+            return;
+        };
+        (device, data.windows)
+    };
+    if !(if locked {
+        settings.sleep_on_lock
+    } else {
+        settings.wake_on_unlock
+    }) {
+        return;
+    }
+    if let Some(path) = tools::find(&service.dir).await {
+        if crate::desktop::unlocked() != locked {
+            screen_transition(&path, &device, settings, locked).await;
+        }
+    }
+}
+
 pub async fn run(app: App, mut stop: watch::Receiver<bool>) {
     let Some(service) = &app.usb else {
         return;
@@ -434,6 +481,9 @@ pub async fn run(app: App, mut stop: watch::Receiver<bool>) {
             if status.disconnected {
                 data.incompatible_panel = None;
             }
+            let mut status = status;
+            status.paired_session = (data.connected && data.usb.device.is_none())
+                || (data.usb.paired_session && status.device == data.usb.device);
             data.usb = status;
         }
         if *stop.borrow() {

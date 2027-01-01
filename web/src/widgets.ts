@@ -13,6 +13,7 @@ export const kinds = {
 export type Kind = keyof typeof kinds;
 export const actions = {
   page: 'К странице', next: 'Следующая страница', previous: 'Предыдущая страница', togglePin: 'Закрепить',
+  lockComputer: 'Заблокировать компьютер',
   play: 'Слушать', pause: 'Пауза', playPause: 'Пуск / пауза', previousTrack: 'Предыдущий трек', nextTrack: 'Следующий трек',
   volumeUp: 'Громче', volumeDown: 'Тише', mute: 'Отключить звук', unmute: 'Включить звук',
   discordMute: 'Discord · Микрофон', discordDeaf: 'Discord · Звук', disconnect: 'Discord · Выйти из канала',

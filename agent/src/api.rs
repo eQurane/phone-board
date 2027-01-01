@@ -81,6 +81,7 @@ pub fn editor(app: App) -> Router {
         )
         .route("/api/discord/voice", post(crate::discord::voice))
         .route("/api/approve", post(approve))
+        .route("/api/windows", post(windows_settings))
         .route("/api/usb/settings", post(usb_settings))
         .route("/api/usb/tools", post(usb_tools))
         .route(
@@ -176,6 +177,30 @@ async fn usb_tools(State(app): State<App>) -> Reply {
     Ok(Json(json!({})))
 }
 
+async fn windows_settings(
+    State(app): State<App>,
+    Json(settings): Json<crate::startup::Settings>,
+) -> Reply {
+    let mut data = app.data.lock().await;
+    let previous = data.windows;
+    let changed = previous.autostart != settings.autostart;
+    if changed {
+        if app.headless && app.test_dir.is_none() {
+            return Err(FORBIDDEN);
+        }
+        crate::startup::shortcut(app.test_dir.as_deref(),settings.autostart)
+            .map_err(|_| (StatusCode::CONFLICT,"Не удалось изменить Phone Board.lnk. Проверьте права и наличие чужого ярлыка в автозагрузке."))?;
+    }
+    if settings.save(&data.db).is_err() {
+        if changed {
+            let _ = crate::startup::shortcut(app.test_dir.as_deref(), previous.autostart);
+        }
+        return Err(STORAGE);
+    }
+    data.windows = settings;
+    Ok(Json(json!(settings)))
+}
+
 async fn usb_settings(State(app): State<App>, Json(settings): Json<crate::usb::Settings>) -> Reply {
     let mut data = app.data.lock().await;
     settings.save(&data.db).map_err(|_| STORAGE)?;
@@ -215,7 +240,7 @@ async fn state(State(app): State<App>, uri: Uri) -> Json<Value> {
         .map(|p| json!({"code":p.code,"name":p.name}));
     Json(
         json!({"layout":s.layout,"metrics":metrics,"adb":s.usb.message,"usb":s.usb,"paired":s.paired.is_some(),"connected":s.connected,"pending":pending,
-            "usbSettings": s.usb_settings,
+            "usbSettings": s.usb_settings, "windows": s.windows,
             "panelPages":s.streaming().then(||json!({
                 "portrait":panel.portrait.pages.iter().map(|p|&p.id).collect::<Vec<_>>(),
                 "landscape":panel.landscape.pages.iter().map(|p|&p.id).collect::<Vec<_>>()
@@ -597,6 +622,7 @@ async fn revoke(State(app): State<App>) -> Reply {
     s.db.execute("DELETE FROM kv WHERE name='pair'", [])
         .map_err(|_| STORAGE)?;
     s.paired = None;
+    s.usb.paired_session = false;
     s.delivery = Default::default();
     s.pending = None;
     s.connected = false;
@@ -814,6 +840,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, supports_live: bo
         }
         app.session.send_modify(|n| *n += 1);
         s.connected = true;
+        s.usb.paired_session = true;
         s.live = Default::default();
         s.live.supported = supports_live;
         s.delivery.new_session();
@@ -1026,11 +1053,27 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, supports_live: bo
                             let fresh=serial>previous && serial<=9_007_199_254_740_991;
                             if fresh {previous=serial;}
                             let permit=fresh && visible_version==Some(version) && command_time.is_none_or(|t:Instant|t.elapsed()>=Duration::from_millis(30));
-                            let request=MediaRequest{session:id,received:now,input,reply:reply.clone()};
-                            if permit && app.controller.commands.try_send(request).is_ok(){
-                                command_time=Some(now);
-                                None
-                            } else {Some(ack(serial,false))}
+                            match &input {
+                              Input::Command{action,target,card:Some(card),button:Some(button),value:None,..} if action=="lockComputer" => {
+                                let data=app.data.lock().await;
+                                let allowed=permit && target=="windows" && *app.session.borrow()==id
+                                    && data.paired.as_ref()==Some(&hash) && data.controls_allowed()
+                                    && data.panel_layout().version==version
+                                    && data.viewport.as_ref().is_some_and(|v|v.cards.contains(card))
+                                    && data.panel_layout().all_cards().find(|c|c.id==*card)
+                                        .and_then(|c|c.widget.as_ref()?.button(button))
+                                        .is_some_and(|layer|layer.action.as_deref()==Some("lockComputer"));
+                                if allowed {command_time=Some(now);}
+                                Some(ack(serial,allowed && (app.headless || crate::desktop::lock())))
+                              }
+                              _ => {
+                                let request=MediaRequest{session:id,received:now,input,reply:reply.clone()};
+                                if permit && app.controller.commands.try_send(request).is_ok(){
+                                    command_time=Some(now);
+                                    None
+                                } else {Some(ack(serial,false))}
+                              }
+                            }
                         },
                         Err(_)=>None
                     }

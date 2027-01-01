@@ -30,6 +30,8 @@ function command(layer: Layer, controls: WidgetControls) {
   const {action, id:button, targetPageId} = layer;
   const {media,discord,navigate,send,voice} = controls;
   switch (action) {
+    case 'lockComputer':
+      return send && activation(send, {button,action,target:'windows'});
     case 'page': case 'next': case 'previous': case 'togglePin':
       return navigate && activation(navigate, { action, targetPageId, icon:'none', size:'medium' });
     case 'discordMute': case 'discordDeaf': case 'disconnect': {

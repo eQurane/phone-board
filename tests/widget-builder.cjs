@@ -262,6 +262,8 @@ async function check() {
     await step.fill('100');
     await page.getByRole('combobox',{name:'Выход звука'}).selectOption('app');
     await page.getByLabel('Имя EXE').fill('player.exe');
+    await page.locator('.widget-palette').getByText('Кнопка',{exact:true}).click();
+    await page.getByRole('combobox',{name:'Действие',exact:true}).selectOption('lockComputer');
     const count = writes.length;
     await button('Предпросмотр').click();
     for (const mode of ['live','manual','none']) {
@@ -270,6 +272,9 @@ async function check() {
         await preview.getByLabel('Название трека').fill('Тест плеера');
         assert.equal(await preview.getByText('Тест плеера',{exact:true}).count(),2);
       }
+      const lock=preview.locator('g[aria-label="Заблокировать компьютер"][aria-disabled="true"]');
+      assert.equal(await lock.count(),2);
+      await lock.first().click({force:true});
       await preview.getByText('Громче',{exact:true}).first().click({force:true});
       assert.equal(writes.length,count);
     }

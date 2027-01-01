@@ -18,6 +18,7 @@ mod panel_screen;
 mod profile;
 mod schedule;
 mod sensors;
+mod startup;
 mod usb;
 
 use anyhow::{Context, Result};
@@ -33,6 +34,8 @@ use tokio::sync::{watch, Mutex};
 
 type App = Arc<Agent>;
 struct Agent {
+    headless: bool,
+    test_dir: Option<PathBuf>,
     usb: Option<usb::Service>,
     wake: std::sync::mpsc::SyncSender<()>,
     controller: controller::Controller,
@@ -58,6 +61,7 @@ struct Data {
     pending: Option<api::Pending>,
     usb: usb::Status,
     usb_settings: usb::Settings,
+    windows: startup::Settings,
     connected: bool,
     incompatible_panel: Option<Instant>,
     migration_notice: bool,
@@ -123,6 +127,15 @@ async fn run(headless: bool) -> Result<()> {
         None
     };
     let testing = manual && test_profile.is_some();
+    let autostart = std::env::args().any(|arg| arg == "--autostart");
+    let instance = if headless {
+        None
+    } else {
+        match desktop::instance(!autostart)? {
+            Some(event) => Some(event),
+            None => return Ok(()),
+        }
+    };
     let phone = TcpListener::bind((Ipv4Addr::LOCALHOST, if testing { 0 } else { 43821 }))
         .context("Порт 43821 занят. Если Phone Board запущен, откройте редактор из трея.")?;
     let port = phone.local_addr()?.port();
@@ -137,11 +150,25 @@ async fn run(headless: bool) -> Result<()> {
         }
     };
     let p = Profile::open(&dir)?;
+    let windows = startup::Settings::load(&p.db)?;
+    let test_dir = testing.then(|| dir.clone());
+    if (!headless || testing)
+        && !autostart
+        && windows.autostart
+        && startup::shortcut(test_dir.as_deref(), true).is_err()
+    {
+        if headless {
+            anyhow::bail!("Cannot repair test shortcut");
+        }
+        desktop::error("Не удалось обновить Phone Board.lnk. Проверьте папку автозагрузки.");
+    }
     let tls = axum_server::tls_rustls::RustlsConfig::from_der(vec![p.cert.clone()], p.key).await?;
     let (controller, requests) = controller::Controller::new();
     let (discord, changes) = discord::Integration::new(&p.db);
     let (wake, alarms) = std::sync::mpsc::sync_channel(1);
     let app = Arc::new(Agent {
+        headless,
+        test_dir,
         usb: (!manual).then(|| usb::Service::new(dir.clone())),
         wake,
         controller,
@@ -157,6 +184,7 @@ async fn run(headless: bool) -> Result<()> {
             discord,
             viewport: None,
             screen: None,
+            windows,
             usb_settings: usb::Settings::load(&p.db)?,
             db: p.db,
             layout: p.layout,
@@ -223,7 +251,15 @@ async fn run(headless: bool) -> Result<()> {
     } else {
         let stop = stop.clone();
         let runtime = (!manual).then(|| (tokio::runtime::Handle::current(), Arc::downgrade(&app)));
-        std::thread::spawn(move || desktop::tray(url, stop, runtime));
+        std::thread::spawn(move || {
+            desktop::tray(
+                url,
+                stop,
+                runtime,
+                instance.unwrap(),
+                !autostart || windows.open_editor,
+            )
+        });
     }
     tokio::select! {
         r=mobile=>r?,

@@ -1,10 +1,11 @@
 use std::{
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::{null, null_mut},
     sync::OnceLock,
 };
 use windows_sys::Win32::{
     Foundation::*,
-    System::{LibraryLoader::GetModuleHandleW, RemoteDesktop::*},
+    System::{LibraryLoader::GetModuleHandleW, RemoteDesktop::*, Threading::*},
     UI::{Shell::*, WindowsAndMessaging::*},
 };
 
@@ -15,6 +16,9 @@ static URL: OnceLock<String> = OnceLock::new();
 static STOP: OnceLock<tokio::sync::watch::Sender<bool>> = OnceLock::new();
 type Launcher = (tokio::runtime::Handle, std::sync::Weak<crate::Agent>);
 static LAUNCH: OnceLock<Launcher> = OnceLock::new();
+pub fn lock() -> bool {
+    unsafe { windows_sys::Win32::System::Shutdown::LockWorkStation() != 0 }
+}
 pub fn unlocked() -> bool {
     unsafe {
         let mut raw = null_mut();
@@ -100,14 +104,62 @@ unsafe extern "system" fn handler(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                 }
             }
         }
+        WM_WTSSESSION_CHANGE if matches!(w as u32, WTS_SESSION_LOCK | WTS_SESSION_UNLOCK) => {
+            if let Some((runtime, app)) = LAUNCH.get() {
+                if let Some(app) = app.upgrade() {
+                    runtime.spawn(crate::usb::windows_transition(
+                        app,
+                        w as u32 == WTS_SESSION_LOCK,
+                    ));
+                }
+            }
+        }
         WM_DESTROY => {
+            WTSUnRegisterSessionNotification(hwnd);
             PostQuitMessage(0);
         }
         _ => return DefWindowProcW(hwnd, msg, w, l),
     }
     0
 }
-pub fn tray(url: String, stop: tokio::sync::watch::Sender<bool>, runtime: Option<Launcher>) {
+// An auto-reset event also remembers a request made before the tray is ready.
+pub fn instance(manual: bool) -> anyhow::Result<Option<OwnedHandle>> {
+    unsafe {
+        let raw = CreateEventW(null(), 0, 0, wide(r"Local\PhoneBoard.OpenEditor").as_ptr());
+        if raw.is_null() {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let existing = GetLastError() == ERROR_ALREADY_EXISTS;
+        let event = OwnedHandle::from_raw_handle(raw);
+        if !existing {
+            return Ok(Some(event));
+        }
+        if manual {
+            if SetEvent(raw) == 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            let root = std::env::var_os("LOCALAPPDATA").unwrap_or_default();
+            let path = std::path::PathBuf::from(root).join("PhoneBoard/profile.db");
+            if let Ok(db) = rusqlite::Connection::open_with_flags(
+                path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            ) {
+                if crate::startup::Settings::load(&db)?.autostart {
+                    crate::startup::shortcut(None, true)?;
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+pub fn tray(
+    url: String,
+    stop: tokio::sync::watch::Sender<bool>,
+    runtime: Option<Launcher>,
+    event: OwnedHandle,
+    show: bool,
+) {
     let _ = URL.set(url);
     if let Some(runtime) = runtime {
         let _ = LAUNCH.set(runtime);
@@ -150,7 +202,19 @@ pub fn tray(url: String, stop: tokio::sync::watch::Sender<bool>, runtime: Option
         if hwnd.is_null() || Shell_NotifyIconW(NIM_ADD, &icon) == 0 {
             error("Не удалось добавить значок в трей.");
         } else {
-            open();
+            if LAUNCH.get().is_some()
+                && WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) == 0
+            {
+                error("Не удалось подписаться на события блокировки Windows.");
+            }
+            if show {
+                open();
+            }
+            std::thread::spawn(move || {
+                while WaitForSingleObject(event.as_raw_handle(), INFINITE) == WAIT_OBJECT_0 {
+                    open();
+                }
+            });
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                 TranslateMessage(&msg);

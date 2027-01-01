@@ -13,6 +13,10 @@ import org.junit.Test
 class PanelMediaProtocolTest {
     @Test
     fun widgetCommandsKeepBothIdsAndNeverOverrideThePublishedStep() {
+        val lock = command("lockComputer").put("target", "windows").put("card", "pc")
+        assertNull(PanelMediaProtocol.request(lock.toString()))
+        assertEquals("lock", validated(lock.put("button", "lock")).getString("button"))
+        assertNull(PanelMediaProtocol.request(lock.put("value", 1).toString()))
         val up = command("volumeUp").put("card", "sound").put("button", "plus")
         assertEquals("plus", validated(up).getString("button"))
         assertEquals("sound", validated(up).getString("card"))

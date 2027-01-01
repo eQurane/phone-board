@@ -118,7 +118,7 @@ export type MediaPlayer = {
 export type MixerChannel = { id: string; label: string; volume: number; muted: boolean; ambiguous?:boolean };
 export type MediaState = { player: MediaPlayer | null; mixer: { master: MixerChannel; apps: MixerChannel[] } | null };
 export type MediaAction = 'play' | 'pause' | 'previous' | 'next' | 'seek' | 'volume' | 'mute';
-export type MediaCommand = { action: MediaAction | 'volumeUp' | 'volumeDown' | 'unmute'; target: string; value?: number; button?: string };
+export type MediaCommand = { action: MediaAction | 'lockComputer' | 'volumeUp' | 'volumeDown' | 'unmute'; target: string; value?: number; button?: string };
 export type PanelRequest =
   | { type: 'endPreview'; version: number }
   | { type: 'discard'; version: number }
@@ -135,6 +135,7 @@ export type AgentState = {
   media?: MediaState | null;
   discord?: DiscordPanelState;
   adb: string;
+  windows?: { autostart: boolean; openEditor: boolean; sleepOnLock: boolean; wakeOnUnlock: boolean };
   usbSettings?: { autoOpen: boolean; wake: boolean };
   usb?: { missing: boolean; device: UsbDevice | null };
   paired: boolean;
@@ -466,6 +467,9 @@ export function isAgentState(value: unknown): value is AgentState {
     && (value.media == null || isMediaState(value.media))
     && (value.discord === undefined || isDiscordPanelState(value.discord))
     && typeof value.adb === 'string' && typeof value.paired === 'boolean' && typeof value.connected === 'boolean'
+    && (value.windows === undefined || (isObject(value.windows)
+      && typeof value.windows.autostart === 'boolean' && typeof value.windows.openEditor === 'boolean'
+      && typeof value.windows.sleepOnLock === 'boolean' && typeof value.windows.wakeOnUnlock === 'boolean'))
     && (value.usbSettings === undefined || (isObject(value.usbSettings)
       && typeof value.usbSettings.autoOpen === 'boolean' && typeof value.usbSettings.wake === 'boolean'))
     && (value.usb === undefined || (isObject(value.usb) && typeof value.usb.missing === 'boolean'

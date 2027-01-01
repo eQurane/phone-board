@@ -31,6 +31,49 @@ async function check() {
     assert.equal(await auto.isChecked(),false);
     assert.equal(await wake.isChecked(),true);
     console.log('PASS: USB preferences survive restart without a phone');
+    const {join}=require('node:path');
+    const fs=require('node:fs/promises');
+    const shortcut=join(profile.dir,'Phone Board.lnk');
+    await button('Windows').click();
+    const startup=page.getByLabel('Запускать при входе в Windows');
+    const editor=page.getByLabel('Открывать редактор при автозапуске');
+    const sleep=page.getByLabel('Гасить экран при блокировке Windows');
+    const resume=page.getByLabel('Пробуждать при разблокировке Windows');
+    for (const field of [startup,editor,sleep,resume]) assert.equal(await field.isChecked(),false);
+    async function toggle(field) {
+      const saved=page.waitForResponse(r=>r.url().endsWith('/api/windows'));
+      await field.click();
+      assert.ok((await saved).ok());
+    }
+    await toggle(startup);
+    const {execFileSync}=require('node:child_process');
+    const linkScript=command=>execFileSync('pwsh',['-NoProfile','-Command',
+      '$ErrorActionPreference="Stop"; $link=(New-Object -ComObject WScript.Shell).CreateShortcut($env:TEST_LINK); '+command],
+      {windowsHide:true,env:{...process.env,TEST_LINK:shortcut}});
+    const inspect=()=>JSON.parse(linkScript('@($link.TargetPath,$link.Arguments) | ConvertTo-Json'));
+    const expected=[require('node:path').resolve(process.env.PHONEBOARD_EXE ||
+      join(__dirname,'../target/x86_64-pc-windows-gnullvm/release/phoneboard.exe')),'--autostart'];
+    assert.deepEqual(inspect(),expected);
+    await toggle(editor);
+    await toggle(sleep);
+    await profile.stop();
+    linkScript('$link.TargetPath = "$env:SystemRoot\\notepad.exe"; $link.Save()');
+    assert.notDeepEqual(inspect(),expected);
+    await open();
+    assert.deepEqual(inspect(),expected);
+    await button('Windows').click();
+    for (const field of [startup,editor,sleep]) assert.ok(await field.isChecked());
+    assert.equal(await resume.isChecked(),false);
+    const own=await fs.readFile(shortcut);
+    linkScript('$link.Description="Foreign"; $link.Save()');
+    const foreign=await fs.readFile(shortcut);
+    await startup.click();
+    await page.getByText(/Не удалось изменить Phone Board/).waitFor();
+    assert.deepEqual(await fs.readFile(shortcut),foreign);
+    await fs.writeFile(shortcut,own);
+    await toggle(startup);
+    await assert.rejects(fs.stat(shortcut),{code:'ENOENT'});
+    console.log('PASS: Windows startup shortcut and independent lock settings');
     await button('Закрыть').click();
     let downloads = 0;
     let device = null;
@@ -87,6 +130,7 @@ async function check() {
     console.log('PASS: APK confirmation belongs to the selected USB connection');
   } finally {
     await browser.close();
+    await require('node:fs/promises').unlink(require('node:path').join(profile.dir,'Phone Board.lnk')).catch(()=>{});
     await profile.clean();
   }
 }

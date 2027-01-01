@@ -63,7 +63,7 @@ const commands = mediaCommands(post, (cardId, error) => {
 
 function send(cardId: string, command: MediaCommand) {
   const { layout, view } = snapshot;
-  if (snapshot.media && rotationActive() && layout && lastVisibility?.version === layout.version
+  if ((command.action === 'lockComputer' || snapshot.media) && rotationActive() && layout && lastVisibility?.version === layout.version
     && lastVisibility.cards.includes(cardId) && !snapshot.pending.has(cardId)
     && cardsForView(layout, view, pageIds[view]).some(card => card.id === cardId && (card.widget || isMediaMetric(card.metric)))) {
     commands.send(cardId, layout.version, command);

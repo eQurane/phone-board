@@ -870,7 +870,7 @@ function MetricPicker({ catalog, selected, add, onChoose, onClose }: {
 }
 
 const phoneSections = [
-  ['connection', 'Подключение'], ['behavior', 'Поведение панели'], ['app', 'Приложение'],
+  ['connection', 'Подключение'], ['behavior', 'Поведение панели'], ['app', 'Приложение'], ['windows', 'Windows'],
 ] as const;
 
 function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onRevoke }: {
@@ -889,6 +889,9 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
   const message = report?.target === target ? report.text : '';
   const setMessage = (text: string) => setReport({target, text});
   useEffect(() => { setSelection(undefined); }, [target]);
+  const [windows, setWindows] = useState(agent?.windows);
+  const w = agent?.windows;
+  useEffect(() => setWindows(w), [w?.autostart,w?.openEditor,w?.sleepOnLock,w?.wakeOnUnlock]);
   const [settings, setSettings] = useState(agent?.usbSettings);
   useEffect(() => { if (pending) setSection('connection'); }, [pending?.code]);
   useEffect(() => { setSettings(agent?.usbSettings); }, [agent?.usbSettings?.autoOpen, agent?.usbSettings?.wake]);
@@ -927,7 +930,24 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
         <button key={id} type="button" className="button" disabled={busy} aria-pressed={section === id}
           onClick={() => { setSection(id); setMessage(''); }}>{name}</button>)}
     </div>
-    {section === 'app' ? <>
+    {section === 'windows' ? windows && <>
+      {([
+        ['autostart','Запускать при входе в Windows'],
+        ['openEditor','Открывать редактор при автозапуске'],
+        ['sleepOnLock','Гасить экран при блокировке Windows'],
+        ['wakeOnUnlock','Пробуждать при разблокировке Windows'],
+      ] as const).map(([key,label]) =>
+        <label key={key}><input type="checkbox" disabled={busy || !agent || (key==='openEditor' && !windows.autostart)}
+          checked={windows[key]} onChange={e => {
+            const next = {...windows,[key]:e.target.checked};
+            void perform(async () => {
+              await client.windows(next);
+              setWindows(next);
+            }, 'Сохранено на ПК');
+          }}/>{label}</label>)}
+      <p>При входе агент появляется в трее. Ручной запуск всегда открывает редактор.</p>
+      <p>Для управления экраном нужен привязанный телефон по USB. Пробуждение не снимает блокировку Android.</p>
+    </> : section === 'app' ? <>
       <p>Для новой установки или обновления Phone Board выберите PhoneBoard-debug.apk. Для прежнего Phone Box нужен PhoneBoard-PhoneBox-upgrade-debug.apk с той же подписью.</p>
       {device ? <>
         <p>Телефон по USB · <strong>{device.serial}</strong></p>

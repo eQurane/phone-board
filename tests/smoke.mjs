@@ -262,7 +262,11 @@ async function delivery(){
       await until(()=>answers.length);
       const generation=answers.shift().generation;
       const session=(await admin('state')).panelSession;
-      const layout=wire(1,[{...cardsFrom(initial)[0],label:'LIVE',metric:'ram'}]);
+      const lockCard={id:'pc',metric:'widget',label:'PC',bar:false,color:'#ffffff',
+        widget:{id:'desktop',name:'PC',width:240,height:60,layers:[
+          {id:'lock',kind:'button',action:'lockComputer',x:0,y:0,w:240,h:60,color:'#ffffff',open:[]}
+        ]}};
+      const layout=wire(1,[{...cardsFrom(initial)[0],label:'LIVE',metric:'ram'},lockCard]);
       const preview={type:'preview',generation,session,layout,page:'portrait'};
       tab.send(JSON.stringify(preview));
       await until(()=>answers.length);
@@ -287,6 +291,15 @@ async function delivery(){
       assert.equal((await state()).applied,1);
       samples.length=0;
       let exiting=run;
+      if (!process.argv.includes('--audio')) {
+        const lock={type:'command',action:'lockComputer',target:'windows',card:'pc',button:'lock',version:run};
+        for (const [id,change,ok] of [[2,{version:1},false],[3,{button:'other'},false],[4,{},true],[5,{},false]]) {
+          if (id===5) commit(run,[]);
+          await delay(80);
+          send({...lock,...change,id});
+          await until(()=>samples.some(s=>s.type==='ack'&&s.id===id&&s.ok===ok));
+        }
+      }
       if (process.argv.includes('--audio')) {
         const app=process.env.PHONEBOARD_TEST_MIXER;
         assert.match(app,/^phoneboard-[a-f0-9]+\.exe$/i);
@@ -738,8 +751,8 @@ async function smoke(){
   const command={type:'command',action:'pause',target:'nonexistent-session'};
   socket.send(JSON.stringify({...command,id:1,version}));
   await until(()=>samples.some(s=>s.type==='ack'&&s.id===1&&!s.ok));
-  const control={...combined,id:'remote',widget:{id:'buttons',name:'Controls',width:200,height:120,
-    layers:['playPause','volumeDown','discordMute'].map((action,i)=>({id:'cmd-'+i,kind:'button',action,
+  const control={...combined,id:'remote',widget:{id:'buttons',name:'Controls',width:200,height:160,
+    layers:['playPause','volumeDown','discordMute','lockComputer'].map((action,i)=>({id:'cmd-'+i,kind:'button',action,
       x:0,y:i*40,w:200,h:40,color:'#ffffff',open:[]}))},overrides:undefined};
   await admin('publish',wire(version,[...mediaCards,control]));
   await until(()=>samples.some(s=>s.type==='layout'&&s.version===version+1));
@@ -763,6 +776,13 @@ async function smoke(){
   await delay(50);
   socket.send(JSON.stringify({...command,id:3,card:'remote',button:'cmd-0',version}));
   await until(()=>samples.some(s=>s.type==='ack'&&s.id===3&&!s.ok));
+  await delay(60);
+  const lock={type:'command',action:'lockComputer',card:'remote',button:'cmd-3',target:'windows',version:version+1,id:4};
+  socket.send(JSON.stringify(lock));
+  await until(()=>samples.some(s=>s.type==='ack'&&s.id===4&&s.ok));
+  await delay(60);
+  socket.send(JSON.stringify(lock));
+  await until(()=>samples.some(s=>s.type==='ack'&&s.id===4&&!s.ok));
   visibility(version+1,mediaCards);
   await until(()=>samples.filter(s=>s.type==='media'&&s.version===version+1).length>=2);
   assert.equal(frames.length,0);
