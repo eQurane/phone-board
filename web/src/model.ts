@@ -128,6 +128,7 @@ export type PanelRequest =
   | { type: 'visibility'; version: number; visible: boolean; cards: string[] };
 
 export type Pending = { code: string; name: string };
+export type UsbDevice = { serial: string; transport: string };
 export type AgentState = {
   layout: Layout;
   metrics: Metrics | null;
@@ -135,7 +136,7 @@ export type AgentState = {
   discord?: DiscordPanelState;
   adb: string;
   usbSettings?: { autoOpen: boolean; wake: boolean };
-  usb?: { missing: boolean; device: { serial: string; transport: string } | null };
+  usb?: { missing: boolean; device: UsbDevice | null };
   paired: boolean;
   connected: boolean;
   pending: Pending | null;

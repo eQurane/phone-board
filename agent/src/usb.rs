@@ -151,18 +151,38 @@ fn missing_usb(list: &str) -> UsbDiagnostic {
         ready: physical == 1 && state == "device",
     }
 }
-fn panel_activities(packages: &str) -> &'static [&'static str] {
-    let installed = |name| packages.lines().any(|line| line == name);
-    if installed("package:dev.phoneboard.panel") {
-        &["dev.phoneboard.panel/.MainActivity"]
-    } else if installed("package:dev.phonebox.panel") {
-        // The old activity can still connect to the agent to receive the upgrade notice.
-        &[
-            "dev.phonebox.panel/dev.phoneboard.panel.MainActivity",
-            "dev.phonebox.panel/.MainActivity",
-        ]
-    } else {
-        &[]
+const BOARD: &str = "dev.phoneboard.panel";
+const LEGACY: &str = "dev.phonebox.panel";
+
+struct InstalledPanels {
+    board: bool,
+    legacy: bool,
+}
+
+impl InstalledPanels {
+    fn parse(packages: &str) -> Self {
+        let installed = |name| {
+            packages
+                .lines()
+                .any(|line| line.strip_prefix("package:") == Some(name))
+        };
+        Self {
+            board: installed(BOARD),
+            legacy: installed(LEGACY),
+        }
+    }
+    fn activities(&self) -> &'static [&'static str] {
+        if self.board {
+            &["dev.phoneboard.panel/.MainActivity"]
+        } else if self.legacy {
+            // The old activity can still connect to the agent to receive the upgrade notice.
+            &[
+                "dev.phonebox.panel/dev.phoneboard.panel.MainActivity",
+                "dev.phonebox.panel/.MainActivity",
+            ]
+        } else {
+            &[]
+        }
     }
 }
 
@@ -234,14 +254,15 @@ impl Device {
             .await
     }
 
-    async fn packages(&self, adb: &impl Adb) -> Result<String, &'static str> {
+    async fn packages(&self, adb: &impl Adb) -> Result<InstalledPanels, &'static str> {
         self.command(adb, &["shell", "pm", "list", "packages", "dev.phone"])
             .await
+            .map(|list| InstalledPanels::parse(&list))
             .map_err(|_| "Разблокируйте телефон и проверьте разрешение отладки по USB.")
     }
 
     async fn activities(&self, adb: &impl Adb) -> Result<&'static [&'static str], &'static str> {
-        let activities = panel_activities(&self.packages(adb).await?);
+        let activities = self.packages(adb).await?.activities();
         if activities.is_empty() {
             return Err("Панель не найдена. Выберите APK в разделе «Приложение».");
         }
@@ -276,35 +297,42 @@ impl Device {
     }
 }
 
-async fn launch(adb: &impl Adb, settings: Settings) -> Result<(), &'static str> {
+async fn launch(
+    adb: &impl Adb,
+    settings: impl std::future::Future<Output = Settings>,
+) -> Result<(), &'static str> {
     let device = select(adb).await.map_err(|s| s.message)?;
-    device
-        .open(adb, settings, device.activities(adb).await?)
-        .await
+    let activities = device.activities(adb).await?;
+    device.open(adb, settings.await, activities).await
 }
 
 pub async fn launch_panel(app: App) {
-    let settings = app.data.lock().await.usb_settings;
     let Some(service) = &app.usb else {
         return;
     };
     let Some(path) = tools::find(&service.dir).await else {
         return crate::desktop::error("ADB не найден.");
     };
-    if let Err(message) = launch(&path, settings).await {
+    if let Err(message) = launch(&path, async { app.data.lock().await.usb_settings }).await {
         crate::desktop::error(message);
+    } else {
+        service.refresh.notify_one();
     }
 }
 
 #[derive(Default)]
 struct Connection {
     owned: Option<Device>,
-    opened: Option<Device>,
+    auto_open_checked_for: Option<Device>,
     notice: Option<&'static str>,
 }
 
 impl Connection {
-    async fn poll(&mut self, adb: &impl Adb, settings: Settings) -> Status {
+    async fn poll(
+        &mut self,
+        adb: &impl Adb,
+        settings: impl std::future::Future<Output = Settings>,
+    ) -> Status {
         let device = match select(adb).await {
             Ok(device) => device,
             Err(status) => {
@@ -343,20 +371,21 @@ impl Connection {
                 self.owned = Some(device.clone());
             }
         }
-        if self.opened.as_ref() != Some(&device) {
+        if self.auto_open_checked_for.as_ref() != Some(&device) {
+            let activities = match device.activities(adb).await {
+                Ok(activities) => activities,
+                Err(message) => {
+                    status.message = message;
+                    return status;
+                }
+            };
+            let settings = settings.await;
             self.notice = if settings.auto_open {
-                let activities = match device.activities(adb).await {
-                    Ok(activities) => activities,
-                    Err(message) => {
-                        status.message = message;
-                        return status;
-                    }
-                };
                 device.open(adb, settings, activities).await.err()
             } else {
                 None
             };
-            self.opened = Some(device.clone());
+            self.auto_open_checked_for = Some(device.clone());
         }
         status.message = self.notice.unwrap_or("USB подключён");
         status
@@ -386,9 +415,13 @@ pub async fn run(app: App, mut stop: watch::Receiver<bool>) {
         if path.as_ref().is_none_or(|p| !p.is_file()) {
             path = tools::find(&service.dir).await;
         }
+        if connection.notice.is_some() && app.data.lock().await.connected {
+            connection.notice = None;
+        }
         let status = if let Some(path) = &path {
-            let settings = app.data.lock().await.usb_settings;
-            connection.poll(path, settings).await
+            connection
+                .poll(path, async { app.data.lock().await.usb_settings })
+                .await
         } else {
             Status {
                 missing: true,
@@ -408,7 +441,7 @@ pub async fn run(app: App, mut stop: watch::Receiver<bool>) {
         }
         tokio::select! {
             _=sleep(Duration::from_secs(delay))=>{},
-            _=service.refresh.notified()=>{},
+            _=service.refresh.notified()=>connection.notice = None,
             _=stop.changed()=>break,
         }
     }
@@ -419,14 +452,17 @@ pub async fn run(app: App, mut stop: watch::Receiver<bool>) {
 #[test]
 fn usb_launch_supports_in_place_upgrades_and_prefers_the_current_app() {
     let phone_box = "package:dev.phonebox.panel";
-    let activities = panel_activities(phone_box);
+    let activities = InstalledPanels::parse(phone_box).activities();
     assert!(activities.contains(&"dev.phonebox.panel/.MainActivity"));
     assert!(activities.contains(&"dev.phonebox.panel/dev.phoneboard.panel.MainActivity"));
     assert_eq!(
-        panel_activities(&format!("{phone_box}\r\npackage:dev.phoneboard.panel")),
+        InstalledPanels::parse(&format!("{phone_box}\r\npackage:dev.phoneboard.panel"))
+            .activities(),
         &["dev.phoneboard.panel/.MainActivity"]
     );
-    assert!(panel_activities("package:dev.phoneboard.panel.test").is_empty());
+    assert!(InstalledPanels::parse("package:dev.phoneboard.panel.test")
+        .activities()
+        .is_empty());
 }
 #[test]
 fn transport_diagnostics() {

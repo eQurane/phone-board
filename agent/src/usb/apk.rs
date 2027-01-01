@@ -1,12 +1,10 @@
-use super::{select, tools, Adb, Device, Service};
+use super::{select, tools, Adb, Device, Service, BOARD, LEGACY};
 use std::{
     io::{Cursor, Read},
     path::{Path, PathBuf},
 };
 use tokio::io::AsyncWriteExt;
 
-const BOARD: &str = "dev.phoneboard.panel";
-const LEGACY: &str = "dev.phonebox.panel";
 const TEMP_ERROR: &str = "Не удалось сохранить временный APK в профиле Phone Board.";
 
 fn package(apk: &[u8]) -> Option<String> {
@@ -46,16 +44,12 @@ pub(super) async fn install(
         return Err("USB-подключение изменилось. Проверьте телефон и выберите APK заново.");
     }
     let packages = device.packages(adb).await?;
-    let board = packages
-        .lines()
-        .any(|s| s == "package:dev.phoneboard.panel");
-    let legacy = packages.lines().any(|s| s == "package:dev.phonebox.panel");
-    if id == BOARD && legacy && !board {
+    if id == BOARD && packages.legacy && !packages.board {
         return Err(
             "Установлен Phone Box. Выберите APK обновления Phone Box (dev.phonebox.panel).",
         );
     }
-    if id == LEGACY && !legacy {
+    if id == LEGACY && !packages.legacy {
         return Err("Phone Box не найден. Выберите APK Phone Board (dev.phoneboard.panel).");
     }
 

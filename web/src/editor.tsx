@@ -869,20 +869,28 @@ function MetricPicker({ catalog, selected, add, onChoose, onClose }: {
   </dialog>;
 }
 
+const phoneSections = [
+  ['connection', 'Подключение'], ['behavior', 'Поведение панели'], ['app', 'Приложение'],
+] as const;
+
 function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onRevoke }: {
   agent: AgentState | null; pending: AgentState['pending']; paired: boolean; online: boolean;
   onClose: () => void; onApprove: (code: string) => Promise<unknown>; onRevoke: () => Promise<unknown>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
-  const [section, setSection] = useState('Подключение');
+  const [section, setSection] = useState<typeof phoneSections[number][0]>('connection');
   const [manual, setManual] = useState(false);
   const device = agent?.usb?.device;
-  const [apk, setApk] = useState<File>();
-  useEffect(() => { setApk(undefined); }, [device?.serial, device?.transport, section]);
+  const target = section === 'app' && device ? device.serial + ':' + device.transport : section;
+  const [selection, setSelection] = useState<{target: string; file: File}>();
+  const apk = selection?.target === target ? selection.file : undefined;
+  const [report, setReport] = useState<{target: string; text: string}>();
+  const message = report?.target === target ? report.text : '';
+  const setMessage = (text: string) => setReport({target, text});
+  useEffect(() => { setSelection(undefined); }, [target]);
   const [settings, setSettings] = useState(agent?.usbSettings);
-  useEffect(() => { if (pending) setSection('Подключение'); }, [pending?.code]);
+  useEffect(() => { if (pending) setSection('connection'); }, [pending?.code]);
   useEffect(() => { setSettings(agent?.usbSettings); }, [agent?.usbSettings?.autoOpen, agent?.usbSettings?.wake]);
 
   function changeSettings(next: NonNullable<typeof settings>) {
@@ -915,11 +923,11 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
     </div>
     <h2 id="pair-title">Подключение телефона</h2>
     <div className="phone-sections">
-      {['Подключение', 'Поведение панели', 'Приложение'].map(name =>
-        <button key={name} type="button" className="button" disabled={busy} aria-pressed={section === name}
-          onClick={() => { setSection(name); setMessage(''); }}>{name}</button>)}
+      {phoneSections.map(([id,name]) =>
+        <button key={id} type="button" className="button" disabled={busy} aria-pressed={section === id}
+          onClick={() => { setSection(id); setMessage(''); }}>{name}</button>)}
     </div>
-    {section === 'Приложение' ? <>
+    {section === 'app' ? <>
       <p>Для новой установки или обновления Phone Board выберите PhoneBoard-debug.apk. Для прежнего Phone Box нужен PhoneBoard-PhoneBox-upgrade-debug.apk с той же подписью.</p>
       {device ? <>
         <p>Телефон по USB · <strong>{device.serial}</strong></p>
@@ -927,23 +935,23 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
           <p>Установить <strong>{apk.name}</strong> на этот телефон? При обновлении Android сохранит данные приложения. Используйте APK из доверенного источника.</p>
           <button className="button primary-button dialog-action" disabled={busy} onClick={() => void perform(async () => {
             await client.installApk(device,apk);
-            setApk(undefined);
+            setSelection(undefined);
           }, 'APK установлен. Откройте панель на телефоне или из трея.')}>
             {busy ? 'Проверьте запрос на телефоне…' : 'Подтвердить установку'}</button>
-          <button className="button dialog-action" disabled={busy} onClick={() => setApk(undefined)}>Отмена</button>
+          <button className="button dialog-action" disabled={busy} onClick={() => setSelection(undefined)}>Отмена</button>
         </> : <label className="button dialog-action apk-picker">Выбрать APK
-          <input type="file" accept=".apk" disabled={busy} onChange={e => {
+          <input key={target} type="file" accept=".apk" disabled={busy} onChange={e => {
             const file = e.target.files?.[0];
             e.target.value = '';
             if (!file) return;
             if (file.size > 64 * 1024 * 1024) { setMessage('Размер APK больше 64 МиБ.'); return; }
             setMessage('');
-            setApk(file);
+            setSelection({target, file});
           }} />
         </label>}
       </> : <p>{agent?.adb} Проверьте раздел «Подключение».</p>}
       <p>Для ручной установки откройте APK на телефоне. Не удаляйте прежнюю панель, чтобы сохранить привязку.</p>
-    </> : section === 'Поведение панели' ? settings && <>
+    </> : section === 'behavior' ? settings && <>
       <label><input type="checkbox" disabled={busy || !agent} checked={settings.autoOpen}
         onChange={e => changeSettings({...settings,autoOpen:e.target.checked})}/>Открывать при подключении USB</label>
       <p>Если выключено, запустите панель на телефоне или из трея. Уже открытая панель подключится сама.</p>

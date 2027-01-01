@@ -81,6 +81,9 @@ async function check() {
     await button('Подтвердить установку').click();
     await page.getByText(/APK установлен/).waitFor();
     assert.deepEqual(Object.fromEntries(installed),device);
+    device = {serial:'EF789',transport:'9'};
+    await page.getByText(/EF789/).first().waitFor();
+    assert.equal(await page.getByText(/APK установлен/).count(),0);
     console.log('PASS: APK confirmation belongs to the selected USB connection');
   } finally {
     await browser.close();

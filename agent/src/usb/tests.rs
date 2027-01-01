@@ -11,6 +11,7 @@ struct Phone {
     packages: Option<String>,
     installs: RefCell<Vec<Vec<u8>>>,
     signature_error: bool,
+    packages_read: std::cell::Cell<bool>,
 }
 
 impl Adb for Phone {
@@ -28,10 +29,12 @@ impl Adb for Phone {
                 self.reverse.borrow_mut().clear();
                 ""
             }
-            ["-t", "7", "shell", "pm", "list", "packages", "dev.phone"] => self
-                .packages
-                .as_deref()
-                .unwrap_or("package:dev.phoneboard.panel"),
+            ["-t", "7", "shell", "pm", "list", "packages", "dev.phone"] => {
+                self.packages_read.set(true);
+                self.packages
+                    .as_deref()
+                    .unwrap_or("package:dev.phoneboard.panel")
+            }
             ["-t", "7", "install", "-r", path] => {
                 if self.signature_error {
                     return Err(
@@ -65,6 +68,49 @@ impl Adb for Phone {
 const USB: &str = "AB123 device product:test model:Pixel transport_id:7";
 
 #[tokio::test]
+async fn respects_changes_made_while_android_lists_the_packages() {
+    let phone = Phone {
+        devices: USB.into(),
+        ..Default::default()
+    };
+    let mut connection = Connection::default();
+    connection
+        .poll(&phone, async {
+            Settings {
+                auto_open: !phone.packages_read.get(),
+                wake: true,
+            }
+        })
+        .await;
+    assert!(phone.screen.borrow().is_empty() && phone.launches.borrow().is_empty());
+}
+
+#[tokio::test]
+async fn manual_mode_still_reports_a_missing_apk() {
+    let mut phone = Phone {
+        devices: USB.into(),
+        packages: Some(String::new()),
+        ..Default::default()
+    };
+    let mut connection = Connection::default();
+    let settings = Settings {
+        auto_open: false,
+        wake: true,
+    };
+    assert!(connection
+        .poll(&phone, async { settings })
+        .await
+        .message
+        .contains("APK"));
+    phone.packages = None;
+    assert_eq!(
+        connection.poll(&phone, async { settings }).await.message,
+        "USB подключён"
+    );
+    assert!(phone.launches.borrow().is_empty() && phone.screen.borrow().is_empty());
+}
+
+#[tokio::test]
 #[ignore = "requires a trusted local Platform Tools ZIP (only adb version is run)"]
 async fn prepares_platform_tools_and_reuses_the_local_copy() {
     let archive = std::fs::read(std::env::var_os("PHONEBOARD_TEST_TOOLS_ZIP").unwrap()).unwrap();
@@ -95,14 +141,14 @@ async fn first_install_while_connected_starts_the_panel_once() {
         wake: false,
     };
     assert!(connection
-        .poll(&phone, settings)
+        .poll(&phone, async { settings })
         .await
         .message
         .contains("APK"));
     phone.packages = Some("package:dev.phonebox.panel".into());
     for _ in 0..2 {
         assert_eq!(
-            connection.poll(&phone, settings).await.message,
+            connection.poll(&phone, async { settings }).await.message,
             "USB подключён"
         );
     }
@@ -167,7 +213,11 @@ async fn opens_once_per_usb_connection_and_preserves_manual_launch() {
         wake: false,
     };
     for _ in 0..2 {
-        assert!(connection.poll(&phone, settings).await.device.is_some());
+        assert!(connection
+            .poll(&phone, async { settings })
+            .await
+            .device
+            .is_some());
     }
     assert_eq!(
         *phone.launches.borrow(),
@@ -176,15 +226,15 @@ async fn opens_once_per_usb_connection_and_preserves_manual_launch() {
     assert!(phone.screen.borrow().is_empty());
     phone.devices.clear();
     phone.reverse.borrow_mut().clear();
-    connection.poll(&phone, settings).await;
+    connection.poll(&phone, async { settings }).await;
     settings.auto_open = false;
     settings.wake = true;
     phone.devices = USB.into();
-    connection.poll(&phone, settings).await;
+    connection.poll(&phone, async { settings }).await;
     assert!(!phone.reverse.borrow().is_empty());
     assert_eq!(phone.launches.borrow().len(), 1);
     assert!(phone.screen.borrow().is_empty());
-    launch(&phone, settings).await.unwrap();
+    launch(&phone, async { settings }).await.unwrap();
     assert_eq!(phone.launches.borrow().len(), 2);
     assert_eq!(*phone.screen.borrow(), ["wake", "dismiss"]);
     connection.close(&phone).await;
@@ -204,7 +254,7 @@ async fn refuses_ambiguous_devices_and_leaves_foreign_rules_alone() {
         (format!("{USB}\nXYZ offline transport_id:8"), "только один"),
     ] {
         phone.devices = devices;
-        let status = Connection::default().poll(&phone, settings).await;
+        let status = Connection::default().poll(&phone, async { settings }).await;
         assert!(
             status.device.is_none() && status.message.contains(reason),
             "{}",
@@ -217,7 +267,7 @@ async fn refuses_ambiguous_devices_and_leaves_foreign_rules_alone() {
         let mut connection = Connection::default();
         let rule = format!("UsbFfs tcp:43821 {target}");
         *phone.reverse.borrow_mut() = rule.clone();
-        let status = connection.poll(&phone, settings).await;
+        let status = connection.poll(&phone, async { settings }).await;
         assert_eq!(status.message.contains("занят"), target != "tcp:43821");
         connection.close(&phone).await;
         assert_eq!(*phone.reverse.borrow(), rule);
