@@ -246,6 +246,12 @@ async function delivery(){
   assert.equal((await state()).applied,null);
   visibility(1,cardsFrom(initial));
   await until(async()=> (await state()).applied===1);
+  if (process.argv.includes('--acceptance')) {
+    const {default:check}=await import('./acceptance.cjs');
+    await check({url:()=>editor+'/#'+token, samples, send, admin, mobile, until, connect, disconnect,
+      restart:async()=>{ await stop(); await start(); }});
+    return;
+  }
   if (process.argv.includes('--live')) {
     const tab=new WebSocket(editor.replace('http:', 'ws:')+'/api/draft',{origin:editor});
     const answers=[];
@@ -1123,7 +1129,7 @@ try{
   if(process.argv.includes('--upgrade')) {
     assert.ok(process.env.PHONEBOARD_07_EXE);
     await upgrade();
-  } else if(process.argv.includes('--delivery') || process.argv.includes('--live')) await delivery();
+  } else if(process.argv.some(arg=>['--delivery','--live','--acceptance'].includes(arg))) await delivery();
   else {
     if(process.argv.includes('--resources')) await start();
     else await smoke();

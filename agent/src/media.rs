@@ -672,17 +672,27 @@ mod tests {
         assert_eq!(session_volume(&volume), Some((37, false)));
         let exe = process_label(std::process::id()).unwrap();
         if std::env::var_os("PHONEBOARD_TEST_LIVE_AUDIO").is_some() {
+            let acceptance =
+                std::env::var("PHONEBOARD_TEST_LIVE_AUDIO").as_deref() == Ok("acceptance");
             let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .parent()
                 .unwrap();
             let result = std::process::Command::new("node")
                 .current_dir(root)
                 .env("PHONEBOARD_TEST_MIXER", &exe)
-                .args(["tests/smoke.mjs", "--live", "--audio"])
+                .arg("tests/smoke.mjs")
+                .args(if acceptance {
+                    &["--acceptance"][..]
+                } else {
+                    &["--live", "--audio"][..]
+                })
                 .status()
                 .unwrap();
             assert!(result.success());
-            assert_eq!(session_volume(&volume), Some((42, false)));
+            assert_eq!(
+                session_volume(&volume),
+                Some((if acceptance { 47 } else { 42 }, false))
+            );
             assert!(media.execute("volume", &id, Some(37)));
         }
         assert!(!media.execute_button("mute", &id, 5, Some("unrelated.exe")));

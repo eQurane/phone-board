@@ -160,6 +160,24 @@ async function check() {
     await emit({type:'media',version:liveVersion+1,media:{player,mixer}});
     const pause=button('Пауза');
     await pause.waitFor();
+    // Live telemetry can change the meaning of a toggle without a new layout.
+    await pause.hover();
+    await page.mouse.down();
+    await emit({type:'media',version:liveVersion+1,media:{player:{...player,playing:false},mixer}});
+    await button('Слушать').waitFor();
+    await page.mouse.up();
+    assert.equal(await page.evaluate(()=>window.sent.filter(m=>m.action).length),5,
+      'an interrupted Pause must not start playback');
+    const gain=button('Громче');
+    await gain.hover();
+    await page.mouse.down();
+    await emit({type:'media',version:liveVersion+1,media:{player,mixer:{master,
+      apps:[{...mixer.apps[0],id:'replacement',volume:51}]}}});
+    await page.getByText('51 %',{exact:true}).waitFor();
+    await page.mouse.up();
+    assert.equal(await page.evaluate(()=>window.sent.filter(m=>m.action).length),5,
+      'a new audio session with the same name must not inherit a press');
+    await emit({type:'media',version:liveVersion+1,media:{player,mixer}});
     await pause.hover();
     await page.mouse.down();
     const replaced=structuredClone(live);
@@ -181,6 +199,55 @@ async function check() {
     await emit({type:'layout',layout:{...layout,version:version+3}});
     await button('Открепить').waitFor();
     assert.equal(await button('Завершить Live Preview').count(),0);
+    const builtIn=publication(version+4,'fit','fit');
+    builtIn.dashboards.landscape.pages[0].cards.forEach((c,i)=>{
+      delete c.widget;
+      c.metric=i ? 'media.mixer' : 'media.player';
+    });
+    await emit({type:'target',version:builtIn.version});
+    await emit({type:'layout',layout:builtIn});
+    await page.waitForFunction(v=>window.sent.some(m=>m.type==='visibility'&&m.version===v&&m.cards.length===2),builtIn.version);
+    const updateMedia=(player,mixer)=>emit({type:'media',version:builtIn.version,media:{player,mixer}});
+    await updateMedia(player,mixer);
+    const actions = ()=>page.evaluate(()=>window.sent.filter(m=>m.action).length);
+    const before = await actions();
+    await pause.hover();
+    await page.mouse.down();
+    await updateMedia({...player,playing:false},mixer);
+    await button('Воспроизвести').waitFor();
+    await page.mouse.up();
+    assert.equal(await actions(),before,'a built-in player must not invert the pressed action');
+    const mute=button('Звук · Master');
+    await mute.hover();
+    await page.mouse.down();
+    await updateMedia(player,{...mixer,master:{...master,muted:true}});
+    await page.getByRole('button',{name:'Звук · Master',pressed:false}).waitFor();
+    await page.mouse.up();
+    assert.equal(await actions(),before,'a mute press must not unmute the channel');
+    await mute.click();
+    assert.equal(await actions(),before+1);
+    const voice=publication(version+5,'fit','fit');
+    const voicePage=voice.dashboards.landscape.pages[0];
+    voicePage.cards=[{id:'voice',metric:'discord.voice',label:'Discord',bar:false,color:'#ffffff'}];
+    voicePage.responsiveOrder=['voice'];
+    await emit({type:'target',version:voice.version});
+    await emit({type:'layout',layout:voice});
+    await page.waitForFunction(()=>window.sent.some(m=>m.type==='visibility'&&m.cards.includes('voice')));
+    const memberMute = localMute=>emit({type:'discord',version:voice.version,discord:{
+      status:'connected',revision:localMute?12:11,mute:false,deaf:false,channel:'Test',username:null,guild:null,
+      volume:null,ping:null,averagePing:null,elapsed:null,pings:[],memberCount:1,
+      members:[{id:'123',name:'Test',self:false,bot:false,speaking:false,mute:false,deaf:false,localMute,volume:100}],
+    }});
+    await memberMute(false);
+    const member=button('Приглушение — Test');
+    await member.hover({position:{x:5,y:12}});
+    await page.mouse.down();
+    await memberMute(true);
+    await page.getByRole('button',{name:'Приглушение — Test',pressed:true}).waitFor();
+    await page.mouse.up();
+    assert.equal(await actions(),before+1,'a changed Discord state must not invert a pending mute');
+    await member.press('Enter');
+    assert.equal(await actions(),before+2);
     assert.deepEqual(errors,[]);
     console.log('PASS: widget media, unavailable targets, voice commands, pinning and page links');
     console.log('PASS: square and wide widgets across nine panel/page scaling combinations');

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { discordParts, discordVoiceActions, voiceControl, type DiscordPanelCommand, type DiscordPanelState, type DiscordPart } from './discord';
 import { Icon } from './icons';
+import { useCommandClick } from './command-click';
 import type { Card } from './model';
 import './discord-widget.css';
 
@@ -259,12 +260,13 @@ function Members({ state, send, preview }: { state: DiscordPanelState; send?: Se
   if (!state.channel) return <Empty icon="users">Вы вне голосового канала</Empty>;
   if (!state.members.length) return <Empty icon="users">Список участников пока пуст</Empty>;
   return <ul className="discord-widget-members" aria-label="Участники голосового канала" tabIndex={!preview ? 0 : undefined}>
-    {state.members.map(member => <MemberRow member={member} send={send} key={member.id} />)}
+    {state.members.map(member => <MemberRow member={member} revision={state.revision} send={send} key={member.id} />)}
   </ul>;
 }
 
-function MemberRow({ member, send }: { member: Member; send?: Send }) {
+function MemberRow({ member, revision, send }: { member: Member; revision: number; send?: Send }) {
   const { id, name, self, bot, speaking, mute, deaf, localMute, volume } = member;
+  const click = useCommandClick([revision,id,localMute], send && (() => send('memberMute', Number(!localMute), id)));
   const identity = <div className="discord-widget-member-identity">
     <Avatar name={name} id={id} image={member.avatar} speaking={speaking} />
     <div className="discord-widget-member-text">
@@ -285,7 +287,7 @@ function MemberRow({ member, send }: { member: Member; send?: Send }) {
         onCommit={send && (value => send('memberVolume', value, id))} /></div>
       <button type="button" className="discord-widget-member-mute" disabled={!send} aria-pressed={localMute}
         aria-label={`Приглушение — ${name}`} title={localMute ? `Вернуть звук — ${name}` : `Приглушить — ${name}`}
-        onClick={() => send?.('memberMute', Number(!localMute), id)}>
+        {...click}>
         {localMute ? <Icon name="muted" size={17} /> : <DiscordIcon name="channel" size={17} />}
       </button>
     </>}

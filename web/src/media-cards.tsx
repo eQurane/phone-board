@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties } from 're
 import type { ObserveMetric } from './dashboard';
 import { Icon, metricIcon, type IconName } from './icons';
 import type { CommandError } from './media-commands';
+import { useCommandClick } from './command-click';
 import { formatMediaTime, type Card, type MediaCommand, type MediaMetric, type MediaPlayer, type MediaState, type MixerChannel } from './model';
 import './media-cards.css';
 
@@ -85,8 +86,10 @@ function PlaybackButton({ icon, label, player, send, primary }: {
   icon: Extract<IconName, 'previous' | 'next' | 'play' | 'pause'>; label: string; player?: MediaPlayer | null;
   send?: (command: MediaCommand) => void; primary?: boolean;
 }) {
+  const request = player?.controls.includes(icon) && send ? { action: icon, target: player.id } : undefined;
+  const click = useCommandClick(request, request && (() => send?.(request)));
   return <button type="button" className={`media-button${primary ? ' media-play-button' : ''}`} aria-label={label} title={label}
-    disabled={!send || !player?.controls.includes(icon)} onClick={() => player && send?.({ action: icon, target: player.id })}>
+    disabled={!request} {...click}>
     <Icon name={icon} size={primary ? 23 : 18} />
   </button>;
 }
@@ -96,10 +99,12 @@ function MixerRow({ channel, send, master }: {
 }) {
   const label = channel.label || (master ? 'Общая громкость' : 'Приложение');
   const muteLabel = `Звук · ${label}`;
+  const request: MediaCommand = { action: 'mute', target: channel.id, value: Number(!channel.muted) };
+  const click = useCommandClick(request, send && (() => send(request)));
   return <div className={`media-channel${master ? ' media-master' : ''}${channel.muted ? ' is-muted' : ''}`}>
     <button type="button" className="media-button media-mute" disabled={!send} aria-label={muteLabel} aria-pressed={!channel.muted}
       title={`${channel.muted ? 'Включить' : 'Выключить'} звук · ${label}`}
-      onClick={() => send?.({ action: 'mute', target: channel.id, value: Number(!channel.muted) })}>
+      {...click}>
       <Icon name={channel.muted ? 'muted' : 'volume'} size={18} />
     </button>
     <div className="media-channel-body">
