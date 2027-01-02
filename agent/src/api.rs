@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
+mod packages;
 static EDITOR: Dir = include_dir!("$CARGO_MANIFEST_DIR/../web/dist/editor");
 
 type Error = (StatusCode, &'static str);
@@ -52,6 +53,9 @@ pub struct Pending {
 pub fn editor(app: App) -> Router {
     let private = Router::new()
         .route("/api/state", get(state))
+        .route("/api/packages/export", post(packages::export))
+        .route("/api/packages/check", post(packages::check).layer(DefaultBodyLimit::max(packages::LIMIT)))
+        .route("/api/packages/import", post(packages::import).layer(DefaultBodyLimit::max(2 * packages::LIMIT)))
         .route("/api/history", get(history))
         .route("/api/history/{version}", get(snapshot))
         .route(

@@ -19,7 +19,7 @@ struct Threshold {
 #[serde(deny_unknown_fields)]
 pub struct Library {
     pub revision: u64,
-    widgets: Vec<Widget>,
+    pub widgets: Vec<Widget>,
     favorites: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<Resource>,
@@ -28,7 +28,7 @@ pub struct Library {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Widget {
-    id: String,
+    pub id: String,
     name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     folder: Option<String>,

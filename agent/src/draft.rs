@@ -23,8 +23,8 @@ use tokio::{sync::watch, time::timeout};
 // A work in progress can contain incomplete fields (e.g. an empty process name).
 // Use the wire types, but only enforce publication rules when publishing.
 #[derive(Serialize, Deserialize)]
-struct Draft {
-    layout: Layout,
+pub(crate) struct Draft {
+    pub(crate) layout: Layout,
     view: Orientation,
     pages: HashMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -67,7 +67,7 @@ pub fn read(db: &Connection) -> anyhow::Result<Option<Saved>> {
         .transpose()
 }
 
-fn save(db: &Connection, mut draft: Draft) -> anyhow::Result<u64> {
+pub(crate) fn save(db: &Connection, mut draft: Draft) -> anyhow::Result<u64> {
     anyhow::ensure!(crate::desktop::unlocked());
     draft.layout.take_legacy_rotation();
     let saved_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;

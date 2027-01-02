@@ -58,6 +58,10 @@ export function agentClient(token: string) {
   }
 
   return {
+    exportPackage: async (selection: object) => (await fetchResponse('packages/export',
+      {method:'POST',body:JSON.stringify(selection)})).blob(),
+    checkPackage: (body: File) => request('packages/check',{method:'POST',body}),
+    importPackage: (change: object) => post('packages/import',change),
     setGeneration: (value?: number) => { generation = value; },
     async state(signal: AbortSignal, media = false): Promise<AgentState> {
       const value: unknown = await request(media ? 'state?media=1' : 'state', { signal });

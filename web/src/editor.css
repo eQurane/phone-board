@@ -16,6 +16,11 @@
 .header-context { display: flex; gap: 12px; align-items: center; color: var(--muted); font-size: 13px; white-space: nowrap; }
 .header-context svg { color: #6a747e; }
 .header-actions { display: flex; align-items: center; gap: 9px; margin-left: auto; }
+@media (max-width: 1050px) {
+  .editor-header { flex-wrap: wrap; }
+  .header-actions { flex-wrap: wrap; }
+  .editor-header .header-context { display: none; }
+}
 .status-dot { width: 7px; height: 7px; flex: none; background: #78828c; border-radius: 50%; }
 .status-dot.online { background: #78e1b7; box-shadow: 0 0 10px #78e1b750; }
 .status-dot.pending { background: var(--warning); }

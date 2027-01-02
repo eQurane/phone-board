@@ -362,6 +362,10 @@ impl Default for Layout {
 }
 
 impl Dashboard {
+    pub fn valid(&self) -> bool {
+        valid_dashboards(&[self])
+    }
+
     fn overview(id: &str, cards: Vec<Card>) -> Self {
         Self {
             pages: vec![Page {
@@ -494,68 +498,76 @@ impl Layout {
             .collect()
     }
     pub fn valid(&self) -> bool {
-        let mut card_ids = HashSet::new();
-        let mut page_ids = HashSet::new();
         (1..=9_007_199_254_740_991).contains(&self.version)
             && self.monitoring.valid()
-            && self.dashboards().into_iter().all(|dashboard| {
-                (1..=MAX_PAGES).contains(&dashboard.pages.len())
-                    && dashboard.rotation.interaction_pause_seconds <= 3600
-                    && dashboard.transition.valid()
-                    && dashboard
-                        .workspace
+            && valid_dashboards(&self.dashboards())
+    }
+}
+
+fn valid_dashboards(dashboards: &[&Dashboard]) -> bool {
+    let mut card_ids = HashSet::new();
+    let mut page_ids = HashSet::new();
+    dashboards.iter().all(|dashboard| {
+        (1..=MAX_PAGES).contains(&dashboard.pages.len())
+            && dashboard.rotation.interaction_pause_seconds <= 3600
+            && dashboard.transition.valid()
+            && dashboard
+                .workspace
+                .as_ref()
+                .is_none_or(DashboardWorkspace::valid)
+            && dashboard.pages.iter().all(|page| {
+                valid_id(&page.id)
+                    && page_ids.insert(&page.id)
+                    && !page.name.trim().is_empty()
+                    && page.name.chars().count() <= 64
+                    && !page.name.chars().any(char::is_control)
+                    && page.canvas.as_ref().is_none_or(PageCanvas::valid)
+                    && page.appearance.as_ref().is_none_or(PageAppearance::valid)
+                    && (1..=3600).contains(&page.rotation.duration_seconds)
+                    && page.cards.len() <= MAX_CARDS
+                    && page
+                        .responsive_order
                         .as_ref()
-                        .is_none_or(DashboardWorkspace::valid)
-                    && dashboard.pages.iter().all(|page| {
-                        valid_id(&page.id)
-                            && page_ids.insert(&page.id)
-                            && !page.name.trim().is_empty()
-                            && page.name.chars().count() <= 64
-                            && !page.name.chars().any(char::is_control)
-                            && page.canvas.as_ref().is_none_or(PageCanvas::valid)
-                            && page.appearance.as_ref().is_none_or(PageAppearance::valid)
-                            && (1..=3600).contains(&page.rotation.duration_seconds)
-                            && page.cards.len() <= MAX_CARDS
-                            && page.responsive_order.as_ref().is_none_or(|order| {
-                                page_canvas::valid_responsive_order(&page.cards, order)
-                            })
-                            && page.cards.iter().all(|card| {
-                                card.rect.is_some() == page.cards[0].rect.is_some()
-                                    && card
-                                        .rect
-                                        .is_none_or(|rect| rect.valid(page.canvas.is_some()))
-                                    && card.valid_navigation(&dashboard.pages)
-                            })
+                        .is_none_or(|order| page_canvas::valid_responsive_order(&page.cards, order))
+                    && page.cards.iter().all(|card| {
+                        card.rect.is_some() == page.cards[0].rect.is_some()
+                            && card
+                                .rect
+                                .is_none_or(|rect| rect.valid(page.canvas.is_some()))
+                            && card.valid_navigation(&dashboard.pages)
                     })
             })
-            && self.all_cards().all(|c| {
-                valid_id(&c.id)
-                    && card_ids.insert(&c.id)
-                    && !c.label.trim().is_empty()
-                    && c.label.chars().count() <= 32
-                    && !c.label.chars().any(char::is_control)
-                    && match &c.widget {
-                        Some(widget) => {
-                            c.metric == "widget" && !c.bar && widget.valid(c.overrides.as_ref())
-                        }
-                        None => {
-                            c.overrides.is_none()
-                                && (c.is_navigation()
-                                    || crate::catalog::all()
-                                        .any(|item| item.id == c.metric && item.quick_add()))
-                        }
+    }) && dashboards
+        .iter()
+        .flat_map(|d| &d.pages)
+        .flat_map(|p| &p.cards)
+        .all(|c| {
+            valid_id(&c.id)
+                && card_ids.insert(&c.id)
+                && !c.label.trim().is_empty()
+                && c.label.chars().count() <= 32
+                && !c.label.chars().any(char::is_control)
+                && match &c.widget {
+                    Some(widget) => {
+                        c.metric == "widget" && !c.bar && widget.valid(c.overrides.as_ref())
                     }
-                    && crate::discord_panel::valid_parts(c)
-                    && (!c.chart
-                        || crate::catalog::sensor(&c.metric).is_some_and(|d| d.intervals()[1] > 0))
-                    && match (&c.process, c.metric.as_str()) {
-                        (Some(name), "process.watch") => valid_process(name),
-                        (None, "process.watch") | (Some(_), _) => false,
-                        _ => true,
+                    None => {
+                        c.overrides.is_none()
+                            && (c.is_navigation()
+                                || crate::catalog::all()
+                                    .any(|item| item.id == c.metric && item.quick_add()))
                     }
-                    && valid_color(&c.color)
-            })
-    }
+                }
+                && crate::discord_panel::valid_parts(c)
+                && (!c.chart
+                    || crate::catalog::sensor(&c.metric).is_some_and(|d| d.intervals()[1] > 0))
+                && match (&c.process, c.metric.as_str()) {
+                    (Some(name), "process.watch") => valid_process(name),
+                    (None, "process.watch") | (Some(_), _) => false,
+                    _ => true,
+                }
+                && valid_color(&c.color)
+        })
 }
 
 fn valid_process(name: &str) -> bool {

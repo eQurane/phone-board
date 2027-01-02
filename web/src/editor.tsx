@@ -21,6 +21,7 @@ import { arrangeCards, clampRect } from './geometry';
 import { Icon, metricIcon } from './icons';
 import { MonitoringDialog } from './monitoring-dialog';
 import { WidgetLibrary, Publications } from './widget-library';
+import { Packages } from './packages';
 import { WidgetContext } from './widget-controls';
 import { CardParameters } from './widget-fields';
 import { planWidgetSave, replaceResource, widgetCard } from './widgets';
@@ -97,7 +98,7 @@ function Editor() {
   const liveMinutes = agent?.panelMinutes ?? agent?.layout.monitoring?.minutes ?? defaultMonitoring.minutes;
   const previewMonitoring = useMemo(() => ({ ...draftMonitoring, minutes: liveMinutes }), [draftMonitoring, liveMinutes]);
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
-  const [picker, setPicker] = useState<{ mode: 'add' | 'library' | 'history' } | { mode: 'change'; cardId: string }>();
+  const [picker, setPicker] = useState<{ mode: 'add' | 'library' | 'history' | 'packages' } | { mode: 'change'; cardId: string }>();
   const [canvasWarnings, setCanvasWarnings] = useState<CanvasWarnings>();
   const warnAboutCanvas = useCallback((next: CanvasWarnings) => {
     setCanvasWarnings(previous => previous?.text === next.text && previous.controls === next.controls ? previous : next);
@@ -394,6 +395,7 @@ function Editor() {
       <div className="header-actions" inert={readOnly}>
         <button className="button" disabled={!draft || previewing} aria-haspopup="dialog" title="Библиотека виджетов"
           onClick={() => setPicker({ mode: 'library' })}><Icon name="grid" size={16} /><span>Виджеты</span></button>
+        <button className="button" disabled={!draft || previewing || publishing} onClick={() => setPicker({mode:'packages'})}>Пакеты</button>
         <button className="button" disabled={!draft || previewing} title="История публикаций"
           onClick={() => setPicker({ mode: 'history' })}>История</button>
         <button type="button" disabled={previewing} className="button" aria-haspopup="dialog" onClick={() => setShowDiscord(true)}>
@@ -617,6 +619,13 @@ function Editor() {
       commit={commit} onAdd={widget => addCard(widgetCard(adaptWidgetLinks(widget,pages)))} onChoose={chooseMetric} onClose={() => setPicker(undefined)} />
       </BuilderPreview.Provider>
     </WidgetContext.Provider>}
+    {draft && picker?.mode === 'packages' && <Packages client={client} busy={libraryBusy} setBusy={setLibraryBusy}
+      current={draft} pages={pageSelection} view={view} onImport={({layout,view,pages})=>{
+        commit(d=>({...d,dashboards:{...d.dashboards,[view]:layout.dashboards[view]}}),view);
+        setHistory(h=>({...h,view}));
+        setPageSelection(pages);
+      }}
+      onClose={() => setPicker(undefined)} />}
     {picker?.mode === 'history' && <Publications client={client} commit={commit} busy={libraryBusy} setBusy={setLibraryBusy}
       onClose={() => setPicker(undefined)} />}
     {picker?.mode === 'change' && <MetricPicker catalog={quickAdd} selected={pickerCard?.metric} add={false}

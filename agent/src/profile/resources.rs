@@ -20,11 +20,11 @@ impl Layout {
     }
 }
 
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Resource {
     pub id: String,
-    name: String,
+    pub name: String,
 }
 
 impl Resource {
