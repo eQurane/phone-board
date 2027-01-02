@@ -382,6 +382,11 @@ impl Dashboard {
 }
 
 impl Layout {
+    // Only temporary Live Preview snapshots carry a direction after 0.8.
+    pub fn take_legacy_rotation(&mut self) -> Orientation {
+        std::mem::take(&mut self.orientation)
+    }
+
     fn from_legacy(legacy: LegacyLayout) -> Self {
         let landscape = legacy.landscape.clone().unwrap_or_else(|| {
             let ids: HashSet<_> = legacy.cards.iter().map(|card| card.id.as_str()).collect();
@@ -671,7 +676,7 @@ impl Profile {
                 l
             }
         };
-        crate::panel_settings::PanelSettings::migrate(&db, std::mem::take(&mut layout.orientation))?;
+        crate::panel_settings::PanelSettings::migrate(&db, layout.take_legacy_rotation())?;
         let had_spectrum = layout.has("media.spectrum");
         let changed = layout.migrate_cards();
         ensure!(layout.valid(), "Повреждён макет в профиле");
@@ -729,7 +734,7 @@ pub fn snapshot(db: &Connection, version: u64) -> Result<Option<Layout>> {
     data.map(|data| {
         let mut layout = Layout::from_storage(&data)?;
         layout.migrate_cards();
-        layout.orientation = Orientation::Auto;
+        layout.take_legacy_rotation();
         ensure!(layout.valid());
         Ok(layout)
     })

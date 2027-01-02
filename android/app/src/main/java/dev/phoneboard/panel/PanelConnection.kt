@@ -25,6 +25,7 @@ internal sealed interface PanelStatus {
 
 internal class PanelConnection(private val store: PanelStore, private val listener: Listener, private val supportsLive: Boolean) {
     interface Listener {
+        fun afterGesture(action: () -> Unit)
         fun applySettings(values: JSONObject)
         fun statusChanged(status: PanelStatus)
         fun layoutTarget(version: Long, returning: Boolean)
@@ -291,7 +292,8 @@ internal class PanelConnection(private val store: PanelStore, private val listen
         val event = PanelMediaProtocol.parse(text) ?: return
         when (event.optString("type")) {
             "panelSettings" -> deliver {
-                if (events === session && session.isOpen) {
+                if (events === session && session.isOpen) afterGesture {
+                    if (events !== session || !session.isOpen) return@afterGesture
                     val reply = JSONObject().put("type", "panelSettingsResult").put("revision", event.optLong("revision"))
                     try {
                         applySettings(event.getJSONObject("values"))

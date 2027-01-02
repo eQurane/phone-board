@@ -449,7 +449,7 @@ async fn publish(
     if s.upgrade_required() {
         return Err(UPGRADE);
     }
-    layout.orientation = Default::default();
+    layout.take_legacy_rotation();
     layout.version += 1;
     if layout
         .all_resources()

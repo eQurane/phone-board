@@ -1,12 +1,12 @@
 package dev.phoneboard.panel
 
 import android.app.Activity
-import android.view.MotionEvent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -57,6 +57,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
         }
         screen = PanelWindow(this, surface, main)
         val root = FrameLayout(this).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
             addView(surface, fillParent())
             setOnApplyWindowInsetsListener { _, insets ->
                 applyInsets(insets)
@@ -113,6 +114,8 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean =
         screen.touch(event) || super.dispatchTouchEvent(event)
+
+    override fun afterGesture(action: () -> Unit) = screen.afterGesture(action)
 
     override fun applySettings(values: JSONObject) {
         screen.apply(values)

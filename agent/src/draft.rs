@@ -67,8 +67,9 @@ pub fn read(db: &Connection) -> anyhow::Result<Option<Saved>> {
         .transpose()
 }
 
-fn save(db: &Connection, draft: Draft) -> anyhow::Result<u64> {
+fn save(db: &Connection, mut draft: Draft) -> anyhow::Result<u64> {
     anyhow::ensure!(crate::desktop::unlocked());
+    draft.layout.take_legacy_rotation();
     let saved_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
     db.execute(
         "INSERT OR REPLACE INTO kv VALUES ('draft',?1)",
@@ -260,7 +261,7 @@ async fn session(app: App, mut socket: WebSocket) {
                     generation = current;
                     let Ok(mut saved) = read(&s.db) else { break };
                     if let Some(saved) = &mut saved {
-                        saved.draft.layout.orientation = Default::default();
+                        saved.draft.layout.take_legacy_rotation();
                     }
                     let error = editors.failure.filter(|(tab,_)| *tab == id).map(|(_,message)| message);
                     Some(json!({"type":"open","published":s.layout,"saved":saved,"generation":current,

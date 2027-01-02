@@ -44,8 +44,13 @@ module.exports = async function check({url,samples,send,admin,mobile,until}) {
     await page.keyboard.press('Tab');
     await click('Горизонтальный');
     assert.equal((await next()).orientation,'landscape');
+    const previous=(await admin('state')).panelSettings;
+    await admin('panel-settings',{...previous.values,orientation:'reversePortrait'});
+    await until(()=>samples.some(m=>m.type==='panelSettings' && m.values.orientation==='reversePortrait'));
+    assert.equal(offers().length,0);
     await page.getByLabel('Следовать за редактором').uncheck();
-    assert.notEqual((await next()).orientation,'landscape');
+    assert.equal((await next()).orientation,undefined);
+    assert.equal((await admin('state')).panelSettings.values.orientation,'reversePortrait');
     await click('Вертикальный');
     await next();
     await page.locator('.page-option').first().click();
@@ -137,6 +142,8 @@ module.exports = async function check({url,samples,send,admin,mobile,until}) {
     send({type:'visibility',version:2,committed:true,visible:true,cards:[]});
     await until(async()=>!(await admin('state')).live.run);
     await page.getByText('Только просмотр').waitFor();
+    assert.equal((await mobile('/layout')).orientation,undefined);
+    assert.equal((await admin('state')).panelSettings.values.orientation,'reversePortrait');
     await viewer.waitForFunction(()=>document.querySelector('.inspector input[type=text]')?.value==='Правка после ошибки');
     console.log('PASS: Live Preview gesture, orientation, widget canvas, linked overrides, discard, retry and handoff');
   } finally { await browser.close(); }
