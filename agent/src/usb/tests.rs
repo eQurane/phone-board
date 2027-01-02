@@ -311,6 +311,22 @@ async fn installs_real_panel_apks_only_on_the_confirmed_phone_and_matching_packa
         serial: "AB123".into(),
         transport: "7".into(),
     };
+    if let Some(previous) = std::env::var_os("PHONEBOARD_08_APKS") {
+        for (file, installed) in [
+            ("PhoneBoard-debug.apk", ""),
+            (
+                "PhoneBoard-PhoneBox-upgrade-debug.apk",
+                "package:dev.phonebox.panel",
+            ),
+        ] {
+            phone.packages = Some(installed.into());
+            let old = std::fs::read(PathBuf::from(&previous).join(file)).unwrap();
+            let error = install(&phone, &dir, &target, &old).await.unwrap_err();
+            assert!(error.contains("0.9"));
+            assert!(phone.installs.borrow().is_empty());
+        }
+        phone.packages = Some(String::new());
+    }
     install(&phone, &dir, &target, &board).await.unwrap();
     phone.packages = Some("package:dev.phonebox.panel".into());
     assert!(install(&phone, &dir, &target, &board)

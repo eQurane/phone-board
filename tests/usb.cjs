@@ -110,6 +110,7 @@ async function check() {
       await route.fulfill({json:{}});
     });
     await button('Приложение').click();
+    await page.getByText(/Если панель 0\.8.*обновите APK до 0\.9/).waitFor();
     const choose = () => page.locator('dialog input[type=file]').setInputFiles({
       name:'PhoneBoard.apk',mimeType:'application/vnd.android.package-archive',buffer:Buffer.from('fixture')
     });

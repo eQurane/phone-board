@@ -1068,6 +1068,7 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
       <p>При входе агент появляется в трее. Ручной запуск всегда открывает редактор.</p>
       <p>Для управления экраном нужен привязанный телефон по USB. Пробуждение не снимает блокировку Android.</p>
     </> : section === 'app' ? <>
+      <p>Если панель 0.8 просит обновить агент, а на ПК уже стоит 0.9, обновите APK до 0.9.</p>
       <p>Для новой установки или обновления Phone Board выберите PhoneBoard-debug.apk. Для прежнего Phone Box нужен PhoneBoard-PhoneBox-upgrade-debug.apk с той же подписью.</p>
       {device ? <>
         <p>Телефон по USB · <strong>{device.serial}</strong></p>

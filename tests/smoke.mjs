@@ -57,7 +57,13 @@ async function admin(path,body,expected=200){
   assert.equal(res.status,expected,path+' '+res.status+' '+text);
   return expected===200 ? JSON.parse(text):null;
 }
-async function mobile(path,body,expected=200,protocol='10'){
+const panelProtocol=10;
+function panelSocket({protocol=panelProtocol,live=false}={}){
+  const headers={...auth(credential),'X-PhoneBoard-Protocol':String(protocol)};
+  if(live) headers['X-PhoneBoard-Live']='1';
+  return new WebSocket(endpoint.replace('https:', 'wss:')+'/events',{headers,ca:leaf.pem});
+}
+async function mobile(path,body,expected=200,protocol=panelProtocol){
   const protocolHeader = Number(protocol) < 8 ? 'x-phonebox-protocol' : 'x-phoneboard-protocol';
   return new Promise((resolve,reject)=>{
     // The only non-pinned request probes our own loopback listener, without credentials.
@@ -208,7 +214,7 @@ async function prepareUpgrade(binary,protocol){
     {id:'image',kind:'image',x:0,y:0,w:80,h:40,resource,color:'#ffffff',open:[]}
   ]};
   const saved=await admin('library',{...library,widgets:[widget]});
-  await mobile('/layout',null,426,'10');
+  await mobile('/layout',null,426);
   const first=await mobile('/layout',null,200,protocol);
   const second=wire(1,cardsFrom(first),[{id:'icon',metric:'widget',label:'Image',color:'#ffffff',bar:false,widget}],
     {orientation:'reverseLandscape'});
@@ -217,17 +223,20 @@ async function prepareUpgrade(binary,protocol){
   const history=await admin('history');
   return {snapshot,history,first,saved,resource,svg};
 }
-async function upgrade(){
-  const {snapshot,history,first,saved,resource,svg}=await prepareUpgrade(process.env.PHONEBOARD_07_EXE,'8');
-  await stop();
-  await start();
+async function verifyUpgrade({snapshot,history,saved,resource,svg}){
   delete snapshot.orientation;
-  assert.equal((await admin('state')).panelSettings.values.orientation,'reverseLandscape');
   assert.deepEqual(await mobile('/layout'),snapshot);
   assert.deepEqual(await admin('library'),saved);
   assert.deepEqual(await admin('history'),history);
-  assert.deepEqual(await admin('history/1'),first);
   assert.equal((await mobile('/resources/'+resource)).toString(),svg);
+}
+async function upgrade(){
+  const previous=await prepareUpgrade(process.env.PHONEBOARD_07_EXE,'8');
+  await stop();
+  await start();
+  await verifyUpgrade(previous);
+  assert.equal((await admin('state')).panelSettings.values.orientation,'reverseLandscape');
+  assert.deepEqual(await admin('history/1'),previous.first);
   console.log('PASS: 0.7 EXE upgrade preserves pairing, libraries, orientations and publication history');
 }
 async function screenUpgrade(){
@@ -235,7 +244,7 @@ async function screenUpgrade(){
   const {chromium}=await import('node:module').then(m=>m.createRequire(import.meta.url)('playwright-core'));
   const browser=await chromium.launch({channel:'chrome',headless:true});
   try {
-    const {snapshot,history,saved,resource,svg}=await prepareUpgrade(process.env.PHONEBOARD_08_EXE,'9');
+    const previous=await prepareUpgrade(process.env.PHONEBOARD_08_EXE,'9');
     const page=await browser.newPage();
     page.setDefaultTimeout(6000);
     await page.goto(editor+'/#'+token);
@@ -252,15 +261,11 @@ async function screenUpgrade(){
     const settings=(await admin('state')).panelSettings;
     await mobile('/layout',null,426,'9');
     assert.equal((await admin('state')).upgradeRequired,true);
-    await admin('publish',snapshot,426);
-    delete snapshot.orientation;
-    assert.deepEqual(await mobile('/layout'),snapshot);
-    assert.deepEqual(await admin('library'),saved);
-    assert.equal((await mobile('/resources/'+resource)).toString(),svg);
+    await admin('publish',previous.snapshot,426);
+    await verifyUpgrade(previous);
     assert.equal((await admin('state')).upgradeRequired,false);
     assert.equal(settings.values.orientation,'reversePortrait');
     assert.equal(settings.publishedRotation,'reverseLandscape');
-    assert.deepEqual(await admin('history'),history);
     assert.equal((await admin('history/2')).orientation,undefined);
     const current=await browser.newPage();
     current.setDefaultTimeout(6000);
@@ -279,12 +284,13 @@ async function screenUpgrade(){
     await click('История');
     await current.getByRole('button',{name:'В черновик',exact:true}).nth(1).click();
     await current.getByRole('dialog').waitFor({state:'hidden'});
+    assert.equal(await current.locator('.inspector input[type=text]').first().inputValue(),cardsFrom(previous.first)[0].label);
     await current.getByText(/^Сохранён в/).waitFor();
     await current.close();
     await stop();
     await start();
     assert.equal((await admin('state')).panelSettings.values.orientation,'reverseLandscape');
-    assert.deepEqual(await admin('history'),history);
+    assert.deepEqual(await admin('history'),previous.history);
     console.log('PASS: 0.8 pairing, protocol gate, both drafts, resources and rotation across history restore');
   } finally { await browser.close(); }
 }
@@ -296,9 +302,7 @@ async function delivery(){
   const state=async()=> (await admin('state')).delivery;
   const samples=[];
   async function connect(){
-    socket=new WebSocket(endpoint.replace('https:', 'wss:')+'/events',{
-      headers:{...auth(credential),'X-PhoneBoard-Protocol':'10','X-PhoneBoard-Live':'1'},ca:leaf.pem
-    });
+    socket=panelSocket({live:true});
     socket.on('message',data=>samples.push(JSON.parse(data)));
     await once(socket,'open');
     await until(async()=> (await admin('state')).connected);
@@ -680,16 +684,14 @@ async function smoke(){
     await admin('publish',wire(1,[{...cards[0],metric:'gpu'}]),426);
     assert.deepEqual((await admin('state')).layout,layout);
   }
-  const oldSocket=new WebSocket(endpoint.replace('https:', 'wss:')+'/events',{
-    headers:{...auth(credential),'X-PhoneBoard-Protocol':'9'},ca:leaf.pem
-  });
+  const oldSocket=panelSocket({protocol:9});
   const [,failure]=await once(oldSocket,'unexpected-response');
   assert.equal(failure.statusCode,426);
   failure.resume();
   await until(async()=>!(await admin('state')).upgradeRequired,200);
   assert.deepEqual(await mobile('/layout'),layout);
   const samples=[];
-  socket=new WebSocket(endpoint.replace("https:", "wss:")+"/events",{headers:{...auth(credential),'X-PhoneBoard-Protocol':'10'},ca:leaf.pem});
+  socket=panelSocket();
   socket.on('message',data=>samples.push(JSON.parse(data)));
   socket.on('error',e=>{throw e});
   await until(()=>samples.some(s=>s.type==='layout' && s.version===1));
@@ -714,12 +716,10 @@ async function smoke(){
   assert.equal((await mobile('/layout')).version,2);
   assert.equal((await mobile('/layout')).orientation,undefined);
   await mobile('/layout',null,426,'5');
-  socket=new WebSocket(endpoint.replace('https:', 'wss:')+'/events',{
-    headers:{...auth(credential),'X-PhoneBoard-Protocol':'10'},ca:leaf.pem
-  });
+  socket=panelSocket();
   socket.on('message',data=>samples.push(JSON.parse(data)));
   await once(socket,'open');
-  await until(async()=> (await admin('state')).panelProtocol===10);
+  await until(async()=> (await admin('state')).panelProtocol===panelProtocol);
   await admin('publish',wire(2,[{...cards[0],metric:'process.watch',process:'../file.exe'}]),400);
   const mediaCards=initial.catalog.filter(item=>item.group==='Media').map(({id:metric,label,color,bar},i)=>({id:'m'+i,metric,label,color,bar}));
   let version=2;
@@ -829,10 +829,10 @@ async function smoke(){
   const v2Closed=once(socket,'close');
   socket.close();await v2Closed;
   const frames=[];
-  socket=new WebSocket(endpoint.replace("https:", "wss:")+"/events",{headers:{...auth(credential),'X-PhoneBoard-Protocol':'10'},ca:leaf.pem});
+  socket=panelSocket();
   socket.on('message',(data,binary)=>binary?frames.push(data):samples.push(JSON.parse(data)));
   await once(socket,'open');
-  await until(async()=> (await admin('state')).panelProtocol===10);
+  await until(async()=> (await admin('state')).panelProtocol===panelProtocol);
   const command={type:'command',action:'pause',target:'nonexistent-session'};
   socket.send(JSON.stringify({...command,id:1,version}));
   await until(()=>samples.some(s=>s.type==='ack'&&s.id===1&&!s.ok));
@@ -896,15 +896,15 @@ async function smoke(){
   const openPageEvents=[];
   const subscribe=(visible,cards=visible?charts.map(c=>c.id):[],revision=version)=>
     report(revision,visible,cards);
-  async function openPanel(protocol=10){
-    socket=new WebSocket(endpoint.replace('https:', 'wss:')+'/events',{headers:{...auth(credential),'X-PhoneBoard-Protocol':String(protocol)},ca:leaf.pem});
+  async function openPanel(){
+    socket=panelSocket();
     socket.on('message',data=>{
       const event=JSON.parse(data);
       if(event.type==='metrics')points.push(event.metrics.values);
       if(event.type==='openPage')openPageEvents.push(event);
     });
     await once(socket,'open');
-    await until(async()=> (await admin('state')).panelProtocol===protocol);
+    await until(async()=> (await admin('state')).panelProtocol===panelProtocol);
   }
   await openPanel();
   subscribe(true,['chart0'],version-1);
@@ -1087,7 +1087,7 @@ async function smoke(){
   points.length=0;
   subscribe(true,[last.dashboards.landscape.pages.at(-1).cards.at(-1).id]);
   await until(()=>points.at(-1)?.['ram.used']?.value>0);
-  console.log('PASS: v10 pages, page subscriptions, protocol gate, maximum layout and disconnected publication survive restart');
+  console.log('PASS: pages, page subscriptions, protocol gate, maximum layout and disconnected publication survive restart');
 
   const discordCard={id:'voice',metric:'discord.voice',label:'Голос',bar:false,color:'#a9a3fa',parts:['controls','channel']};
   const voiceLayout=card=>{
@@ -1133,7 +1133,7 @@ async function smoke(){
   subscribe(false);
   socket.send(JSON.stringify({...action,id:3}));
   await until(()=>discordFrames.some(f=>f.type==='ack' && f.id===3 && !f.ok));
-  console.log('PASS: v10 Discord on a second page, visibility, page changes, command rejection and protocol gate');
+  console.log('PASS: Discord on a second page, visibility, page changes, command rejection and protocol gate');
   const voiceClosed=once(socket,'close');socket.close();await voiceClosed;
   await stop();
 

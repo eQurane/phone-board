@@ -7,7 +7,7 @@ use tokio::io::AsyncWriteExt;
 
 const TEMP_ERROR: &str = "Не удалось сохранить временный APK в профиле Phone Board.";
 
-fn package(apk: &[u8]) -> Option<String> {
+fn package(apk: &[u8]) -> Option<(String, i64)> {
     let mut archive = zip::ZipArchive::new(Cursor::new(apk)).ok()?;
     let entry = archive.by_name("AndroidManifest.xml").ok()?;
     let mut data = Vec::new();
@@ -19,7 +19,9 @@ fn package(apk: &[u8]) -> Option<String> {
     if root.name != "manifest" {
         return None;
     }
-    Some(root.plain("package")?.value.clone())
+    let id = root.plain("package")?.value.clone();
+    let version = root.android("versionCode")?.as_int()?;
+    Some((id, version))
 }
 
 struct TemporaryApk(PathBuf);
@@ -35,9 +37,14 @@ pub(super) async fn install(
     target: &Device,
     bytes: &[u8],
 ) -> Result<(), &'static str> {
-    let id = package(bytes).ok_or("Не удалось прочитать APK. Выберите целый файл приложения.")?;
+    let (id, version) =
+        package(bytes).ok_or("Не удалось прочитать APK. Выберите целый файл приложения.")?;
     if id != BOARD && id != LEGACY {
         return Err("Этот APK не относится к Phone Board или Phone Box.");
+    }
+    // Both application IDs first support panel protocol 10 in version code 9.
+    if version < 9 {
+        return Err("Устаревший APK. Выберите файл из сборки Phone Board 0.9 для этого телефона.");
     }
     let device = select(adb).await.map_err(|s| s.message)?;
     if device != *target {

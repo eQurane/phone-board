@@ -119,7 +119,9 @@ module.exports = async function check({url,samples,send,admin,mobile,until}) {
     await click('Пакеты');
     const [snapshot] = await Promise.all([page.waitForEvent('download'),click('Экспортировать конфигурацию')]);
     await click('Закрыть');
+    samples.length=0;
     await click('Повторить');
+    await until(()=>samples.some(m=>m.type==='layout' && m.version===2));
     send({type:'saved',version:2});
     await until(()=>samples.some(m=>m.type==='present'&&m.version===2));
     assert.ok((await admin('state')).live.run);
