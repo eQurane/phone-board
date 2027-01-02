@@ -38,7 +38,7 @@ import {
   editPageAppearance, editPageCanvas, editPageRotation, initialView,
   hasDiscordCards, usesMedia, isDirty, isLayout, isProcessName, layoutForPublication, legacyCatalog, mergeMonitoring, metricGroupLabel,
   moveCard, orientations, pageForView, pageLimit, panelProtocol, receiveLayout, recordEdit, travelHistory, watchedProcessMetric,
-  type AgentState, type Card, type Draft, type DraftHistory, type Layout, type MetricDescriptor,
+  type AgentState, type PhoneStatus, type Card, type Draft, type DraftHistory, type Layout, type MetricDescriptor,
   type Orientation, type Page, type Rect, type ViewOrientation,
 } from './model';
 import './editor.css';
@@ -939,6 +939,31 @@ const phoneSections = [
   ['connection', 'Подключение'], ['screen', 'Экран'], ['behavior', 'Поведение панели'], ['app', 'Приложение'], ['windows', 'Windows'],
 ] as const;
 
+function remainingChanges(phone?: PhoneStatus | null) {
+  return [phone?.pinned && 'закрепление приложения', phone?.home && 'главный экран',
+    phone?.screensaver && 'заставку',phone?.charging && 'удержание при зарядке'].filter(Boolean).join(', ');
+}
+
+type PhoneAction = 'pin'|'home'|'power';
+export function PhoneRecovery({behavior, busy, restore}: {
+  behavior: AgentState['behavior']; busy: boolean; restore: (action: PhoneAction)=>void;
+}) {
+  const actual = behavior?.actual;
+  const remaining = remainingChanges(actual);
+  const disabled = !behavior?.available || busy;
+  return <>
+    {remaining && <p>Осталось восстановить — {remaining}.</p>}
+    {!behavior?.available && remaining && <p>Подключите этот телефон или верните параметры вручную в Android.</p>}
+    {actual?.pinned && <button className="button dialog-action" disabled={disabled}
+      onClick={()=>restore('pin')}>Открепить приложение</button>}
+    {actual?.home && <button className="button dialog-action" disabled={disabled}
+      onClick={()=>restore('home')}>Выбрать прежний главный экран</button>}
+    {(actual?.charging || actual?.screensaver) && <button className="button dialog-action" disabled={disabled}
+      onClick={()=>restore('power')}>Восстановить питание</button>}
+    {behavior?.error && <p role="alert">{behavior.error}</p>}
+  </>;
+}
+
 function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onRevoke }: {
   agent: AgentState | null; pending: AgentState['pending']; paired: boolean; online: boolean;
   onClose: () => void; onApprove: (code: string) => Promise<unknown>; onRevoke: () => Promise<unknown>;
@@ -963,11 +988,10 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
   const [revoking,setRevoking] = useState(false);
   const behavior = agent?.behavior;
   const actual = behavior?.actual;
-  const remaining = [actual?.pinned && 'закрепление приложения', actual?.home && 'главный экран',
-    actual?.screensaver && 'заставку',actual?.charging && 'удержание при зарядке'].filter(Boolean);
+  const remaining = remainingChanges(actual);
   const session = agent?.panelSession;
   const available = !!session && behavior?.available;
-  function changeBehavior(action: 'pin'|'home'|'power', enable: boolean, restore = false) {
+  function changeBehavior(action: PhoneAction, enable: boolean, restore = false) {
     if (!session || !available) return;
     const prompt = action === 'power' ? 'Отключить заставку Android и удерживать экран при зарядке во всех приложениях на этом телефоне через ADB?'
       : action === 'pin' ? 'Запросить закрепление приложения на этом телефоне?'
@@ -975,16 +999,7 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
     if (enable && !window.confirm(prompt)) return;
     void perform(()=>client.behavior(session,action,enable,restore),action==='power' ? '' : 'Проверьте результат на телефоне.');
   }
-  const recovery = <>
-    {remaining.length > 0 && <p>Осталось восстановить — {remaining.join(', ')}.</p>}
-    {!available && remaining.length > 0 && <p>Подключите этот телефон или верните параметры вручную в Android.</p>}
-    {actual?.pinned && <button className="button dialog-action" disabled={!available || busy}
-      onClick={()=>changeBehavior('pin',false,true)}>Открепить приложение</button>}
-    {actual?.home && <button className="button dialog-action" disabled={!available || busy}
-      onClick={()=>changeBehavior('home',false,true)}>Выбрать прежний главный экран</button>}
-    {(actual?.charging || actual?.screensaver) && <button className="button dialog-action" disabled={!available || busy}
-      onClick={()=>changeBehavior('power',false,true)}>Восстановить питание</button>}
-  </>;
+  useEffect(()=>{ if (!paired) setRevoking(false); },[paired]);
   useEffect(() => { if (pending) setSection('connection'); }, [pending?.code]);
   useEffect(() => { setSettings(agent?.usbSettings); }, [agent?.usbSettings?.autoOpen, agent?.usbSettings?.wake]);
 
@@ -1108,7 +1123,7 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
       {behavior?.review && <p>Телефон сменился. Пересмотрите настройки в разделе «Поведение панели».</p>}
       {revoking ? <>
         <p>Перед отвязкой верните системные настройки телефона. Предпочтения на ПК сохранятся.</p>
-        {recovery}
+        <PhoneRecovery behavior={behavior} busy={busy} restore={action=>changeBehavior(action,false,true)}/>
         <button className="button dialog-action revoke-button" disabled={busy}
           onClick={() => void perform(onRevoke, 'Привязка удалена.')}>{remaining.length ? 'Отвязать без восстановления' : 'Подтвердить отвязку'}</button>
         <button className="button dialog-action" disabled={busy} onClick={()=>setRevoking(false)}>Отмена</button>
@@ -1128,6 +1143,9 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
       <button className="button dialog-action" disabled={busy} onClick={() => setManual(true)}>Не сейчас</button>
     </>)}
     </>}
+    {(section==='connection' || section==='behavior') && behavior?.previous.map(({label,actual})=>
+      <p key={label}>Прежний телефон {label}. По последней проверке осталось восстановить — {remainingChanges(actual)}.
+        Верните параметры вручную или снова привяжите этот телефон.</p>)}
     {message && <p className="dialog-message" role="status">{message}</p>}
   </dialog>;
 }

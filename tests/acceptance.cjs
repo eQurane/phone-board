@@ -277,11 +277,14 @@ module.exports = async function check({url, samples, send, admin, mobile, until,
     assert.ok((await admin('state')).paired);
     await click('Отвязать без восстановления');
     await until(async()=>!(await admin('state')).paired);
+    await editor.getByText(/Прежний телефон.*закрепление приложения/).waitFor();
+    assert.equal((await admin('state')).behavior.actual,null);
     samples.length=0;
     await replacePhone();
     send({...report,device:'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'});
     await click('Поведение панели');
     await editor.getByText(/Телефон сменился/).waitFor();
+    await editor.getByText(/Прежний телефон.*закрепление приложения/).waitFor();
     assert.equal(await pin.isChecked(),true);
     await editor.getByText('Приложение не закреплено',{exact:true}).waitFor();
     await admin('behavior',{session:firstSession,action:'pin',enable:true},409);

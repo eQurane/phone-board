@@ -54,14 +54,8 @@ pub fn editor(app: App) -> Router {
     let private = Router::new()
         .route("/api/state", get(state))
         .route("/api/packages/export", post(packages::export))
-        .route(
-            "/api/packages/check",
-            post(packages::check).layer(DefaultBodyLimit::max(packages::LIMIT)),
-        )
-        .route(
-            "/api/packages/import",
-            post(packages::import).layer(DefaultBodyLimit::max(2 * packages::LIMIT)),
-        )
+        .route("/api/packages/check", post(packages::check).layer(DefaultBodyLimit::max(packages::LIMIT)))
+        .route("/api/packages/import", post(packages::import).layer(DefaultBodyLimit::max(2 * packages::LIMIT)))
         .route("/api/history", get(history))
         .route("/api/history/{version}", get(snapshot))
         .route(
@@ -664,8 +658,13 @@ struct Change {
 }
 const OFFLINE: Error = (StatusCode::CONFLICT, "Подключите телефон и обновите APK.");
 async fn behavior(State(app): State<App>, Json(change): Json<Change>) -> Reply {
+    use crate::usb::power;
+    if change.restore && change.enable {
+        return Err(FORBIDDEN);
+    }
     if change.action == "power" {
-        crate::usb::power::update(&app, change.session, Some((change.enable, change.restore)))
+        let action = if change.restore { power::Action::Restore } else { power::Action::Set(change.enable) };
+        power::update(&app, change.session, action)
             .await
             .map_err(|e| (StatusCode::CONFLICT, e))?;
         return Ok(Json(json!({})));
@@ -696,9 +695,17 @@ async fn behavior(State(app): State<App>, Json(change): Json<Change>) -> Reply {
 
 async fn revoke(State(app): State<App>) -> Reply {
     let mut s = app.data.lock().await;
-    s.db.execute("DELETE FROM kv WHERE name='pair'", [])
+    let mut detached = s.behavior.clone();
+    detached.commands = None;
+    detached.current = None;
+    detached.error = None;
+    detached.review = false;
+    let tx = s.db.transaction().map_err(|_| STORAGE)?;
+    detached.save(&tx).map_err(|_| STORAGE)?;
+    tx.execute("DELETE FROM kv WHERE name='pair'", [])
         .map_err(|_| STORAGE)?;
-    s.behavior.commands = None;
+    tx.commit().map_err(|_| STORAGE)?;
+    s.behavior = detached;
     s.paired = None;
     s.panel_device = None;
     s.delivery = Default::default();
@@ -1039,21 +1046,25 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, supports_live: bo
                             }
                             None
                         }
-                        Ok(Input::Behavior{device,pinned,home,error})=>{
+                        Ok(Input::Behavior{device,model,pinned,home,error})=>{
                             let mut s=app.data.lock().await;
                             if *generation.borrow()!=id || device.len()!=32 || !device.bytes().all(|b|b.is_ascii_hexdigit()) {break}
                             let mut next=s.behavior.clone();
                             if next.current.as_ref()!=Some(&device) {
                                 if next.commands.is_some() {break}
-                                next.review=next.current.is_some();
+                                next.review=!next.devices.is_empty();
                                 next.current=Some(device.clone());
                             }
                             let actual=next.devices.entry(device).or_default();
+                            actual.model=model;
                             if next.commands.is_none() {
                                 actual.power=None;
                                 if s.panel_device.is_some() {
                                     let app=app.clone();
-                                    tokio::spawn(async move {let _=crate::usb::power::update(&app,id,None).await;});
+                                    tokio::spawn(async move {
+                                        use crate::usb::power;
+                                        let _ = power::update(&app,id,power::Action::Inspect).await;
+                                    });
                                 }
                             }
                             actual.pinned=pinned;

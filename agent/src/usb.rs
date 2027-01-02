@@ -423,7 +423,7 @@ pub async fn identify_panel(app: App, session: u64) {
         data.panel_device = Some(device);
         if data.behavior.commands.is_some() {
             drop(data);
-            let _=power::update(&app,session,None).await;
+            let _ = power::update(&app, session, power::Action::Inspect).await;
         }
     }
 }

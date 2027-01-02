@@ -66,6 +66,7 @@ pub enum Input {
     },
     Behavior {
         device: String,
+        model: Option<String>,
         pinned: bool,
         home: bool,
         error: Option<String>,

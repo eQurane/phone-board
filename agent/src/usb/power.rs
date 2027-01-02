@@ -10,9 +10,15 @@ const FAILED: &str =
 const CHANGED: &str = "Не удалось подтвердить телефон. Переподключите привязанную панель по USB.";
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-pub struct Original(pub [Option<String>; 2]);
+pub struct Original([Option<String>; 2]);
 
 impl Original {
+    pub fn screensaver(&self) -> bool {
+        self.0[0].is_some()
+    }
+    pub fn charging(&self) -> bool {
+        self.0[1].is_some()
+    }
     pub fn is_empty(&self) -> bool {
         self.0.iter().all(Option::is_none)
     }
@@ -55,37 +61,40 @@ pub(super) async fn change<F: std::future::Future<Output = Result<(), &'static s
     persist: impl Fn(Original) -> F,
 ) -> Result<bool, &'static str> {
     verify(adb, device, id).await?;
-    if enable {
-        if !saved.is_empty() {
-            return Err("Сначала восстановите прежние параметры питания.");
-        }
-        for (i, (_, _, target)) in SETTINGS.iter().enumerate() {
-            let initial = read(adb, device, i).await?;
-            if initial != *target {
-                saved.0[i] = Some(initial)
-            }
-        }
+    if enable && !saved.is_empty() {
+        return Err("Сначала восстановите прежние параметры питания.");
     }
-    // Commit recovery data before writing either setting, including partial failures.
-    persist(saved.clone()).await?;
     for (i, (scope, key, target)) in SETTINGS.into_iter().enumerate() {
-        let Some(before) = saved.0[i].as_deref() else {
-            continue;
-        };
-        let (expected, value) = if enable {
-            (before, target)
-        } else {
-            (target, before)
-        };
         verify(adb, device, id).await?;
-        if read(adb, device, i).await? == expected {
+        let current = read(adb, device, i).await?;
+        let value = if enable {
+            if current == target {
+                continue;
+            }
+            // Journal only this write. A later setting may never be attempted.
+            saved.0[i] = Some(current.clone());
+            persist(saved.clone()).await?;
+            target
+        } else {
+            let Some(before) = saved.0[i].as_deref() else {
+                continue;
+            };
+            before
+        };
+        if enable || current == target {
             let args = if value == "null" {
                 vec!["shell", "settings", "delete", scope, key]
             } else {
                 vec!["shell", "settings", "put", scope, key, value]
             };
-            device.command(adb, &args).await.map_err(|_| FAILED)?;
+            // A timeout can occur after Android applied the write. Read back before
+            // dropping the journal entry, keeping it if the phone is unreachable.
+            let _ = device.command(adb, &args).await;
             if read(adb, device, i).await? != value {
+                if enable {
+                    saved.0[i] = None;
+                    persist(saved.clone()).await?;
+                }
                 return Err(FAILED);
             }
         }
@@ -94,6 +103,7 @@ pub(super) async fn change<F: std::future::Future<Output = Result<(), &'static s
             persist(saved.clone()).await?;
         }
     }
+    persist(saved.clone()).await?;
     let active = active(adb, device).await?;
     if enable && !active {
         return Err(FAILED);
@@ -102,14 +112,22 @@ pub(super) async fn change<F: std::future::Future<Output = Result<(), &'static s
 }
 
 async fn active(adb: &impl Adb, device: &Device) -> Result<bool, &'static str> {
-    Ok(read(adb, device, 0).await? == "0" && read(adb, device, 1).await? == "15")
+    for (i, (_, _, target)) in SETTINGS.into_iter().enumerate() {
+        if read(adb, device, i).await? != target {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
-pub async fn update(
-    app: &App,
-    session: u64,
-    action: Option<(bool, bool)>,
-) -> Result<(), &'static str> {
+#[derive(Clone, Copy)]
+pub enum Action {
+    Inspect,
+    Set(bool),
+    Restore,
+}
+
+pub async fn update(app: &App, session: u64, action: Action) -> Result<(), &'static str> {
     let service = app.usb.as_ref().ok_or("Для питания нужен ADB.")?;
     let _guard = service.busy.lock().await;
     let adb = tools::find(&service.dir).await.ok_or(FAILED)?;
@@ -124,14 +142,15 @@ pub async fn update(
             s.behavior.device().ok_or(CHANGED)?.original.clone(),
         )
     };
-    let result = if let Some((enable, restore)) = action {
+    let result = if !matches!(action, Action::Inspect) {
+        let enable = matches!(action, Action::Set(true));
         change(&adb, &device, &id, enable, &mut original, |saved| async {
             let mut s = app.data.lock().await;
             if !s.connected || *app.session.borrow() != session {
                 return Err(CHANGED);
             }
             let mut next = s.behavior.clone();
-            if !restore {
+            if let Action::Set(enable) = action {
                 next.power = enable;
             }
             next.review = false;

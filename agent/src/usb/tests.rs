@@ -5,6 +5,7 @@ use std::cell::RefCell;
 #[derive(Default)]
 struct Phone {
     power: RefCell<[String; 2]>,
+    refuse_screensaver: bool,
     devices: String,
     reverse: RefCell<String>,
     launches: RefCell<Vec<String>>,
@@ -29,6 +30,7 @@ impl Adb for Phone {
                     _ => panic!("unexpected setting"),
                 };
                 match *op {
+                    "put" if index == 0 && self.refuse_screensaver => return Err("denied".into()),
                     "get" => return Ok(self.power.borrow()[index].clone()),
                     "put" => self.power.borrow_mut()[index] = rest[0].into(),
                     "delete" => self.power.borrow_mut()[index] = "null".into(),
@@ -89,6 +91,40 @@ impl Adb for Phone {
 }
 
 const USB: &str = "AB123 device product:test model:Pixel transport_id:7";
+
+#[tokio::test]
+async fn power_restores_no_settings_after_a_refusal_before_the_first_write() {
+    let phone = Phone {
+        devices: USB.into(),
+        power: RefCell::new(["1".into(), "2".into()]),
+        refuse_screensaver: true,
+        ..Default::default()
+    };
+    let device = select(&phone).await.unwrap_or_else(|_| panic!());
+    let mut saved = power::Original::default();
+    assert!(power::change(
+        &phone,
+        &device,
+        "installation",
+        true,
+        &mut saved,
+        |_| async { Ok(()) }
+    )
+    .await
+    .is_err());
+    phone.power.borrow_mut()[1] = "15".into();
+    power::change(
+        &phone,
+        &device,
+        "installation",
+        false,
+        &mut saved,
+        |_| async { Ok(()) },
+    )
+    .await
+    .unwrap();
+    assert_eq!(*phone.power.borrow(), ["1", "15"]);
+}
 
 #[tokio::test]
 async fn power_restores_only_unchanged_settings_on_the_original_phone() {

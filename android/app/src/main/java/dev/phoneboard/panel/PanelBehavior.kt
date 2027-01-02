@@ -29,11 +29,13 @@ internal class PanelBehavior(
     }
     private val manager = activity.getSystemService(ActivityManager::class.java)
     private val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-    private var previous: String? = null
+    private data class State(val pinned: Boolean, val home: Boolean)
+    private var previous: State? = null
     private val check = Runnable { report() }
 
+    // A system dialog takes focus without ending screen pinning.
     private fun pinned() = manager.lockTaskModeState == ActivityManager.LOCK_TASK_MODE_PINNED &&
-        activity.hasWindowFocus()
+        (activity.hasWindowFocus() || previous?.pinned == true)
 
     private fun isHome() = activity.packageManager.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)
         ?.activityInfo?.packageName == activity.packageName
@@ -59,19 +61,25 @@ internal class PanelBehavior(
                     } else Intent(Settings.ACTION_HOME_SETTINGS)
                     activity.startActivityForResult(intent, 40)
                 }
+                else -> error("Unknown panel action")
             }
+            Unit
         }
-        previous = null
-        report(if (result.isFailure) "Действие недоступно. Откройте панель и проверьте ограничения Android." else null)
+        report(force = true, error = if (result.isFailure)
+            "Действие недоступно. Откройте панель, проверьте закрепление и ограничения Android." else null)
     }
 
     // Android has no app callback for a user's manual unpin. Report only changes.
-    private fun report(error: String? = null) {
+    fun report(force: Boolean = false, error: String? = null) {
         main.removeCallbacks(check)
-        val message = JSONObject().put("type", "behavior").put("device", device)
-            .put("pinned", pinned()).put("home", isHome()).put("error", error).toString()
-        if (previous != message && !send(message)) return
-        previous = message
-        if (error == null) main.postDelayed(check, 1500L)
+        val state = State(pinned(), isHome())
+        if (force || state != previous) {
+            val message = JSONObject().put("type", "behavior").put("device", device)
+                .put("model", Build.MODEL.take(64))
+                .put("pinned", state.pinned).put("home", state.home).put("error", error).toString()
+            if (!send(message)) return
+            previous = state
+        }
+        main.postDelayed(check, 1500L)
     }
 }

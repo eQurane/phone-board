@@ -129,6 +129,7 @@ export type PanelRequest =
 
 export type Pending = { code: string; name: string };
 export type UsbDevice = { serial: string; transport: string };
+export type PhoneStatus = {pinned:boolean; home:boolean; power:boolean|null; screensaver:boolean; charging:boolean};
 export type AgentState = {
   layout: Layout;
   metrics: Metrics | null;
@@ -136,7 +137,7 @@ export type AgentState = {
   discord?: DiscordPanelState;
   adb: string;
   behavior?: {pin:boolean; home:boolean; power:boolean; available:boolean; review:boolean; error:string|null;
-    actual: {pinned:boolean; home:boolean; power:boolean|null; screensaver:boolean; charging:boolean} | null};
+    actual: PhoneStatus | null; previous: {label:string; actual:PhoneStatus}[]};
   panelSettings?: {revision: number; applied: boolean; error: string | null; publishedRotation: Orientation | null; values: {
     orientation: Orientation; fullscreen: boolean; keepOn: boolean; releaseSeconds: number;
     brightness: number | null; dim: boolean; dimMinutes: number; dimLevel: number; oled: boolean;
