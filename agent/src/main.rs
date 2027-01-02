@@ -60,6 +60,7 @@ struct Data {
     paired: Option<String>,
     pending: Option<api::Pending>,
     usb: usb::Status,
+    panel_device: Option<usb::Device>,
     usb_settings: usb::Settings,
     windows: startup::Settings,
     connected: bool,
@@ -87,6 +88,21 @@ impl Data {
     fn upgrade_required(&self) -> bool {
         self.incompatible_panel
             .is_some_and(|seen| seen.elapsed() < Duration::from_secs(12))
+    }
+
+    fn allows_lock(&self, version: u64, card: &str, button: &str) -> bool {
+        let layout = self.panel_layout();
+        self.controls_allowed()
+            && layout.version == version
+            && self
+                .viewport
+                .as_ref()
+                .is_some_and(|v| v.cards.contains(card))
+            && layout
+                .all_cards()
+                .find(|c| c.id == card)
+                .and_then(|c| c.widget.as_ref()?.button(button))
+                .is_some_and(|layer| layer.action.as_deref() == Some("lockComputer"))
     }
 
     fn controls_allowed(&self) -> bool {
@@ -118,6 +134,11 @@ fn profile_dir(root: &std::path::Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
+fn local_profile() -> Result<PathBuf> {
+    let root = std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA не задан")?;
+    profile_dir(std::path::Path::new(&root))
+}
+
 async fn run(headless: bool) -> Result<()> {
     let manual = std::env::args().any(|s| s == "--no-adb");
     let test_profile = if headless {
@@ -144,10 +165,7 @@ async fn run(headless: bool) -> Result<()> {
     let host = editor.local_addr()?.to_string();
     let dir = match test_profile {
         Some(path) => PathBuf::from(path),
-        None => {
-            let root = std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA не задан")?;
-            profile_dir(std::path::Path::new(&root))?
-        }
+        None => local_profile()?,
     };
     let p = Profile::open(&dir)?;
     let windows = startup::Settings::load(&p.db)?;
@@ -199,6 +217,7 @@ async fn run(headless: bool) -> Result<()> {
             page_commands: None,
             last_editor: None,
             media_preview: None,
+            panel_device: None,
             usb: usb::Status::new(if manual {
                 "ADB отключён"
             } else {

@@ -77,25 +77,28 @@ async fn windows_transitions_only_affect_the_selected_phone_and_never_dismiss_ke
         devices: USB.into(),
         ..Default::default()
     };
-    let mut device = select(&phone).await.unwrap_or_else(|_| panic!());
-    let mut settings = crate::startup::Settings::default();
-    for locked in [true, false] {
-        screen_transition(&phone, &device, settings, locked).await;
+    let device = select(&phone).await.unwrap_or_else(|_| panic!());
+    for (sleep_on_lock, wake_on_unlock, expected) in [
+        (false, false, vec![]),
+        (true, false, vec!["sleep"]),
+        (false, true, vec!["wake"]),
+        (true, true, vec!["sleep", "wake"]),
+    ] {
+        phone.screen.borrow_mut().clear();
+        let settings = crate::startup::Settings {
+            sleep_on_lock,
+            wake_on_unlock,
+            ..Default::default()
+        };
+        for locked in [true, false] {
+            screen_transition(&phone, &device, settings, locked, async { true }).await;
+        }
+        screen_transition(&phone, &device, settings, true, async { false }).await;
+        let mut replaced = device.clone();
+        replaced.transport = "8".into();
+        screen_transition(&phone, &replaced, settings, false, async { true }).await;
+        assert_eq!(*phone.screen.borrow(), expected);
     }
-    assert!(phone.screen.borrow().is_empty());
-    settings.sleep_on_lock = true;
-    for locked in [true, false] {
-        screen_transition(&phone, &device, settings, locked).await;
-    }
-    assert_eq!(*phone.screen.borrow(), ["sleep"]);
-    settings.sleep_on_lock = false;
-    settings.wake_on_unlock = true;
-    for locked in [true, false] {
-        screen_transition(&phone, &device, settings, locked).await;
-    }
-    device.transport = "8".into();
-    screen_transition(&phone, &device, settings, false).await;
-    assert_eq!(*phone.screen.borrow(), ["sleep", "wake"]);
 }
 
 #[tokio::test]

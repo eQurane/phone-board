@@ -138,8 +138,7 @@ pub fn instance(manual: bool) -> anyhow::Result<Option<OwnedHandle>> {
             if SetEvent(raw) == 0 {
                 return Err(std::io::Error::last_os_error().into());
             }
-            let root = std::env::var_os("LOCALAPPDATA").unwrap_or_default();
-            let path = std::path::PathBuf::from(root).join("PhoneBoard/profile.db");
+            let path = crate::local_profile()?.join("profile.db");
             if let Ok(db) = rusqlite::Connection::open_with_flags(
                 path,
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,

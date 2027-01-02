@@ -622,7 +622,7 @@ async fn revoke(State(app): State<App>) -> Reply {
     s.db.execute("DELETE FROM kv WHERE name='pair'", [])
         .map_err(|_| STORAGE)?;
     s.paired = None;
-    s.usb.paired_session = false;
+    s.panel_device = None;
     s.delivery = Default::default();
     s.pending = None;
     s.connected = false;
@@ -840,7 +840,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, supports_live: bo
         }
         app.session.send_modify(|n| *n += 1);
         s.connected = true;
-        s.usb.paired_session = true;
+        s.panel_device = None;
         s.live = Default::default();
         s.live.supported = supports_live;
         s.delivery.new_session();
@@ -851,6 +851,9 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, supports_live: bo
         let _ = app.wake.try_send(());
         (app.session.subscribe(), *app.session.borrow())
     };
+    if app.usb.is_some() {
+        tokio::spawn(crate::usb::identify_panel(app.clone(), id));
+    }
     let mut version = app.version.subscribe();
     let mut media = app.controller.state.subscribe();
     media.mark_changed();
@@ -1055,16 +1058,14 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, supports_live: bo
                             let permit=fresh && visible_version==Some(version) && command_time.is_none_or(|t:Instant|t.elapsed()>=Duration::from_millis(30));
                             match &input {
                               Input::Command{action,target,card:Some(card),button:Some(button),value:None,..} if action=="lockComputer" => {
-                                let data=app.data.lock().await;
-                                let allowed=permit && target=="windows" && *app.session.borrow()==id
-                                    && data.paired.as_ref()==Some(&hash) && data.controls_allowed()
-                                    && data.panel_layout().version==version
-                                    && data.viewport.as_ref().is_some_and(|v|v.cards.contains(card))
-                                    && data.panel_layout().all_cards().find(|c|c.id==*card)
-                                        .and_then(|c|c.widget.as_ref()?.button(button))
-                                        .is_some_and(|layer|layer.action.as_deref()==Some("lockComputer"));
-                                if allowed {command_time=Some(now);}
-                                Some(ack(serial,allowed && (app.headless || crate::desktop::lock())))
+                                // Never wait behind storage or another command while the socket may close.
+                                let accepted = permit && target=="windows" && app.data.try_lock().is_ok_and(|data| {
+                                    *app.session.borrow()==id && data.paired.as_ref()==Some(&hash)
+                                        && data.allows_lock(version,card,button)
+                                        && (app.test_dir.is_some() || (!app.headless && crate::desktop::lock()))
+                                });
+                                if accepted {command_time=Some(now);}
+                                Some(ack(serial,accepted))
                               }
                               _ => {
                                 let request=MediaRequest{session:id,received:now,input,reply:reply.clone()};

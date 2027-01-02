@@ -890,8 +890,9 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
   const setMessage = (text: string) => setReport({target, text});
   useEffect(() => { setSelection(undefined); }, [target]);
   const [windows, setWindows] = useState(agent?.windows);
-  const w = agent?.windows;
-  useEffect(() => setWindows(w), [w?.autostart,w?.openEditor,w?.sleepOnLock,w?.wakeOnUnlock]);
+  const savedWindows = agent?.windows;
+  useEffect(() => setWindows(savedWindows), [savedWindows?.autostart,savedWindows?.openEditor,
+    savedWindows?.sleepOnLock,savedWindows?.wakeOnUnlock]);
   const [settings, setSettings] = useState(agent?.usbSettings);
   useEffect(() => { if (pending) setSection('connection'); }, [pending?.code]);
   useEffect(() => { setSettings(agent?.usbSettings); }, [agent?.usbSettings?.autoOpen, agent?.usbSettings?.wake]);
