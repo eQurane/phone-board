@@ -22,7 +22,10 @@ module.exports = async function checkPublication(page, inspect) {
     }
   }
   await click('Горизонтальный');
+  await click('Телефон');
+  await click('Экран');
   await page.getByLabel('Поворот телефона').selectOption('landscape');
+  await page.getByRole('dialog').getByRole('button',{name:'Закрыть'}).click();
   await click('Виджеты');
   await click('+ Создать виджет');
   await page.getByLabel('Название виджета').fill('Прибор GPU');

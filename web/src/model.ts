@@ -135,6 +135,10 @@ export type AgentState = {
   media?: MediaState | null;
   discord?: DiscordPanelState;
   adb: string;
+  panelSettings?: {revision: number; applied: boolean; error: string | null; publishedRotation: Orientation | null; values: {
+    orientation: Orientation; fullscreen: boolean; keepOn: boolean; releaseSeconds: number;
+    brightness: number | null; dim: boolean; dimMinutes: number; dimLevel: number; oled: boolean;
+  }};
   windows?: { autostart: boolean; openEditor: boolean; sleepOnLock: boolean; wakeOnUnlock: boolean };
   usbSettings?: { autoOpen: boolean; wake: boolean };
   usb?: { missing: boolean; device: UsbDevice | null };
@@ -568,11 +572,10 @@ export function parsePanelUpdate(data: unknown): PanelUpdate | null {
   return null;
 }
 
-export type Draft = OrientedDashboards & { saved: Layout; orientation: Orientation; monitoring?: Monitoring };
+export type Draft = OrientedDashboards & { saved: Layout; monitoring?: Monitoring };
 
 export function isDirty(draft: Draft): boolean {
-  return draft.orientation !== (draft.saved.orientation ?? 'auto')
-    || views.some(view => dashboardsChanged(draft.dashboards[view], draft.saved.dashboards[view]))
+  return views.some(view => dashboardsChanged(draft.dashboards[view], draft.saved.dashboards[view]))
     || monitoringChanged(draft.monitoring, draft.saved.monitoring);
 }
 
@@ -744,7 +747,6 @@ export function receiveLayout(draft: Draft | null, saved: Layout): Draft {
   const latest: Draft = {
     saved,
     dashboards: saved.dashboards,
-    orientation: saved.orientation ?? 'auto',
     ...(monitoring && { monitoring }),
   };
   if (!draft || !isDirty(draft)) return latest;
@@ -801,9 +803,8 @@ function applyDraftChanges(before: Layout | Draft, edited: Draft, latest: Draft)
     portrait: mergeDashboard(before.dashboards.portrait, edited.dashboards.portrait, latest.dashboards.portrait),
     landscape: mergeDashboard(before.dashboards.landscape, edited.dashboards.landscape, latest.dashboards.landscape),
   };
-  const orientation = edited.orientation !== (before.orientation ?? 'auto') ? edited.orientation : latest.orientation;
   const monitoring = mergeMonitoring(before.monitoring, edited.monitoring, latest.monitoring);
-  return { saved: latest.saved, dashboards, orientation, ...(monitoring && { monitoring }) };
+  return { saved: latest.saved, dashboards, ...(monitoring && { monitoring }) };
 }
 
 export function layoutForPublication(draft: Draft): Layout {
@@ -821,7 +822,6 @@ export function layoutForPublication(draft: Draft): Layout {
       portrait: cleanDashboard(draft.dashboards.portrait),
       landscape: cleanDashboard(draft.dashboards.landscape),
     },
-    orientation: draft.orientation,
     ...(monitoring && { monitoring }),
   };
 }

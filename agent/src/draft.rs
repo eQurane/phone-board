@@ -45,6 +45,10 @@ pub struct Saved {
 }
 
 impl Saved {
+    pub fn legacy_rotation(&self) -> crate::profile::Orientation {
+        self.draft.layout.orientation.clone()
+    }
+
     pub fn resources(&self) -> impl Iterator<Item = &str> {
         self.draft.layout.all_resources().chain(
             self.draft
@@ -254,7 +258,10 @@ async fn session(app: App, mut socket: WebSocket) {
                     Some(json!({"type":"request","transfer":editors.requested}))
                 } else {
                     generation = current;
-                    let Ok(saved) = read(&s.db) else { break };
+                    let Ok(mut saved) = read(&s.db) else { break };
+                    if let Some(saved) = &mut saved {
+                        saved.draft.layout.orientation = Default::default();
+                    }
                     let error = editors.failure.filter(|(tab,_)| *tab == id).map(|(_,message)| message);
                     Some(json!({"type":"open","published":s.layout,"saved":saved,"generation":current,
                         "transfer":editors.requested,"error":error}))

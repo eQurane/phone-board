@@ -8,7 +8,7 @@ use std::{
 };
 use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
 
-#[derive(Clone, Default, Serialize, Deserialize, Debug)]
+#[derive(Clone, Default, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum Orientation {
     #[default]
@@ -671,6 +671,7 @@ impl Profile {
                 l
             }
         };
+        crate::panel_settings::PanelSettings::migrate(&db, std::mem::take(&mut layout.orientation))?;
         let had_spectrum = layout.has("media.spectrum");
         let changed = layout.migrate_cards();
         ensure!(layout.valid(), "Повреждён макет в профиле");
@@ -728,6 +729,7 @@ pub fn snapshot(db: &Connection, version: u64) -> Result<Option<Layout>> {
     data.map(|data| {
         let mut layout = Layout::from_storage(&data)?;
         layout.migrate_cards();
+        layout.orientation = Orientation::Auto;
         ensure!(layout.valid());
         Ok(layout)
     })

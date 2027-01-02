@@ -1,7 +1,7 @@
 package dev.phoneboard.panel
 
 import android.app.Activity
-import android.content.pm.ActivityInfo
+import android.view.MotionEvent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
@@ -26,7 +26,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
     private var displayedLayout: PanelLayout? = null
     private var lastScreen: PanelScreenReport? = null
     private var lastPanelViewport: PanelScreenReport? = null
-    private val releaseScreen = Runnable { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    private lateinit var screen: PanelWindow
     private val syncPage = Runnable { syncPanel() }
     private var measuredWorkArea: MeasuredWorkArea? = null
     private val reportScreen = Runnable { sendScreenReport() }
@@ -51,9 +51,13 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
                 syncPanel()
             }
         }
-        val root = FrameLayout(this).apply {
+        val surface = FrameLayout(this).apply {
             addView(panelContainer, fillParent())
             addView(waiting.view, fillParent())
+        }
+        screen = PanelWindow(this, surface, main)
+        val root = FrameLayout(this).apply {
+            addView(surface, fillParent())
             setOnApplyWindowInsetsListener { _, insets ->
                 applyInsets(insets)
                 insets
@@ -69,18 +73,16 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
     override fun statusChanged(status: PanelStatus) {
         val wasConnected = this.status == PanelStatus.Connected
         this.status = status
+        screen.connected(status == PanelStatus.Connected)
         if (status != PanelStatus.Connected) {
             lastScreen = null
             latestLayout = null
         }
         if (status == PanelStatus.Connected) {
-            main.removeCallbacks(releaseScreen)
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             syncPanel()
         } else if (wasConnected) {
             displayedLayout = null
             panel.send("""{"type":"offline"}""")
-            main.postDelayed(releaseScreen, 60_000)
         }
         updateView()
     }
@@ -94,7 +96,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
     override fun layoutReceived(layout: PanelLayout) {
         latestLayout = layout
         updateView()
-        if (!panel.hasBridge) applyOrientation(layout)
+        if (!panel.hasBridge) screen.displayed(layout)
         syncPanel()
     }
 
@@ -104,20 +106,18 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
         panel.send("""{"type":"offline"}""")
         displayedLayout = previous
         latestLayout = previous
-        previous?.let(::applyOrientation)
+        screen.displayed(previous)
         updateView()
         syncPanel()
     }
 
-    private fun applyOrientation(layout: PanelLayout) {
-        val orientation = when (layout.json.optString("orientation")) {
-            "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            "landscape" -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-            "reversePortrait" -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
-            "reverseLandscape" -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
-            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
-        if (requestedOrientation != orientation) requestedOrientation = orientation
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean =
+        screen.touch(event) || super.dispatchTouchEvent(event)
+
+    override fun applySettings(values: JSONObject) {
+        screen.apply(values)
+        updateView()
+        window.decorView.requestApplyInsets()
     }
 
     override fun metricsReceived(metrics: String) {
@@ -152,7 +152,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && ::panel.isInitialized) setFullscreen(status == PanelStatus.Connected && panel.isReady)
+        if (hasFocus && ::panel.isInitialized) setFullscreen(screen.fullscreen)
     }
 
     override fun onDestroy() {
@@ -224,7 +224,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
                 val layout = connection.displayedLayout() ?: return
                 displayedLayout = layout
                 if (latestLayout == null || latestLayout!!.version.olderThan(layout.version)) latestLayout = layout
-                applyOrientation(layout)
+                screen.displayed(layout)
             }
         }
     }
@@ -234,7 +234,7 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
         panelContainer.visibility = if (showPanel) View.VISIBLE else View.INVISIBLE
         waiting.view.visibility = if (showPanel) View.GONE else View.VISIBLE
         if (!showPanel) waiting.render(status, panel.hasError)
-        setFullscreen(showPanel)
+        setFullscreen(screen.fullscreen)
         if (showPanel) queueScreenReport()
     }
 
@@ -301,6 +301,9 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
     private fun applyInsets(insets: WindowInsets) {
         if (Build.VERSION.SDK_INT >= 30) {
             val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val bars = insets.getInsets(WindowInsets.Type.systemBars())
+            if (screen.fullscreen) panelContainer.setPadding(0,0,0,0)
+            else panelContainer.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             waiting.view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
         }
         queueScreenReport()

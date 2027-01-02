@@ -50,7 +50,6 @@ function Editor() {
   const [connection, setConnection] = useState<'loading' | 'ready' | 'offline' | 'denied'>(token ? 'loading' : 'denied');
   const [history, setHistory] = useState<DraftHistory>({ draft: null, past: [], future: [] });
   const draft = history.draft;
-  const orientation = draft?.orientation ?? 'auto';
   const view = history.view ?? initialView(draft?.saved.orientation);
   const landscape = view === 'landscape';
   const [pageClick, setPageClick] = useState(0);
@@ -540,14 +539,6 @@ function Editor() {
                 {previewDiscord?.status === 'connected' ? 'Подключено' : 'Настроить Discord'}
               </button>
             </div>}
-            <label className="preview-setting">Поворот телефона
-              <select disabled={!draft} value={orientation} onChange={event => {
-                const next = event.currentTarget.value as Orientation;
-                commit(current => ({ ...current, orientation: next }));
-              }}>
-                {Object.entries(orientations).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </select>
-            </label>
             <div className="preview-setting placement-setting">
               <label>Размещение
                 <select disabled={!cards.length || responsive} value={positioned ? 'free' : 'auto'}
@@ -644,7 +635,7 @@ function Editor() {
 
 function syncHistory(history: DraftHistory, layout: Layout): DraftHistory {
   const draft = receiveLayout(history.draft, layout);
-  return draft === history.draft ? history : { ...history, draft, view: history.view ?? initialView(draft.orientation) };
+  return draft === history.draft ? history : { ...history, draft, view: history.view ?? initialView() };
 }
 
 function HistoryButton({ direction, disabled, onClick }: {
@@ -869,8 +860,74 @@ function MetricPicker({ catalog, selected, add, onChoose, onClose }: {
   </dialog>;
 }
 
+type SavedScreen = NonNullable<AgentState['panelSettings']>;
+function ScreenSettings({saved, online}: {saved: SavedScreen; online: boolean}) {
+  const [local, setLocal] = useState(saved);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const current = saved.revision >= local.revision ? saved : local;
+  const [pending,setPending] = useState<SavedScreen['values']>();
+  const v = pending ?? current.values;
+  async function change(patch: Partial<typeof v>) {
+    setBusy(true);
+    setError('');
+    setPending({...v,...patch});
+    try { setLocal(await client.panelSettings({...v,...patch})); }
+    catch (e) { setError(errorText(e, 'Не удалось сохранить настройки экрана на ПК.')); }
+    finally { setBusy(false); setPending(undefined); }
+  }
+  function toggle(key: 'fullscreen'|'keepOn'|'oled'|'dim',label:string) {
+    return <label><input type="checkbox" disabled={busy} checked={v[key]}
+      onChange={e=>void change({[key]:e.target.checked})}/>{label}</label>;
+  }
+  function number(key: 'brightness'|'releaseSeconds'|'dimLevel'|'dimMinutes',label:string,min:number,max:number) {
+    return <label className="screen-number">{label}
+      <input type="number" min={min} max={max} required key={v[key]} defaultValue={v[key] ?? ''}
+        readOnly={busy} onKeyDown={e=>{if(e.key==='Enter') e.currentTarget.blur();}}
+        onBlur={e=>{
+          const field=e.currentTarget;
+          if (!field.checkValidity()) {
+            setError(label+' · Введите целое число от '+min+' до '+max);
+            field.value=String(v[key]);
+          } else if (field.valueAsNumber!==v[key]) void change({[key]:field.valueAsNumber});
+        }}/>
+    </label>;
+  }
+  return <div className="screen-settings">
+    <label className="screen-number">Поворот телефона
+      <select disabled={busy} value={v.orientation} onChange={e=>void change({orientation:e.target.value as Orientation})}>
+        {Object.entries(orientations).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+      </select>
+    </label>
+    {current.publishedRotation && current.publishedRotation !== v.orientation &&
+      <button className="text-button" disabled={busy} onClick={()=>void change({orientation:current.publishedRotation!})}>
+        Взять поворот публикации 0.8 · {orientations[current.publishedRotation]}
+      </button>}
+    <label><input type="checkbox" disabled={busy} checked={v.brightness===null}
+      onChange={e=>void change({brightness:e.target.checked ? null : 50})}/>Системная яркость</label>
+    {v.brightness!==null && number('brightness','Яркость окна, %',1,100)}
+    {toggle('fullscreen','Полноэкранный режим')}
+    {toggle('keepOn','Удерживать экран включённым при связи')}
+    {v.keepOn && number('releaseSeconds','После потери связи, с',0,86400)}
+    {toggle('oled','Защита OLED')}
+    {v.oled && <p>Смещение на 2 пикселя каждую минуту. { !v.dim &&
+      <button className="text-button" disabled={busy} onClick={()=>void change({dim:true})}>Включить затемнение</button>}</p>}
+    {toggle('dim','Затемнять после бездействия')}
+    {v.dim && <>
+      {number('dimMinutes','Без касаний, мин',1,1440)}
+      {number('dimLevel','Затемнять до, %',1,100)}
+      <p>Первое касание только возвращает яркость.</p>
+    </>}
+    {error ? <p role="alert">{error}</p> : busy ? <p role="status">Сохранение на ПК…</p>
+      : online && current.error ? <p role="alert">Сохранено на ПК · {current.error}
+        <button className="text-button" onClick={()=>void change({})}>Повторить</button></p>
+      : <p role="status">Сохранено на ПК · {!online ? 'Ожидание подключения' :
+        current.applied ? 'Применено на телефоне' : 'Ожидание подтверждения'}</p>}
+  </div>;
+}
+
 const phoneSections = [
-  ['connection', 'Подключение'], ['behavior', 'Поведение панели'], ['app', 'Приложение'], ['windows', 'Windows'],
+  ['connection', 'Подключение'], ['screen', 'Экран'], ['behavior', 'Поведение панели'], ['app', 'Приложение'], ['windows', 'Windows'],
 ] as const;
 
 function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onRevoke }: {
@@ -931,7 +988,8 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
         <button key={id} type="button" className="button" disabled={busy} aria-pressed={section === id}
           onClick={() => { setSection(id); setMessage(''); }}>{name}</button>)}
     </div>
-    {section === 'windows' ? windows && <>
+    {section === 'screen' ? agent?.panelSettings && <ScreenSettings saved={agent.panelSettings} online={online} />
+    : section === 'windows' ? windows && <>
       {([
         ['autostart','Запускать при входе в Windows'],
         ['openEditor','Открывать редактор при автозапуске'],

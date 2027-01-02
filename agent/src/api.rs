@@ -81,6 +81,7 @@ pub fn editor(app: App) -> Router {
         )
         .route("/api/discord/voice", post(crate::discord::voice))
         .route("/api/approve", post(approve))
+        .route("/api/panel-settings", post(panel_settings))
         .route("/api/windows", post(windows_settings))
         .route("/api/usb/settings", post(usb_settings))
         .route("/api/usb/tools", post(usb_tools))
@@ -201,6 +202,30 @@ async fn windows_settings(
     Ok(Json(json!(settings)))
 }
 
+async fn panel_settings(
+    State(app): State<App>,
+    Json(values): Json<crate::panel_settings::Settings>,
+) -> Reply {
+    if !values.valid() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Проверьте диапазоны настроек экрана",
+        ));
+    }
+    let mut data = app.data.lock().await;
+    let next = crate::panel_settings::PanelSettings {
+        revision: data.panel_settings.revision + 1,
+        values,
+        published_rotation: data.panel_settings.published_rotation.clone(),
+        applied: false,
+        error: None,
+    };
+    next.save(&data.db).map_err(|_| STORAGE)?;
+    data.panel_settings = next;
+    data.settings_changed.send_replace(());
+    Ok(Json(json!(data.panel_settings)))
+}
+
 async fn usb_settings(State(app): State<App>, Json(settings): Json<crate::usb::Settings>) -> Reply {
     let mut data = app.data.lock().await;
     settings.save(&data.db).map_err(|_| STORAGE)?;
@@ -240,7 +265,7 @@ async fn state(State(app): State<App>, uri: Uri) -> Json<Value> {
         .map(|p| json!({"code":p.code,"name":p.name}));
     Json(
         json!({"layout":s.layout,"metrics":metrics,"adb":s.usb.message,"usb":s.usb,"paired":s.paired.is_some(),"connected":s.connected,"pending":pending,
-            "usbSettings": s.usb_settings, "windows": s.windows,
+            "panelSettings": s.panel_settings, "usbSettings": s.usb_settings, "windows": s.windows,
             "panelPages":s.streaming().then(||json!({
                 "portrait":panel.portrait.pages.iter().map(|p|&p.id).collect::<Vec<_>>(),
                 "landscape":panel.landscape.pages.iter().map(|p|&p.id).collect::<Vec<_>>()
@@ -424,6 +449,7 @@ async fn publish(
     if s.upgrade_required() {
         return Err(UPGRADE);
     }
+    layout.orientation = Default::default();
     layout.version += 1;
     if layout
         .all_resources()
@@ -833,7 +859,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, supports_live: bo
     let mut metrics = app.metrics.subscribe();
     // Only this stream receives its commands. Reconnect starts with an empty channel.
     let (page_commands, mut page_requests) = tokio::sync::mpsc::channel(1);
-    let (mut generation, id) = {
+    let (mut generation, id, mut settings) = {
         let mut s = app.data.lock().await;
         if s.paired.as_ref() != Some(&hash) {
             return;
@@ -849,11 +875,19 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, supports_live: bo
         s.viewport = None;
         s.screen = None;
         let _ = app.wake.try_send(());
-        (app.session.subscribe(), *app.session.borrow())
+        s.panel_settings.applied = false;
+        s.panel_settings.error = None;
+        (
+            app.session.subscribe(),
+            *app.session.borrow(),
+            s.settings_changed.subscribe(),
+        )
     };
     if app.usb.is_some() {
         tokio::spawn(crate::usb::identify_panel(app.clone(), id));
     }
+    settings.mark_changed();
+    let mut pending_settings = None;
     let mut version = app.version.subscribe();
     let mut media = app.controller.state.subscribe();
     media.mark_changed();
@@ -883,9 +917,22 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, supports_live: bo
         }
         msg = tokio::select! {
             _=generation.changed()=>break,
+            _=settings.changed()=>{
+                let s=app.data.lock().await;
+                settings.borrow_and_update();
+                let revision=s.panel_settings.revision;
+                pending_settings=Some((revision,Instant::now()));
+                Some(Message::Text(json!({"type":"panelSettings","revision":revision,
+                    "values":s.panel_settings.values}).to_string().into()))
+            },
             _=lock_check.tick()=>{
                 let mut s=app.data.lock().await;
                 if *generation.borrow()!=id {break}
+                if let Some((revision,sent))=pending_settings {
+                    if revision==s.panel_settings.revision && sent.elapsed()>Duration::from_secs(10) && s.panel_settings.error.is_none() {
+                        s.panel_settings.error=Some("Телефон не подтвердил настройки. Проверьте версию APK.".into());
+                    }
+                }
                 if s.live.run.is_some() && !crate::desktop::unlocked() {
                     let version=s.layout.version;
                     s.live.finish(&app,version);
@@ -927,6 +974,16 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, supports_live: bo
                         break;
                     }
                     match input {
+                        Ok(Input::PanelSettingsResult{revision,error})=>{
+                            let mut s=app.data.lock().await;
+                            if *generation.borrow()!=id {break}
+                            if revision==s.panel_settings.revision && pending_settings.is_some_and(|(r,_)|r==revision) {
+                                pending_settings=None;
+                                s.panel_settings.applied=error.is_none();
+                                s.panel_settings.error=error;
+                            }
+                            None
+                        }
                         Ok(Input::Screen{screen})=>{
                             if screen.valid() {
                                 let mut s=app.data.lock().await;

@@ -25,6 +25,7 @@ internal sealed interface PanelStatus {
 
 internal class PanelConnection(private val store: PanelStore, private val listener: Listener, private val supportsLive: Boolean) {
     interface Listener {
+        fun applySettings(values: JSONObject)
         fun statusChanged(status: PanelStatus)
         fun layoutTarget(version: Long, returning: Boolean)
         fun layoutReceived(layout: PanelLayout)
@@ -289,6 +290,17 @@ internal class PanelConnection(private val store: PanelStore, private val listen
     private fun receiveEvent(session: EventSession, text: String) {
         val event = PanelMediaProtocol.parse(text) ?: return
         when (event.optString("type")) {
+            "panelSettings" -> deliver {
+                if (events === session && session.isOpen) {
+                    val reply = JSONObject().put("type", "panelSettingsResult").put("revision", event.optLong("revision"))
+                    try {
+                        applySettings(event.getJSONObject("values"))
+                    } catch (error: Exception) {
+                        reply.put("error", "Android не применил настройки окна. " + (error.message ?: error.javaClass.simpleName).take(120))
+                    }
+                    withEvents(session) { if (session.isOpen) session.socket?.send(reply.toString()) }
+                }
+            }
             "metrics" -> if (event.optJSONObject("metrics") != null) deliver {
                 if (events === session && session.isOpen) metricsReceived(text)
             }

@@ -15,6 +15,7 @@ mod live;
 mod media;
 mod monitor;
 mod panel_screen;
+mod panel_settings;
 mod profile;
 mod schedule;
 mod sensors;
@@ -61,6 +62,8 @@ struct Data {
     pending: Option<api::Pending>,
     usb: usb::Status,
     panel_device: Option<usb::Device>,
+    settings_changed: watch::Sender<()>,
+    panel_settings: panel_settings::PanelSettings,
     usb_settings: usb::Settings,
     windows: startup::Settings,
     connected: bool,
@@ -203,6 +206,8 @@ async fn run(headless: bool) -> Result<()> {
             viewport: None,
             screen: None,
             windows,
+            settings_changed: watch::channel(()).0,
+            panel_settings: panel_settings::PanelSettings::load(&p.db)?,
             usb_settings: usb::Settings::load(&p.db)?,
             db: p.db,
             layout: p.layout,

@@ -215,12 +215,51 @@ async function upgrade(){
   const history=await admin('history');
   await stop();
   await start();
+  delete snapshot.orientation;
+  assert.equal((await admin('state')).panelSettings.values.orientation,'reverseLandscape');
   assert.deepEqual(await mobile('/layout'),snapshot);
   assert.deepEqual(await admin('library'),saved);
   assert.deepEqual(await admin('history'),history);
   assert.deepEqual(await admin('history/1'),first);
   assert.equal((await mobile('/resources/'+resource)).toString(),svg);
   console.log('PASS: 0.7 EXE upgrade preserves pairing, libraries, orientations and publication history');
+}
+async function screenUpgrade(){
+  const {chromium}=await import('node:module').then(m=>m.createRequire(import.meta.url)('playwright-core'));
+  const browser=await chromium.launch({channel:'chrome',headless:true});
+  try {
+    await start(process.env.PHONEBOARD_08_EXE);
+    await admin('publish',{...(await admin('state')).layout,orientation:'reverseLandscape'});
+    const page=await browser.newPage();
+    page.setDefaultTimeout(6000);
+    await page.goto(editor+'/#'+token);
+    await page.getByLabel('Поворот телефона').selectOption('reversePortrait');
+    await page.locator('.inspector input[type=text]').first().fill('Черновик 0.8');
+    await page.getByText(/^Сохранён в/).waitFor();
+    await page.close();
+    const history=await admin('history');
+    await stop();
+    await start();
+    const settings=(await admin('state')).panelSettings;
+    assert.equal(settings.values.orientation,'reversePortrait');
+    assert.equal(settings.publishedRotation,'reverseLandscape');
+    assert.deepEqual(await admin('history'),history);
+    assert.equal((await admin('history/2')).orientation,undefined);
+    const current=await browser.newPage();
+    current.setDefaultTimeout(6000);
+    await current.goto(editor+'/#'+token);
+    await current.waitForFunction(()=>[...document.querySelectorAll('.inspector input')].some(i=>i.value==='Черновик 0.8'));
+    await current.getByRole('button',{name:'Телефон',exact:true}).click();
+    await current.getByRole('button',{name:'Экран',exact:true}).click();
+    await current.getByRole('button',{name:/Взять поворот публикации/}).click();
+    await until(async()=> (await admin('state')).panelSettings.values.orientation==='reverseLandscape');
+    await current.close();
+    await stop();
+    await start();
+    assert.equal((await admin('state')).panelSettings.values.orientation,'reverseLandscape');
+    assert.deepEqual(await admin('history'),history);
+    console.log('PASS: 0.8 draft rotation wins once, published direction available, draft intact');
+  } finally { await browser.close(); }
 }
 async function delivery(){
   await start();
@@ -627,7 +666,7 @@ async function smoke(){
   await stop();
   await start();
   assert.equal((await mobile('/layout')).version,2);
-  assert.equal((await mobile('/layout')).orientation,'reverseLandscape');
+  assert.equal((await mobile('/layout')).orientation,undefined);
   await mobile('/layout',null,426,'5');
   socket=new WebSocket(endpoint.replace('https:', 'wss:')+'/events',{
     headers:{...auth(credential),'X-PhoneBoard-Protocol':'9'},ca:leaf.pem
@@ -1060,6 +1099,7 @@ async function smoke(){
     'discord.volume','discord.mute','discord.deaf','discord.disconnect'];
   const previous={version:version+1,orientation:'reverseLandscape',monitoring,dashboards:{}};
   const expectedLayout=structuredClone(previous);
+  delete expectedLayout.orientation;
   for(const view of ['portrait','landscape']){
     const music=view+'-music';
     const dashboard={
@@ -1146,7 +1186,8 @@ async function smoke(){
   console.log('PASS: widget snapshots and ten dated publications survive library deletion');
 }
 try{
-  if(process.argv.includes('--upgrade')) {
+  if(process.argv.includes('--screen-upgrade')) await screenUpgrade();
+  else if(process.argv.includes('--upgrade')) {
     assert.ok(process.env.PHONEBOARD_07_EXE);
     await upgrade();
   } else if(process.argv.some(arg=>['--delivery','--live','--acceptance'].includes(arg))) await delivery();

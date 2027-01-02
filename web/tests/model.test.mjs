@@ -142,24 +142,12 @@ test('parses extended readings and resolves both metrics formats', () => {
   assert.equal(parsePanelUpdate(JSON.stringify({ ...update, metrics: { ...metrics, values: { gpu: { ...values.gpu, rows: [{ label: 'RAM', value: 49 }] } } } })), null);
 });
 
-test('orientation can be published independently of cards and reset to auto', () => {
-  const initial = receiveLayout(null, saved);
-  assert.equal(initial.orientation, 'auto');
-  assert.ok(!isDirty(initial));
+test('restoring a legacy layout never republishes its phone rotation', () => {
   assert.ok(!isLayout({ ...saved, orientation: 'diagonal' }));
   for (const orientation of ['portrait', 'landscape', 'reversePortrait', 'reverseLandscape']) {
-    const sent = { ...saved, orientation };
-    assert.ok(isLayout(sent));
-    const draft = { ...initial, orientation };
-    assert.ok(isDirty(draft));
-    const latest = receiveLayout(draft, layoutWithCards([ram], { version: 5 }));
-    assert.equal(latest.orientation, orientation);
-    assert.deepEqual(portrait(latest), [ram]);
-    const published = confirmPublication(draft, sent);
-    assert.ok(!isDirty(published));
-    const reset = { ...published, orientation: 'auto' };
-    assert.ok(isDirty(reset));
-    assert.ok(!isDirty(confirmPublication(reset, { ...published.saved, orientation: 'auto' })));
+    const draft = receiveLayout(null, { ...saved, orientation });
+    assert.ok(!isDirty(draft));
+    assert.deepEqual(layoutForPublication(draft), saved);
   }
 });
 
@@ -167,7 +155,7 @@ test('keeps edits when polling observes an updated version', () => {
   const initial = receiveLayout(null, saved);
   const draft = editCards(initial, 'portrait', () => [{ ...cpu, label: 'Загрузка CPU' }, ram]);
   const latest = layoutWithCards([ram], { version: 5 });
-  assert.deepEqual(receiveLayout(initial, latest), { saved: latest, orientation: 'auto', dashboards: latest.dashboards });
+  assert.deepEqual(receiveLayout(initial, latest), { saved: latest, dashboards: latest.dashboards });
   const edited = receiveLayout(draft, latest);
   assert.strictEqual(edited, draft, 'a remote deletion conflicts with an edit on that page');
   assert.strictEqual(receiveLayout(draft, { ...saved, version: 3 }), draft);
@@ -255,17 +243,17 @@ test('publishes a chart and monitoring together, and omits them on reset', () =>
   const unchanged = { ...initial,
     monitoring: { ...defaultMonitoring, rules: { cpu: { mode: 'visible' } } } };
   assert.ok(!isDirty(unchanged));
-  assert.deepEqual(layoutForPublication(unchanged), { ...saved, orientation: 'auto' });
+  assert.deepEqual(layoutForPublication(unchanged), saved);
 
   const draft = { ...editCards(initial, 'portrait', () => [{ ...cpu, chart: true }, ram]), monitoring: { ...defaultMonitoring, profile: 'fast' } };
   const sent = layoutForPublication(draft);
   assert.ok(isDirty(draft));
-  assert.deepEqual(sent, layoutWithCards(portrait(draft), { version: 4, orientation: 'auto', monitoring: draft.monitoring }));
+  assert.deepEqual(sent, layoutWithCards(portrait(draft), { version: 4, monitoring: draft.monitoring }));
   const published = confirmPublication(draft, sent);
   assert.ok(!isDirty(published));
   const reset = { ...editCards(published, 'portrait', () => portrait(unchanged)), monitoring: defaultMonitoring };
   assert.ok(isDirty(reset));
-  assert.deepEqual(layoutForPublication(reset), { ...saved, version: 5, orientation: 'auto' });
+  assert.deepEqual(layoutForPublication(reset), { ...saved, version: 5 });
 });
 
 test('merges monitoring edits with newer polling settings and preserves edits during publication', () => {
@@ -365,7 +353,7 @@ test('editing cards in one orientation leaves the other dashboard unchanged', ()
   assert.equal(portrait(changed)[0].id, cpu.id);
   assert.equal(portrait(changed)[0].rect.x, 50);
   assert.strictEqual(landscape(changed), landscape(initial));
-  assert.equal(changed.orientation, 'reverseLandscape');
+  assert.equal(layoutForPublication(changed).orientation, undefined);
   assert.ok(isDirty(changed));
   assert.ok(isLayout(layoutForPublication(changed)));
 });
@@ -400,10 +388,10 @@ test('history groups text edits, preserves newer untouched fields, and supports 
   assert.equal(undone.view, 'landscape');
   assert.deepEqual(portrait(undone.draft), portrait(saved));
   assert.deepEqual(landscape(undone.draft), landscape(base));
-  assert.equal(undone.draft.orientation, 'portrait');
+  assert.equal(layoutForPublication(undone.draft).orientation, undefined);
   const redone = travelHistory(undone, 'redo');
   assert.equal(landscape(redone.draft)[0].label, 'Новое название');
-  assert.equal(redone.draft.orientation, 'portrait');
+  assert.equal(layoutForPublication(redone.draft).orientation, undefined);
   const fork = recordEdit(undone, rename('Вместо этого'), 'landscape');
   assert.equal(fork.future.length, 0);
 

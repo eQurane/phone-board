@@ -274,3 +274,12 @@
 .delivery-status dd { margin: 0; color: #f0f2f4; text-align: right; font-variant-numeric: tabular-nums; }
 .delivery-status [role=alert] { margin-top: 8px; max-width: 380px; }
 .delivery-status button { margin-left: 8px; }
+
+.screen-settings { display: grid; gap: 12px; }
+.screen-settings .screen-number { justify-content: space-between; flex-wrap: wrap; }
+.screen-settings input[type=number] { width: 96px; }
+.screen-settings select, .screen-settings input[type=number] {
+  padding: 6px 8px; font: inherit; color: inherit; background: #12171c; border: 1px solid #414a54; border-radius: 6px;
+}
+.screen-settings p { margin: 0; }
+.screen-settings [role=alert] { color: #ffb5aa; }

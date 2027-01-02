@@ -59,6 +59,11 @@ pub enum Input {
         visible: bool,
         cards: Vec<String>,
     },
+    #[serde(rename = "panelSettingsResult")]
+    PanelSettingsResult {
+        revision: u64,
+        error: Option<String>,
+    },
     Screen {
         screen: crate::panel_screen::PanelScreen,
     },
