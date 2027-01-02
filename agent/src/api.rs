@@ -1062,7 +1062,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, supports_live: bo
                             let mut next=s.behavior.clone();
                             if next.current.as_ref()!=Some(&device) {
                                 if next.commands.is_some() {break}
-                                next.review=!next.devices.is_empty();
+                                next.review |= !next.devices.is_empty();
                                 next.current=Some(device.clone());
                             }
                             let actual=next.devices.entry(device).or_default();

@@ -38,7 +38,33 @@ pub struct Behavior {
     pub commands: Option<tokio::sync::mpsc::Sender<String>>,
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Preferences {
+    pin: bool,
+    home: bool,
+    power: bool,
+}
+
 impl Behavior {
+    pub fn preferences(&self) -> Preferences {
+        Preferences {
+            pin: self.pin,
+            home: self.home,
+            power: self.power,
+        }
+    }
+
+    pub fn with_preferences(&self, prefs: Preferences) -> Self {
+        Self {
+            pin: prefs.pin,
+            home: prefs.home,
+            power: prefs.power,
+            review: true,
+            ..self.clone()
+        }
+    }
+
     pub fn load(db: &Connection) -> anyhow::Result<Self> {
         let raw: Option<String> = db
             .query_row("SELECT data FROM kv WHERE name='behavior'", [], |row| {

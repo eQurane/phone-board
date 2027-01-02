@@ -35,9 +35,7 @@ struct Preferences {
     editor: crate::panel_settings::EditorSettings,
     windows: crate::startup::Settings,
     usb: crate::usb::Settings,
-    pin: bool,
-    home: bool,
-    power: bool,
+    behavior: crate::behavior::Preferences,
 }
 
 impl Preferences {
@@ -47,9 +45,7 @@ impl Preferences {
             editor: state.editor_settings,
             windows: state.windows,
             usb: state.usb_settings,
-            pin: state.behavior.pin,
-            home: state.behavior.home,
-            power: state.behavior.power,
+            behavior: state.behavior.preferences(),
         }
     }
 }
@@ -280,6 +276,7 @@ pub(super) async fn check(State(app): State<App>, bytes: Bytes) -> Reply {
         .into_iter()
         .map(|r| r.id)
         .collect();
+    let mut layout_error = None;
     let mut files = vec![];
     for resource in manifest.resources {
         if !needed.remove(resource.id.as_str()) {
@@ -296,15 +293,27 @@ pub(super) async fn check(State(app): State<App>, bytes: Bytes) -> Reply {
             return Err(INVALID);
         }
         let path = app.resources.join(&resource.id);
-        if known.contains(&resource.id) || path.exists() {
-            check_local(&path, &bytes)?;
+        if (known.contains(&resource.id) || path.exists()) && check_local(&path, &bytes).is_err() {
+            // A local conflict cannot invalidate the settings in a valid archive.
+            if !matches!(
+                manifest.data,
+                Content::Configuration {
+                    settings: Some(_),
+                    ..
+                }
+            ) {
+                return Err(DAMAGED);
+            }
+            layout_error = Some(DAMAGED.1);
         }
         files.push(File {
             resource,
             bytes: STANDARD.encode(bytes),
         });
     }
-    Ok(Json(json!({"data":manifest.data,"files":files})))
+    Ok(Json(
+        json!({"data":manifest.data,"files":files,"layoutError":layout_error}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -361,12 +370,7 @@ pub(super) async fn import(
     {
         return Err(INVALID);
     }
-    // Only create new content-addressed files. A publication can still own a file
-    // which has disappeared from the library.
-    let mut settings = change.settings;
-    let mut behavior = state.behavior.clone();
-    let mut panel = None;
-    if let Some(prefs) = &mut settings {
+    let settings = if let Some(mut prefs) = change.settings {
         if !prefs.panel.valid() {
             return Err(INVALID);
         }
@@ -374,12 +378,12 @@ pub(super) async fn import(
             prefs.windows.autostart = false;
         }
         // No Android commands. Changes require confirmation in the current session.
-        behavior.pin = prefs.pin;
-        behavior.home = prefs.home;
-        behavior.power = prefs.power;
-        behavior.review = true;
-        panel = Some(state.panel_settings.updated(prefs.panel.clone()));
-    }
+        let behavior = state.behavior.with_preferences(prefs.behavior);
+        let panel = state.panel_settings.updated(prefs.panel.clone());
+        Some((prefs, panel, behavior))
+    } else {
+        None
+    };
     let mut shortcut_changed = false;
     let mut failure = STORAGE;
     let mut created = vec![];
@@ -387,6 +391,7 @@ pub(super) async fn import(
         if !writes.is_empty() {
             fs::create_dir_all(&app.resources)?;
         }
+        // A publication may still own a file removed from the library.
         for (path, bytes) in writes {
             if path.exists() {
                 ensure!(fs::read(&path)? == bytes);
@@ -407,7 +412,7 @@ pub(super) async fn import(
                 .all(|id| app.resources.join(id).is_file()));
             crate::draft::save(&tx, draft)?;
         }
-        if let (Some(prefs), Some(screen)) = (&settings, &panel) {
+        if let Some((prefs, screen, behavior)) = &settings {
             screen.save(&tx)?;
             prefs.editor.save(&tx)?;
             prefs.usb.save(&tx)?;
@@ -433,7 +438,7 @@ pub(super) async fn import(
         }
         return Err(failure);
     }
-    if let (Some(prefs), Some(screen)) = (settings, panel) {
+    if let Some((prefs, screen, behavior)) = settings {
         state.panel_settings = screen;
         state.editor_settings = prefs.editor;
         state.usb_settings = prefs.usb;

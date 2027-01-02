@@ -57,7 +57,7 @@ async function check() {
     await api(url,'usb/settings',{autoOpen:false,wake:false});
     await api(url,'windows',{autostart:true,openEditor:true,sleepOnLock:false,wakeOnUnlock:false});
     await api(url,'editor-settings',{showGrid:false,snap:true});
-    await api(url,'publish',{version:1,monitoring:{minutes:23},dashboards:{portrait,landscape:{pages:[{id:'wide',name:'Другой',cards:[]}]}}});
+    await api(url,'publish',{version:1,monitoring:{minutes:23},dashboards:{portrait,landscape:{pages:[{id:'wide',name:'Другой',cards:[{...card,id:'second-star'}]}]}}});
     const changed = {...widget,width:300};
     await api(url,'library',{...await api(url,'library'),widgets:[changed,{...widget,id:'unused',name:'Лишний'}]});
     browser = await chromium.launch({channel:'chrome',headless:true});
@@ -89,6 +89,10 @@ async function check() {
     await click('Пакеты');
     const single = await download('Экспортировать виджет','Виджет «Звезда»');
     const dashboard = await download('Экспортировать дашборд','Вертикальный дашборд · Начало, Финиш');
+    for (const file of [single,dashboard]) {
+      const bytes = await readFile(file);
+      for (const key of ['Другой','monitoring']) assert(!bytes.includes(Buffer.from(key)),key);
+    }
     const exportConfig = 'Экспортировать конфигурацию';
     const full = await download(exportConfig,'Конфигурация · Макет и настройки');
     assert((await readFile(full)).includes(Buffer.from('Другой')));
@@ -118,6 +122,10 @@ async function check() {
     for (const operation of [
       null,
       '$item.Delete()',
+      `$manifest.Delete()
+       $writer=[IO.StreamWriter]::new($zip.CreateEntry('manifest.json').Open())
+       $writer.Write($content.Replace('"brightness":37','"brightness":0'))
+       $writer.Dispose()`,
       '$item.Delete(); $zip.CreateEntry("../outside.svg")',
       `$writer=[IO.StreamWriter]::new($zip.CreateEntry('manifest.json').Open())
        $writer.Write($content)
@@ -136,6 +144,8 @@ async function check() {
       await click('Закрыть');
     }
     await openPackage(full);
+    await page.getByText('Виджет · Звезда · добавить',{exact:true}).waitFor();
+    assert.equal(await page.getByText('Виджет · Звезда · уже есть',{exact:true}).count(),0);
     await click('Отмена');
     assert.deepEqual(await api(receiver,'library'),initial);
     assert.deepEqual((await api(receiver,'state')).layout,before);
@@ -158,6 +168,16 @@ async function check() {
     await openPackage(dashboard);
     await page.locator('dialog [role=alert]').waitFor({timeout:2500});
     await click('Закрыть');
+    assert.deepEqual(await api(receiver,'library'),result);
+    assert.equal(await readFile(logo,'utf8'),'broken');
+    await openPackage(full);
+    await group('Импорт').waitFor();
+    assert(await imp('Макет').isDisabled());
+    assert(await imp('Настройки').isChecked());
+    await page.getByText(/Ресурс в профиле повреждён/).waitFor();
+    await click('Импортировать');
+    await page.getByRole('dialog').waitFor({state:'hidden'});
+    assert.equal((await api(receiver,'state')).panelSettings.values.brightness,37);
     assert.deepEqual(await api(receiver,'library'),result);
     assert.equal(await readFile(logo,'utf8'),'broken');
     await writeFile(logo,svg);
@@ -244,7 +264,10 @@ async function check() {
     await page.getByText('Есть неопубликованные изменения').waitFor({state:'hidden'});
     const transferred = (await api(receiver,'state')).layout;
     assert.equal(transferred.monitoring.minutes,23);
-    assert.deepEqual(transferred.dashboards.landscape,(await api(url,'state')).layout.dashboards.landscape);
+    const wide = transferred.dashboards.landscape.pages[0];
+    assert.equal(wide.name,'Другой');
+    assert.deepEqual(wide.cards[0].widget,transferred.dashboards.portrait.pages[0].cards[0].widget);
+    assert.deepEqual(wide.cards[0].overrides,card.overrides);
     assert.equal(transferred.dashboards.portrait.pages.length,2);
     assert.equal((await api(receiver,'history')).length,history.length+1);
     console.log('PASS: all five configuration transfers, separate consent, publication and history');
