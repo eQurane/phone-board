@@ -16,7 +16,7 @@ const dir = await mkdtemp(join(tmpdir(), 'phoneboard-smoke-'));
 const executable = process.env.PHONEBOARD_EXE || fileURLToPath(new URL('../target/x86_64-pc-windows-gnullvm/release/phoneboard.exe', import.meta.url));
 let endpoint;
 let child, editor, token, leaf, socket;
-const credential = randomBytes(32).toString('hex');
+let credential = randomBytes(32).toString('hex');
 const auth = secret => ({Authorization:'Bearer '+secret});
 async function start(binary=executable){
   child = spawn(binary, ['--headless','--no-adb','--exit-on-eof'], {
@@ -288,6 +288,12 @@ async function delivery(){
   if (process.argv.includes('--acceptance')) {
     const {default:check}=await import('./acceptance.cjs');
     await check({url:()=>editor+'/#'+token, samples, send, admin, mobile, until, connect, disconnect,
+      replacePhone:async()=>{
+        credential=randomBytes(32).toString('hex');
+        await mobile('/pair',{name:'Second phone',token:credential},202);
+        await admin('approve',{code:(await admin('state')).pending.code});
+        await connect();
+      },
       restart:async()=>{ await stop(); await start(); }});
     return;
   }

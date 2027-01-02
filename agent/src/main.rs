@@ -1,6 +1,7 @@
 #![cfg_attr(all(not(test), not(debug_assertions)), windows_subsystem = "windows")]
 
 mod api;
+mod behavior;
 mod catalog;
 mod controller;
 mod delivery;
@@ -63,6 +64,7 @@ struct Data {
     usb: usb::Status,
     panel_device: Option<usb::Device>,
     settings_changed: watch::Sender<()>,
+    behavior: behavior::Behavior,
     panel_settings: panel_settings::PanelSettings,
     usb_settings: usb::Settings,
     windows: startup::Settings,
@@ -207,6 +209,7 @@ async fn run(headless: bool) -> Result<()> {
             screen: None,
             windows,
             settings_changed: watch::channel(()).0,
+            behavior: behavior::Behavior::load(&p.db)?,
             panel_settings: panel_settings::PanelSettings::load(&p.db)?,
             usb_settings: usb::Settings::load(&p.db)?,
             db: p.db,

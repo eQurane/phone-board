@@ -41,6 +41,7 @@ impl Settings {
     }
 }
 mod apk;
+pub mod power;
 mod tools;
 
 pub struct Service {
@@ -420,6 +421,10 @@ pub async fn identify_panel(app: App, session: u64) {
     let mut data = app.data.lock().await;
     if data.connected && *app.session.borrow() == session {
         data.panel_device = Some(device);
+        if data.behavior.commands.is_some() {
+            drop(data);
+            let _=power::update(&app,session,None).await;
+        }
     }
 }
 

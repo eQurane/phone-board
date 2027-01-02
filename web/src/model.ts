@@ -135,6 +135,8 @@ export type AgentState = {
   media?: MediaState | null;
   discord?: DiscordPanelState;
   adb: string;
+  behavior?: {pin:boolean; home:boolean; power:boolean; available:boolean; review:boolean; error:string|null;
+    actual: {pinned:boolean; home:boolean; power:boolean|null; screensaver:boolean; charging:boolean} | null};
   panelSettings?: {revision: number; applied: boolean; error: string | null; publishedRotation: Orientation | null; values: {
     orientation: Orientation; fullscreen: boolean; keepOn: boolean; releaseSeconds: number;
     brightness: number | null; dim: boolean; dimMinutes: number; dimLevel: number; oled: boolean;

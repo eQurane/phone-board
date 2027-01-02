@@ -54,8 +54,14 @@ pub fn editor(app: App) -> Router {
     let private = Router::new()
         .route("/api/state", get(state))
         .route("/api/packages/export", post(packages::export))
-        .route("/api/packages/check", post(packages::check).layer(DefaultBodyLimit::max(packages::LIMIT)))
-        .route("/api/packages/import", post(packages::import).layer(DefaultBodyLimit::max(2 * packages::LIMIT)))
+        .route(
+            "/api/packages/check",
+            post(packages::check).layer(DefaultBodyLimit::max(packages::LIMIT)),
+        )
+        .route(
+            "/api/packages/import",
+            post(packages::import).layer(DefaultBodyLimit::max(2 * packages::LIMIT)),
+        )
         .route("/api/history", get(history))
         .route("/api/history/{version}", get(snapshot))
         .route(
@@ -93,6 +99,7 @@ pub fn editor(app: App) -> Router {
             "/api/usb/apk",
             post(usb_apk).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
         )
+        .route("/api/behavior", post(behavior))
         .route("/api/revoke", post(revoke))
         .route_layer(middleware::from_fn_with_state(app.clone(), editor_auth));
     private
@@ -269,7 +276,7 @@ async fn state(State(app): State<App>, uri: Uri) -> Json<Value> {
         .map(|p| json!({"code":p.code,"name":p.name}));
     Json(
         json!({"layout":s.layout,"metrics":metrics,"adb":s.usb.message,"usb":s.usb,"paired":s.paired.is_some(),"connected":s.connected,"pending":pending,
-            "panelSettings": s.panel_settings, "usbSettings": s.usb_settings, "windows": s.windows,
+            "behavior":s.behavior.state(),"panelSettings": s.panel_settings, "usbSettings": s.usb_settings, "windows": s.windows,
             "panelPages":s.streaming().then(||json!({
                 "portrait":panel.portrait.pages.iter().map(|p|&p.id).collect::<Vec<_>>(),
                 "landscape":panel.landscape.pages.iter().map(|p|&p.id).collect::<Vec<_>>()
@@ -647,10 +654,51 @@ async fn approve(State(app): State<App>, Json(req): Json<Approval>) -> Reply {
     s.pending = None;
     Ok(Json(json!({})))
 }
+#[derive(Deserialize)]
+struct Change {
+    session: u64,
+    action: String,
+    enable: bool,
+    #[serde(default)]
+    restore: bool,
+}
+const OFFLINE: Error = (StatusCode::CONFLICT, "Подключите телефон и обновите APK.");
+async fn behavior(State(app): State<App>, Json(change): Json<Change>) -> Reply {
+    if change.action == "power" {
+        crate::usb::power::update(&app, change.session, Some((change.enable, change.restore)))
+            .await
+            .map_err(|e| (StatusCode::CONFLICT, e))?;
+        return Ok(Json(json!({})));
+    }
+    let mut s = app.data.lock().await;
+    let mut next = s.behavior.clone();
+    if !s.connected || *app.session.borrow() != change.session {
+        return Err(OFFLINE);
+    }
+    let tx = next.commands.as_ref().ok_or(OFFLINE)?.clone();
+    let permit = tx.try_reserve().map_err(|_| OFFLINE)?;
+    let pref = match change.action.as_str() {
+        "pin" => &mut next.pin,
+        "home" => &mut next.home,
+        _ => return Err(FORBIDDEN),
+    };
+    if !change.restore {
+        *pref = change.enable;
+    }
+    next.review = false;
+    next.error = None;
+    next.save(&s.db).map_err(|_| STORAGE)?;
+    s.behavior = next;
+    permit
+        .send(json!({"type":"behavior","action":change.action,"enable":change.enable}).to_string());
+    Ok(Json(json!({})))
+}
+
 async fn revoke(State(app): State<App>) -> Reply {
     let mut s = app.data.lock().await;
     s.db.execute("DELETE FROM kv WHERE name='pair'", [])
         .map_err(|_| STORAGE)?;
+    s.behavior.commands = None;
     s.paired = None;
     s.panel_device = None;
     s.delivery = Default::default();
@@ -862,6 +910,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, supports_live: bo
     // Subscribe before waking the sampler: static sources only emit once.
     let mut metrics = app.metrics.subscribe();
     // Only this stream receives its commands. Reconnect starts with an empty channel.
+    let (commands, mut requests) = tokio::sync::mpsc::channel::<String>(1);
     let (page_commands, mut page_requests) = tokio::sync::mpsc::channel(1);
     let (mut generation, id, mut settings) = {
         let mut s = app.data.lock().await;
@@ -869,6 +918,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, supports_live: bo
             return;
         }
         app.session.send_modify(|n| *n += 1);
+        s.behavior.commands = None;
         s.connected = true;
         s.panel_device = None;
         s.live = Default::default();
@@ -926,7 +976,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, supports_live: bo
                 settings.borrow_and_update();
                 let revision=s.panel_settings.revision;
                 pending_settings=Some((revision,Instant::now()));
-                Some(Message::Text(json!({"type":"panelSettings","revision":revision,
+                Some(Message::Text(json!({"type":"panelSettings","behavior":true,"revision":revision,
                     "values":s.panel_settings.values}).to_string().into()))
             },
             _=lock_check.tick()=>{
@@ -946,6 +996,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, supports_live: bo
             _=version.changed()=>{
                 Some(revision(&app, &mut version).await)
             },
+            Some(command)=requests.recv()=>Some(Message::Text(command.into())),
             Some(command)=page_requests.recv()=>{
                 let data=app.data.lock().await;
                 command.check(&data, *generation.borrow()).ok().map(|()| command.message())
@@ -986,6 +1037,31 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, supports_live: bo
                                 s.panel_settings.applied=error.is_none();
                                 s.panel_settings.error=error;
                             }
+                            None
+                        }
+                        Ok(Input::Behavior{device,pinned,home,error})=>{
+                            let mut s=app.data.lock().await;
+                            if *generation.borrow()!=id || device.len()!=32 || !device.bytes().all(|b|b.is_ascii_hexdigit()) {break}
+                            let mut next=s.behavior.clone();
+                            if next.current.as_ref()!=Some(&device) {
+                                if next.commands.is_some() {break}
+                                next.review=next.current.is_some();
+                                next.current=Some(device.clone());
+                            }
+                            let actual=next.devices.entry(device).or_default();
+                            if next.commands.is_none() {
+                                actual.power=None;
+                                if s.panel_device.is_some() {
+                                    let app=app.clone();
+                                    tokio::spawn(async move {let _=crate::usb::power::update(&app,id,None).await;});
+                                }
+                            }
+                            actual.pinned=pinned;
+                            actual.home=home;
+                            next.error=error;
+                            next.commands=Some(commands.clone());
+                            if next.save(&s.db).is_err() {break}
+                            s.behavior=next;
                             None
                         }
                         Ok(Input::Screen{screen})=>{
@@ -1146,6 +1222,7 @@ async fn stream(app: App, hash: String, mut socket: WebSocket, supports_live: bo
     }
     let mut s = app.data.lock().await;
     if *app.session.borrow() == id {
+        s.behavior.commands = None;
         s.connected = false;
         s.live = Default::default();
         s.delivery.new_session();

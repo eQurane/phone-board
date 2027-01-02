@@ -27,6 +27,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
     interface Listener {
         fun afterGesture(action: () -> Unit)
         fun applySettings(values: JSONObject)
+        fun behavior(action: String, enable: Boolean)
         fun statusChanged(status: PanelStatus)
         fun layoutTarget(version: Long, returning: Boolean)
         fun layoutReceived(layout: PanelLayout)
@@ -291,9 +292,13 @@ internal class PanelConnection(private val store: PanelStore, private val listen
     private fun receiveEvent(session: EventSession, text: String) {
         val event = PanelMediaProtocol.parse(text) ?: return
         when (event.optString("type")) {
+            "behavior" -> deliver {
+                if (events === session && session.isOpen) behavior(event.getString("action"), event.getBoolean("enable"))
+            }
             "panelSettings" -> deliver {
                 if (events === session && session.isOpen) afterGesture {
                     if (events !== session || !session.isOpen) return@afterGesture
+                    if (event.optBoolean("behavior")) behavior("report", false)
                     val reply = JSONObject().put("type", "panelSettingsResult").put("revision", event.optLong("revision"))
                     try {
                         applySettings(event.getJSONObject("values"))

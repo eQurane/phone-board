@@ -64,6 +64,12 @@ pub enum Input {
         revision: u64,
         error: Option<String>,
     },
+    Behavior {
+        device: String,
+        pinned: bool,
+        home: bool,
+        error: Option<String>,
+    },
     Screen {
         screen: crate::panel_screen::PanelScreen,
     },

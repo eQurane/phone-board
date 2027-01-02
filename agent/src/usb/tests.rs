@@ -4,6 +4,7 @@ use std::cell::RefCell;
 
 #[derive(Default)]
 struct Phone {
+    power: RefCell<[String; 2]>,
     devices: String,
     reverse: RefCell<String>,
     launches: RefCell<Vec<String>>,
@@ -17,6 +18,24 @@ struct Phone {
 impl Adb for Phone {
     async fn exec(&self, args: &[&str]) -> Result<String, String> {
         let result = match args {
+            ["-t", "7", "shell", "cat", "/sdcard/Android/data/dev.phoneboard.panel/files/panel-id"] => {
+                "installation"
+            }
+            ["-t", "7", "shell", "cat", _] => return Err("missing".into()),
+            ["-t", "7", "shell", "settings", op, scope, key, rest @ ..] => {
+                let index = match (*scope, *key) {
+                    ("secure", "screensaver_enabled") => 0,
+                    ("global", "stay_on_while_plugged_in") => 1,
+                    _ => panic!("unexpected setting"),
+                };
+                match *op {
+                    "get" => return Ok(self.power.borrow()[index].clone()),
+                    "put" => self.power.borrow_mut()[index] = rest[0].into(),
+                    "delete" => self.power.borrow_mut()[index] = "null".into(),
+                    _ => panic!("unexpected operation"),
+                }
+                ""
+            }
             ["devices", "-l"] => return Ok(format!("List of devices attached\n{}", self.devices)),
             ["-d", "get-serialno"] | ["-t", "7", "get-serialno"] => "AB123",
             ["-t", "7", "reverse", "--list"] => return Ok(self.reverse.borrow().clone()),
@@ -70,6 +89,49 @@ impl Adb for Phone {
 }
 
 const USB: &str = "AB123 device product:test model:Pixel transport_id:7";
+
+#[tokio::test]
+async fn power_restores_only_unchanged_settings_on_the_original_phone() {
+    let phone = Phone {
+        devices: USB.into(),
+        power: RefCell::new(["null".into(), "2".into()]),
+        ..Default::default()
+    };
+    let device = select(&phone).await.unwrap_or_else(|_| panic!());
+    let mut saved = power::Original::default();
+    assert!(
+        power::change(&phone, &device, "other", true, &mut saved, |_| async {
+            Ok(())
+        })
+        .await
+        .is_err()
+    );
+    assert_eq!(*phone.power.borrow(), ["null", "2"]);
+    power::change(
+        &phone,
+        &device,
+        "installation",
+        true,
+        &mut saved,
+        |_| async { Ok(()) },
+    )
+    .await
+    .unwrap();
+    assert_eq!(*phone.power.borrow(), ["0", "15"]);
+    phone.power.borrow_mut()[1] = "1".into();
+    power::change(
+        &phone,
+        &device,
+        "installation",
+        false,
+        &mut saved,
+        |_| async { Ok(()) },
+    )
+    .await
+    .unwrap();
+    assert_eq!(*phone.power.borrow(), ["null", "1"]);
+    assert!(saved.is_empty());
+}
 
 #[tokio::test]
 async fn windows_transitions_only_affect_the_selected_phone_and_never_dismiss_keyguard() {

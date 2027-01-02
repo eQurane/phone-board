@@ -960,6 +960,31 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
   useEffect(() => setWindows(savedWindows), [savedWindows?.autostart,savedWindows?.openEditor,
     savedWindows?.sleepOnLock,savedWindows?.wakeOnUnlock]);
   const [settings, setSettings] = useState(agent?.usbSettings);
+  const [revoking,setRevoking] = useState(false);
+  const behavior = agent?.behavior;
+  const actual = behavior?.actual;
+  const remaining = [actual?.pinned && 'закрепление приложения', actual?.home && 'главный экран',
+    actual?.screensaver && 'заставку',actual?.charging && 'удержание при зарядке'].filter(Boolean);
+  const session = agent?.panelSession;
+  const available = !!session && behavior?.available;
+  function changeBehavior(action: 'pin'|'home'|'power', enable: boolean, restore = false) {
+    if (!session || !available) return;
+    const prompt = action === 'power' ? 'Отключить заставку Android и удерживать экран при зарядке во всех приложениях на этом телефоне через ADB?'
+      : action === 'pin' ? 'Запросить закрепление приложения на этом телефоне?'
+      : 'Перейти к выбору Phone Board главным экраном на этом телефоне?';
+    if (enable && !window.confirm(prompt)) return;
+    void perform(()=>client.behavior(session,action,enable,restore),action==='power' ? '' : 'Проверьте результат на телефоне.');
+  }
+  const recovery = <>
+    {remaining.length > 0 && <p>Осталось восстановить — {remaining.join(', ')}.</p>}
+    {!available && remaining.length > 0 && <p>Подключите этот телефон или верните параметры вручную в Android.</p>}
+    {actual?.pinned && <button className="button dialog-action" disabled={!available || busy}
+      onClick={()=>changeBehavior('pin',false,true)}>Открепить приложение</button>}
+    {actual?.home && <button className="button dialog-action" disabled={!available || busy}
+      onClick={()=>changeBehavior('home',false,true)}>Выбрать прежний главный экран</button>}
+    {(actual?.charging || actual?.screensaver) && <button className="button dialog-action" disabled={!available || busy}
+      onClick={()=>changeBehavior('power',false,true)}>Восстановить питание</button>}
+  </>;
   useEffect(() => { if (pending) setSection('connection'); }, [pending?.code]);
   useEffect(() => { setSettings(agent?.usbSettings); }, [agent?.usbSettings?.autoOpen, agent?.usbSettings?.wake]);
 
@@ -1046,6 +1071,31 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
       <label><input type="checkbox" disabled={busy || !agent} checked={settings.wake}
         onChange={e => changeSettings({...settings,wake:e.target.checked})}/>Пробуждать и разблокировать</label>
       <p>При запуске по USB экран включится. Простое смахивание можно пропустить. PIN-код, пароль или графический ключ вводите на телефоне.</p>
+      {behavior && <>
+        {behavior.review && <p>Телефон сменился. Пересмотрите сохранённые настройки и подтвердите нужные действия для этого телефона.</p>}
+        <p>Флажки показывают предпочтения на ПК. Подтверждайте системные изменения отдельно для каждого телефона.</p>
+        {!available && <p>Подключите телефон и откройте обновлённую панель.</p>}
+        {([['pin','Закреплять приложение',actual?.pinned,'Приложение закреплено','Приложение не закреплено'],
+          ['home','Использовать как главный экран',actual?.home,'Главный экран — Phone Board','Выбран другой главный экран']] as const)
+          .map(([key,label,active,yes,no])=><div key={key}>
+            <label><input type="checkbox" checked={behavior[key]} disabled={busy || !available}
+              onChange={e=>changeBehavior(key,e.target.checked)}/>{label}</label>
+            {available && <p>{active ? yes : no}</p>}
+            {available && behavior[key] !== active && <button className="button dialog-action" disabled={busy}
+              onClick={()=>changeBehavior(key,behavior[key])}>{key==='pin' ? (active?'Открепить приложение':'Запросить закрепление') : 'Выбрать главный экран'}</button>}
+          </div>)}
+        <p>Для открепления следуйте подсказке Android. Чтобы вернуть прежний главный экран, выберите его в настройках Android.</p>
+        <label><input type="checkbox" disabled={!available || busy} checked={behavior.power}
+          onChange={e=>changeBehavior('power',e.target.checked)}/>Не выключать экран при зарядке</label>
+        <p>Меняет заставку и питание во всех приложениях. Удержание в окне панели настраивается отдельно.</p>
+        {available && <p>{actual?.power == null ? 'Питание не подтверждено. Проверьте ADB.'
+          : actual.power ? 'При проверке экран удерживался, заставка отключена.' : 'При проверке режим питания был выключен или применён частично.'}</p>}
+        {available && behavior.power && !actual?.power && !(actual?.charging || actual?.screensaver) &&
+          <button className="button dialog-action" disabled={busy} onClick={()=>changeBehavior('power',true)}>Применить питание</button>}
+        {(actual?.charging || actual?.screensaver) && <button className="button dialog-action" disabled={busy || !available}
+          onClick={()=>changeBehavior('power',false)}>Восстановить питание</button>}
+        {behavior.error && <p role="alert">{behavior.error}</p>}
+      </>}
     </> : <>
     {pending ? <>
       <p>Сверьте этот код с кодом в приложении Phone Board на телефоне и подтвердите, если они совпадают.</p>
@@ -1055,8 +1105,15 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
         onClick={() => void perform(() => onApprove(pending.code), 'Телефон подтверждён.')}><Icon name="check" />Коды совпадают</button>
     </> : paired ? <>
       <p>{online ? 'Телефон подключён. Опубликованный макет отображается в приложении.' : 'Телефон привязан. Подключите его по USB и откройте приложение Phone Board.'}</p>
-      <button type="button" className="button dialog-action revoke-button" disabled={busy}
-        onClick={() => void perform(onRevoke, 'Привязка удалена.')}>Отвязать телефон</button>
+      {behavior?.review && <p>Телефон сменился. Пересмотрите настройки в разделе «Поведение панели».</p>}
+      {revoking ? <>
+        <p>Перед отвязкой верните системные настройки телефона. Предпочтения на ПК сохранятся.</p>
+        {recovery}
+        <button className="button dialog-action revoke-button" disabled={busy}
+          onClick={() => void perform(onRevoke, 'Привязка удалена.')}>{remaining.length ? 'Отвязать без восстановления' : 'Подтвердить отвязку'}</button>
+        <button className="button dialog-action" disabled={busy} onClick={()=>setRevoking(false)}>Отмена</button>
+      </> : <button type="button" className="button dialog-action revoke-button" disabled={busy}
+        onClick={() => setRevoking(true)}>Отвязать телефон</button>}
     </> : <p>{agent ? 'Подключите телефон к ПК по USB и откройте на нём приложение Phone Board. Когда телефон запросит подключение, здесь появится код.' : 'Подключение станет доступно, когда агент будет на связи.'}</p>}
     {agent?.adb && <div className="adb-status"><Icon name="plug" size={16} /><span>ADB</span><span>{agent.adb}</span></div>}
     {agent?.usb?.missing && (manual ? <>

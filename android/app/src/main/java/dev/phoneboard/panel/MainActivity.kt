@@ -19,6 +19,8 @@ internal class MainActivity : Activity(), PanelConnection.Listener {
     private lateinit var panelContainer: FrameLayout
     private lateinit var waiting: WaitingScreen
     private lateinit var connection: PanelConnection
+    private val behavior by lazy { PanelBehavior(this, main) { connection.sendPanelRequest(it) } }
+    override fun behavior(action: String, enable: Boolean) = behavior.request(action, enable)
     private val main = Handler(Looper.getMainLooper())
     private var status: PanelStatus = PanelStatus.Searching
     private var foreground = false
