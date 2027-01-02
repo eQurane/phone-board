@@ -736,10 +736,10 @@ async fn revoke(State(app): State<App>) -> Reply {
 const PROTOCOL_HEADER: &str = "x-phoneboard-protocol";
 const LEGACY_PROTOCOL_HEADER: &str = "x-phonebox-protocol";
 
-const PANEL_PROTOCOL: u8 = 9;
+const PANEL_PROTOCOL: u8 = 10;
 const UPGRADE: Error = (
     StatusCode::UPGRADE_REQUIRED,
-    "Обновите APK Phone Board до версии 0.8",
+    "Обновите APK Phone Board до версии 0.9",
 );
 
 fn check_panel(s: &mut Data, hash: &str, headers: &HeaderMap) -> Result<(), Error> {

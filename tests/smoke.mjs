@@ -18,9 +18,9 @@ let endpoint;
 let child, editor, token, leaf, socket;
 let credential = randomBytes(32).toString('hex');
 const auth = secret => ({Authorization:'Bearer '+secret});
-async function start(binary=executable){
+async function start(binary=executable,profile=dir){
   child = spawn(binary, ['--headless','--no-adb','--exit-on-eof'], {
-    windowsHide: true, env: {...process.env, PHONEBOARD_TEST_PROFILE:dir, PHONEBOX_TEST_PROFILE:dir},
+    windowsHide: true, env: {...process.env, PHONEBOARD_TEST_PROFILE:profile, PHONEBOX_TEST_PROFILE:profile},
     stdio:['pipe','pipe','inherit'],
   });
   const output = createInterface({input:child.stdout});
@@ -57,7 +57,7 @@ async function admin(path,body,expected=200){
   assert.equal(res.status,expected,path+' '+res.status+' '+text);
   return expected===200 ? JSON.parse(text):null;
 }
-async function mobile(path,body,expected=200,protocol='9'){
+async function mobile(path,body,expected=200,protocol='10'){
   const protocolHeader = Number(protocol) < 8 ? 'x-phonebox-protocol' : 'x-phoneboard-protocol';
   return new Promise((resolve,reject)=>{
     // The only non-pinned request probes our own loopback listener, without credentials.
@@ -192,10 +192,10 @@ async function resources(){
   assert.deepEqual((await readdir(join(dir,'resources'))).sort(),deleted.resources.map(r=>r.id).sort());
   console.log('PASS: replacement, snapshot restoration and retention until the last reference expires');
 }
-async function upgrade(){
-  await start(process.env.PHONEBOARD_07_EXE);
-  await mobile('/layout',null,403,'8');
-  await mobile('/pair',{name:'0.7 panel',token:credential},202,'8');
+async function prepareUpgrade(binary,protocol){
+  await start(binary);
+  await mobile('/layout',null,403,protocol);
+  await mobile('/pair',{name:'Previous panel',token:credential},202,protocol);
   await admin('approve',{code:(await admin('state')).pending.code});
   const svg='<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>';
   const upload=await fetch(editor+'/api/resources?name=upgrade.svg&revision=0',{
@@ -208,13 +208,17 @@ async function upgrade(){
     {id:'image',kind:'image',x:0,y:0,w:80,h:40,resource,color:'#ffffff',open:[]}
   ]};
   const saved=await admin('library',{...library,widgets:[widget]});
-  await mobile('/layout',null,426,'9');
-  const first=await mobile('/layout',null,200,'8');
+  await mobile('/layout',null,426,'10');
+  const first=await mobile('/layout',null,200,protocol);
   const second=wire(1,cardsFrom(first),[{id:'icon',metric:'widget',label:'Image',color:'#ffffff',bar:false,widget}],
     {orientation:'reverseLandscape'});
   await admin('publish',second);
-  const snapshot=await mobile('/layout',null,200,'8');
+  const snapshot=await mobile('/layout',null,200,protocol);
   const history=await admin('history');
+  return {snapshot,history,first,saved,resource,svg};
+}
+async function upgrade(){
+  const {snapshot,history,first,saved,resource,svg}=await prepareUpgrade(process.env.PHONEBOARD_07_EXE,'8');
   await stop();
   await start();
   delete snapshot.orientation;
@@ -227,22 +231,33 @@ async function upgrade(){
   console.log('PASS: 0.7 EXE upgrade preserves pairing, libraries, orientations and publication history');
 }
 async function screenUpgrade(){
+  assert.ok(process.env.PHONEBOARD_08_EXE,'Set PHONEBOARD_08_EXE to the original 0.8 agent');
   const {chromium}=await import('node:module').then(m=>m.createRequire(import.meta.url)('playwright-core'));
   const browser=await chromium.launch({channel:'chrome',headless:true});
   try {
-    await start(process.env.PHONEBOARD_08_EXE);
-    await admin('publish',{...(await admin('state')).layout,orientation:'reverseLandscape'});
+    const {snapshot,history,saved,resource,svg}=await prepareUpgrade(process.env.PHONEBOARD_08_EXE,'9');
     const page=await browser.newPage();
     page.setDefaultTimeout(6000);
     await page.goto(editor+'/#'+token);
     await page.getByLabel('Поворот телефона').selectOption('reversePortrait');
+    await page.getByRole('button',{name:'Вертикальный',exact:true}).click();
     await page.locator('.inspector input[type=text]').first().fill('Черновик 0.8');
     await page.getByText(/^Сохранён в/).waitFor();
+    await page.getByRole('button',{name:'Виджеты',exact:true}).click();
+    await page.getByRole('button',{name:'+ Создать виджет',exact:true}).click();
+    await page.getByLabel('Название виджета').fill('Не закончен');
     await page.close();
-    const history=await admin('history');
     await stop();
     await start();
     const settings=(await admin('state')).panelSettings;
+    await mobile('/layout',null,426,'9');
+    assert.equal((await admin('state')).upgradeRequired,true);
+    await admin('publish',snapshot,426);
+    delete snapshot.orientation;
+    assert.deepEqual(await mobile('/layout'),snapshot);
+    assert.deepEqual(await admin('library'),saved);
+    assert.equal((await mobile('/resources/'+resource)).toString(),svg);
+    assert.equal((await admin('state')).upgradeRequired,false);
     assert.equal(settings.values.orientation,'reversePortrait');
     assert.equal(settings.publishedRotation,'reverseLandscape');
     assert.deepEqual(await admin('history'),history);
@@ -250,17 +265,27 @@ async function screenUpgrade(){
     const current=await browser.newPage();
     current.setDefaultTimeout(6000);
     await current.goto(editor+'/#'+token);
+    assert.equal(await current.getByLabel('Название виджета').inputValue(),'Не закончен');
+    const click=name=>current.getByRole('button',{name,exact:true}).click();
+    await click('← Назад');
+    await click('Отбросить');
+    await click('Закрыть');
     await current.waitForFunction(()=>[...document.querySelectorAll('.inspector input')].some(i=>i.value==='Черновик 0.8'));
-    await current.getByRole('button',{name:'Телефон',exact:true}).click();
-    await current.getByRole('button',{name:'Экран',exact:true}).click();
+    await click('Телефон');
+    await click('Экран');
     await current.getByRole('button',{name:/Взять поворот публикации/}).click();
     await until(async()=> (await admin('state')).panelSettings.values.orientation==='reverseLandscape');
+    await click('Закрыть');
+    await click('История');
+    await current.getByRole('button',{name:'В черновик',exact:true}).nth(1).click();
+    await current.getByRole('dialog').waitFor({state:'hidden'});
+    await current.getByText(/^Сохранён в/).waitFor();
     await current.close();
     await stop();
     await start();
     assert.equal((await admin('state')).panelSettings.values.orientation,'reverseLandscape');
     assert.deepEqual(await admin('history'),history);
-    console.log('PASS: 0.8 draft rotation wins once, published direction available, draft intact');
+    console.log('PASS: 0.8 pairing, protocol gate, both drafts, resources and rotation across history restore');
   } finally { await browser.close(); }
 }
 async function delivery(){
@@ -272,7 +297,7 @@ async function delivery(){
   const samples=[];
   async function connect(){
     socket=new WebSocket(endpoint.replace('https:', 'wss:')+'/events',{
-      headers:{...auth(credential),'X-PhoneBoard-Protocol':'9','X-PhoneBoard-Live':'1'},ca:leaf.pem
+      headers:{...auth(credential),'X-PhoneBoard-Protocol':'10','X-PhoneBoard-Live':'1'},ca:leaf.pem
     });
     socket.on('message',data=>samples.push(JSON.parse(data)));
     await once(socket,'open');
@@ -289,14 +314,27 @@ async function delivery(){
   await until(async()=> (await state()).applied===1);
   if (process.argv.includes('--acceptance')) {
     const {default:check}=await import('./acceptance.cjs');
-    await check({url:()=>editor+'/#'+token, samples, send, admin, mobile, until, connect, disconnect,
-      replacePhone:async()=>{
-        credential=randomBytes(32).toString('hex');
-        await mobile('/pair',{name:'Second phone',token:credential},202);
-        await admin('approve',{code:(await admin('state')).pending.code});
-        await connect();
-      },
-      restart:async()=>{ await stop(); await start(); }});
+    const receiver=await mkdtemp(join(tmpdir(),'phoneboard-smoke-'));
+    async function switchPC(){
+      await stop();
+      leaf=undefined;
+      await start(executable,receiver);
+      await mobile('/layout',null,403);
+    }
+    async function replacePhone(){
+      credential=randomBytes(32).toString('hex');
+      await mobile('/pair',{name:'Second phone',token:credential},202);
+      await admin('approve',{code:(await admin('state')).pending.code});
+      await connect();
+    }
+    try {
+      await check({url:()=>editor+'/#'+token, samples, send, admin, mobile, until, connect, disconnect,
+        replacePhone,switchPC,restart:async()=>{ await stop(); await start(); }});
+    } finally {
+      socket?.terminate();
+      await stop();
+      await cleanProfile(receiver);
+    }
     return;
   }
   if (process.argv.includes('--live')) {
@@ -549,7 +587,7 @@ async function delivery(){
     const {default:check}=await import('./delivery.cjs');
     await check(editor+'/#'+token,send,()=>mobile('/layout'),async()=>{
       await disconnect();
-      await mobile('/layout',null,426,'8');
+      await mobile('/layout',null,426,'9');
     });
     assert.equal((await admin('history')).length,6);
     assert.equal((await admin('state')).upgradeRequired,true);
@@ -636,14 +674,14 @@ async function smoke(){
   // A paired but disconnected panel pauses sampling, not the editor's PC clock.
   await until(async()=>!(await admin('state')).connected);
   assert.match((await admin('state')).metrics?.values['pc.clock:time']?.value,/^\d\d:\d\d:\d\d$/);
-  for (const old of ['6','7','8']) {
+  for (const old of ['6','7','8','9']) {
     await mobile('/layout',null,426,old);
     assert.equal((await admin('state')).upgradeRequired,true);
     await admin('publish',wire(1,[{...cards[0],metric:'gpu'}]),426);
     assert.deepEqual((await admin('state')).layout,layout);
   }
   const oldSocket=new WebSocket(endpoint.replace('https:', 'wss:')+'/events',{
-    headers:{...auth(credential),'X-PhoneBoard-Protocol':'7'},ca:leaf.pem
+    headers:{...auth(credential),'X-PhoneBoard-Protocol':'9'},ca:leaf.pem
   });
   const [,failure]=await once(oldSocket,'unexpected-response');
   assert.equal(failure.statusCode,426);
@@ -651,7 +689,7 @@ async function smoke(){
   await until(async()=>!(await admin('state')).upgradeRequired,200);
   assert.deepEqual(await mobile('/layout'),layout);
   const samples=[];
-  socket=new WebSocket(endpoint.replace("https:", "wss:")+"/events",{headers:{...auth(credential),'X-PhoneBoard-Protocol':'9'},ca:leaf.pem});
+  socket=new WebSocket(endpoint.replace("https:", "wss:")+"/events",{headers:{...auth(credential),'X-PhoneBoard-Protocol':'10'},ca:leaf.pem});
   socket.on('message',data=>samples.push(JSON.parse(data)));
   socket.on('error',e=>{throw e});
   await until(()=>samples.some(s=>s.type==='layout' && s.version===1));
@@ -677,11 +715,11 @@ async function smoke(){
   assert.equal((await mobile('/layout')).orientation,undefined);
   await mobile('/layout',null,426,'5');
   socket=new WebSocket(endpoint.replace('https:', 'wss:')+'/events',{
-    headers:{...auth(credential),'X-PhoneBoard-Protocol':'9'},ca:leaf.pem
+    headers:{...auth(credential),'X-PhoneBoard-Protocol':'10'},ca:leaf.pem
   });
   socket.on('message',data=>samples.push(JSON.parse(data)));
   await once(socket,'open');
-  await until(async()=> (await admin('state')).panelProtocol===9);
+  await until(async()=> (await admin('state')).panelProtocol===10);
   await admin('publish',wire(2,[{...cards[0],metric:'process.watch',process:'../file.exe'}]),400);
   const mediaCards=initial.catalog.filter(item=>item.group==='Media').map(({id:metric,label,color,bar},i)=>({id:'m'+i,metric,label,color,bar}));
   let version=2;
@@ -791,10 +829,10 @@ async function smoke(){
   const v2Closed=once(socket,'close');
   socket.close();await v2Closed;
   const frames=[];
-  socket=new WebSocket(endpoint.replace("https:", "wss:")+"/events",{headers:{...auth(credential),'X-PhoneBoard-Protocol':'9'},ca:leaf.pem});
+  socket=new WebSocket(endpoint.replace("https:", "wss:")+"/events",{headers:{...auth(credential),'X-PhoneBoard-Protocol':'10'},ca:leaf.pem});
   socket.on('message',(data,binary)=>binary?frames.push(data):samples.push(JSON.parse(data)));
   await once(socket,'open');
-  await until(async()=> (await admin('state')).panelProtocol===9);
+  await until(async()=> (await admin('state')).panelProtocol===10);
   const command={type:'command',action:'pause',target:'nonexistent-session'};
   socket.send(JSON.stringify({...command,id:1,version}));
   await until(()=>samples.some(s=>s.type==='ack'&&s.id===1&&!s.ok));
@@ -858,7 +896,7 @@ async function smoke(){
   const openPageEvents=[];
   const subscribe=(visible,cards=visible?charts.map(c=>c.id):[],revision=version)=>
     report(revision,visible,cards);
-  async function openPanel(protocol=9){
+  async function openPanel(protocol=10){
     socket=new WebSocket(endpoint.replace('https:', 'wss:')+'/events',{headers:{...auth(credential),'X-PhoneBoard-Protocol':String(protocol)},ca:leaf.pem});
     socket.on('message',data=>{
       const event=JSON.parse(data);
@@ -1049,7 +1087,7 @@ async function smoke(){
   points.length=0;
   subscribe(true,[last.dashboards.landscape.pages.at(-1).cards.at(-1).id]);
   await until(()=>points.at(-1)?.['ram.used']?.value>0);
-  console.log('PASS: v9 pages, page subscriptions, protocol gate, maximum layout and disconnected publication survive restart');
+  console.log('PASS: v10 pages, page subscriptions, protocol gate, maximum layout and disconnected publication survive restart');
 
   const discordCard={id:'voice',metric:'discord.voice',label:'Голос',bar:false,color:'#a9a3fa',parts:['controls','channel']};
   const voiceLayout=card=>{
@@ -1069,7 +1107,7 @@ async function smoke(){
   version++;
   await mobile('/layout',null,426,'6');
   const publishedVoice={...withDiscord,version};
-  assert.deepEqual(await mobile('/layout',null,200,'9'),publishedVoice);
+  assert.deepEqual(await mobile('/layout'),publishedVoice);
   subscribe(true,[charts[0].id]);
   const screen7=await reportScreen('portrait');
   await openPage('call','portrait',screen7.panelSession);
@@ -1095,7 +1133,7 @@ async function smoke(){
   subscribe(false);
   socket.send(JSON.stringify({...action,id:3}));
   await until(()=>discordFrames.some(f=>f.type==='ack' && f.id===3 && !f.ok));
-  console.log('PASS: v9 Discord on a second page, visibility, page changes, command rejection and protocol gate');
+  console.log('PASS: v10 Discord on a second page, visibility, page changes, command rejection and protocol gate');
   const voiceClosed=once(socket,'close');socket.close();await voiceClosed;
   await stop();
 

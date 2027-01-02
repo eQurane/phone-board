@@ -30,7 +30,7 @@ test('Discord section edits stay on their page and survive publication and undo'
   const portraitOnly = { version: sent.version, dashboards: {
     portrait: sent.dashboards.portrait, landscape: { pages: [page('wide', [])] },
   } };
-  assert.equal(panelProtocol, 9);
+  assert.equal(panelProtocol, 10);
   assert.equal(hasDiscordCards(portraitOnly), true);
   assert.equal(hasDiscordCards(portraitOnly, 'portrait'), true);
   assert.equal(hasDiscordCards(portraitOnly, 'landscape'), false);

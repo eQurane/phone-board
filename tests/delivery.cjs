@@ -48,7 +48,7 @@ module.exports = async function checkDelivery(url, send, published, connectOldPa
       details.getByRole('button',{name:'Повторить'}).click(),
     ]);
     assert.equal(checked.status(),426);
-    await page.getByText('Обновите APK Phone Board до версии 0.8',{exact:true}).waitFor();
+    await page.getByText('Обновите APK Phone Board до версии 0.9',{exact:true}).waitFor();
     assert.equal(await page.getByRole('button',{name:'Применить',exact:true}).isDisabled(),true);
     console.log('PASS: delayed publication response, progress, retry and independent draft');
   } finally { await browser.close(); }

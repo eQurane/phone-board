@@ -477,7 +477,7 @@ function Editor() {
           setNotice({ error: true, text: 'Не удалось закрыть уведомление. Попробуйте ещё раз.' }))}>Понятно</button>
       </div>}
       {upgradeRequired && <div className="notice pairing-notice" role="status">
-        <Icon name="phone" size={17} />Обновите Phone Board на телефоне до 0.8, чтобы опубликовать этот макет.
+        <Icon name="phone" size={17} />Обновите Phone Board на телефоне до 0.9, чтобы опубликовать этот макет.
       </div>}
       {conflict && <div className="notice error-notice" role="alert">
         <Icon name="alert" size={17} />

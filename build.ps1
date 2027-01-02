@@ -42,7 +42,7 @@ if (!$SkipTests) {
     node tests/smoke.mjs --delivery
     node tests/smoke.mjs --live
 }
-$out = 'out\0.8'
+$out = 'out\0.9'
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 Copy-Item -LiteralPath $env:PHONEBOARD_EXE -Destination "$out\PhoneBoard.exe"
 Copy-Item -LiteralPath android\app\build\outputs\apk\board\debug\app-board-debug.apk -Destination "$out\PhoneBoard-debug.apk"

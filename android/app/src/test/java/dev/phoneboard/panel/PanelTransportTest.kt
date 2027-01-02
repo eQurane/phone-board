@@ -103,7 +103,7 @@ class PanelTransportTest {
                 return published
             }
             subscribeToLayout(1L)
-            assertEquals(9, admin("state").getInt("panelProtocol"))
+            assertEquals(10, admin("state").getInt("panelProtocol"))
             val metrics = next("metrics").getJSONObject("metrics")
             assertTrue(metrics.getDouble("cpu") in 0.0..100.0)
             assertTrue(metrics.getLong("totalMiB") > 0)

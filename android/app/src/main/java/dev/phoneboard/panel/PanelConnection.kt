@@ -276,7 +276,7 @@ internal class PanelConnection(private val store: PanelStore, private val listen
                     when {
                         response?.code == 426 -> {
                             closeEvents()
-                            show(PanelStatus.Offline("Обновите агент Phone Board на ПК до 0.8."))
+                            show(PanelStatus.Offline("Обновите агент Phone Board на ПК до 0.9."))
                         }
                         response?.code == 401 || response?.code == 403 -> {
                             requireReset("Компьютер отозвал доступ. Подключите телефон заново.")

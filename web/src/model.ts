@@ -181,7 +181,7 @@ export type PanelUpdate =
 
 export const cardLimit = 12;
 export const pageLimit = 32;
-export const panelProtocol = 9;
+export const panelProtocol = 10;
 
 export function usesDiscord(card: Card) {
   return isDiscordMetric(card.metric) || !!card.widget?.layers.some(l =>

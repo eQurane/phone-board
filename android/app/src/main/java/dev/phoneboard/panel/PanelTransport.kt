@@ -26,7 +26,7 @@ private const val HOST = "127.0.0.1"
 private const val PORT = 43821
 private const val PROTOCOL_HEADER = "X-PhoneBoard-Protocol"
 private const val LEGACY_PROTOCOL_HEADER = "X-PhoneBox-Protocol"
-private const val PANEL_PROTOCOL = 9
+private const val PANEL_PROTOCOL = 10
 internal const val MAX_LAYOUT_BYTES = 1_048_576L
 
 internal class Pairing(val token: String, val leaf: ByteArray) {

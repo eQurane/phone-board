@@ -1,10 +1,10 @@
-// Phone Board 0.8. Drive the real editor and packaged panel in one paired session.
+// Phone Board 0.9. Follow a publication from the first pairing to a second PC.
 const { chromium } = require('playwright-core');
 const assert = require('node:assert/strict');
 const { pathToFileURL } = require('node:url');
 const { join } = require('node:path');
 
-module.exports = async function check({url, samples, send, admin, mobile, until, connect, disconnect, restart, replacePhone}) {
+module.exports = async function check({url, samples, send, admin, mobile, until, connect, disconnect, restart, replacePhone, switchPC}) {
   const app = process.env.PHONEBOARD_TEST_MIXER;
   if (app) assert.match(app,/^phoneboard-[a-f0-9]+\.exe$/i);
   const widget = {id:'sound',name:'Регулятор',width:240,height:120,layers:[
@@ -299,7 +299,67 @@ module.exports = async function check({url, samples, send, admin, mobile, until,
     console.log('PASS: Android behavior consent, offline recovery and replacement phone');
     assert.deepEqual(await mobile('/layout'),published);
     assert.equal((await admin('history')).length,3);
-    assert.deepEqual(errors,[]);
     console.log('PASS: pin restored, publication delivered after reconnect, next draft survived restart');
+
+    const settings=(await admin('state')).panelSettings.values;
+    await disconnect();
+    await click('Хранилище');
+    await click('Удалить все данные с ПК');
+    const [backup]=await Promise.all([editor.waitForEvent('download'),click('Экспортировать конфигурацию')]);
+    assert.match(backup.suggestedFilename(),/\.phoneboard$/);
+    const file=await backup.path();
+    await click('Отмена');
+    await editor.goto('about:blank');
+    await switchPC();
+    await editor.goto(url());
+    const before=await admin('state');
+    await click('Пакеты');
+    await editor.getByLabel('Открыть пакет').setInputFiles(file);
+    await click('Импортировать');
+    await editor.getByRole('dialog').waitFor({state:'hidden'});
+    const imported=await admin('state');
+    assert.equal(imported.paired,false);
+    assert.deepEqual(imported.layout,before.layout);
+    assert.deepEqual(imported.panelSettings.values,settings);
+    assert.equal(imported.behavior.pin,true);
+    assert.deepEqual(imported.behavior.previous,[]);
+    await mobile('/layout',null,403);
+
+    await panel.reload();
+    samples.length=0;
+    await replacePhone();
+    send({...report,device:'cccccccccccccccccccccccccccccccc'});
+    await until(()=>samples.some(m=>m.type==='panelSettings'));
+    const screen=samples.find(m=>m.type==='panelSettings');
+    assert.deepEqual(screen.values,settings);
+    send({type:'panelSettingsResult',revision:screen.revision});
+    await until(async()=> (await admin('state')).behavior.available);
+    assert.ok(!samples.some(m=>m.type==='behavior'),'import must not grant Android consent');
+    assert.deepEqual(await present(m=>m.version===1),before.layout);
+    await synced(1);
+    await click('Live Preview');
+    const preview=await present(live);
+    assert.deepEqual(overviewCard(preview).widget.layers,overviewCard(published).widget.layers);
+    await button(panel,'Звук').click();
+    await panel.getByText('Опубликованный микшер',{exact:true}).waitFor();
+    await panel.locator('text[fill="#ff9900"]').waitFor();
+    assert.deepEqual(await mobile('/layout'),before.layout);
+    assert.equal((await admin('history')).length,1);
+    await click('Применить');
+    const applied=await present(m=>!m.live && m.version===2);
+    await synced(2);
+    assert.deepEqual(applied.dashboards.landscape,published.dashboards.landscape);
+    assert.deepEqual(applied.dashboards.portrait,preview.dashboards.portrait);
+    assert.equal((await admin('history')).length,2);
+    await click('Телефон');
+    await click('Хранилище');
+    await click('Очистить кеш и журналы');
+    await editor.getByText('Кеш и журналы очищены.').waitFor();
+    assert.deepEqual(await mobile('/layout'),applied);
+    await click('Удалить все данные с ПК');
+    await click('Подтвердить удаление с ПК');
+    await editor.getByText(/Данные Phone Board удалены/).waitFor();
+    assert.deepEqual(errors,[]);
+    console.log('PASS: export before removal, new PC pairing, Live Preview, publication and cleanup');
   } finally { await browser.close(); }
 };
