@@ -58,10 +58,17 @@ async fn fetch() -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+pub(crate) fn checksum(path: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    std::io::copy(&mut fs::File::open(path)?, &mut hash)?;
+    Ok(hex::encode(hash.finalize()))
+}
+
 fn unpack(bytes: &[u8], folder: &Path) -> Result<()> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
     let mut remaining = 192 * MIB;
-    let mut installed = Vec::new();
+    let mut installed = std::collections::BTreeMap::new();
     for i in 0..archive.len() {
         let entry = archive.by_index(i)?;
         if entry.is_dir() {
@@ -77,11 +84,12 @@ fn unpack(bytes: &[u8], folder: &Path) -> Result<()> {
         ensure!(!entry.is_symlink() && entry.size() <= remaining);
         let path = folder.join(relative);
         fs::create_dir_all(path.parent().unwrap())?;
-        let mut file = fs::File::create_new(path)?;
+        let mut file = fs::File::create_new(&path)?;
         let written = std::io::copy(&mut entry.take(remaining + 1), &mut file)?;
         ensure!(written <= remaining);
         remaining -= written;
-        installed.push(relative.to_owned());
+        drop(file);
+        installed.insert(relative.to_owned(), checksum(&path)?);
     }
     serde_json::to_writer(
         fs::File::create_new(folder.join(super::TOOLS_LIST))?,

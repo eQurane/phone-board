@@ -3,6 +3,7 @@ const fs = require('node:fs/promises');
 const {join} = require('node:path');
 const {chromium} = require('playwright-core');
 const {editorProfile} = require('./test-profile.cjs');
+const digest = bytes => require('node:crypto').createHash('sha256').update(bytes).digest('hex');
 
 async function check(browser, action) {
   const profile = await editorProfile();
@@ -119,7 +120,7 @@ async function erase({page,path,click,see,restart,profile}) {
   try {
     for(const file of foreign) await fs.writeFile(path(file),'keep');
     await fs.writeFile(adb,'downloaded');
-    await fs.writeFile(list,JSON.stringify(['adb.exe']));
+    await fs.writeFile(list,JSON.stringify({'adb.exe':digest('downloaded')}));
     await fs.writeFile(resource,'asset');
     await fs.writeFile(log,'locked');
     await click('Хранилище');
@@ -150,11 +151,71 @@ async function erase({page,path,click,see,restart,profile}) {
   }
 }
 
+async function replacedTools({page,path,click,profile,restart}) {
+  const tools=path('platform-tools');
+  const adb=join(tools,'adb.exe');
+  const list=join(tools,'.phoneboard-files.json');
+  await fs.mkdir(tools);
+  try {
+    await fs.writeFile(adb,'replacement');
+    await fs.writeFile(list,JSON.stringify({'adb.exe':digest('downloaded')}));
+    for(const reason of ['изменён','списка']) {
+      await click('Хранилище');
+      await click('Удалить все данные с ПК');
+      await click('Подтвердить удаление с ПК');
+      await page.getByRole('alert').filter({hasText:tools}).filter({hasText:reason}).waitFor();
+      await profile.stop();
+      assert.equal(await fs.readFile(adb,'utf8'),'replacement');
+      if(reason==='изменён') {
+        await fs.unlink(list);
+        await restart();
+      }
+    }
+  } finally {
+    for(const file of [adb,list]) await fs.unlink(file).catch(()=>{});
+    await fs.rmdir(tools);
+  }
+}
+
+async function retryTools({page,path,click,profile,restart,see}) {
+  const tools=path('platform-tools');
+  const list=join(tools,'.phoneboard-files.json');
+  const adb=join(tools,'adb.exe');
+  const junction=join(tools,'linked');
+  await fs.mkdir(tools);
+  try {
+    await fs.writeFile(adb,'downloaded');
+    await fs.writeFile(list,JSON.stringify({'adb.exe':digest('downloaded')}));
+    await fs.mkdir(path('resources'),{recursive:true});
+    await fs.symlink(path('resources'),junction,'junction');
+    async function remove() {
+      await click('Хранилище');
+      await click('Удалить все данные с ПК');
+      await click('Подтвердить удаление с ПК');
+    }
+    await remove();
+    await page.getByRole('alert').filter({hasText:junction}).waitFor();
+    await profile.stop();
+    await fs.stat(list);
+    await fs.stat(adb);
+    await fs.unlink(junction);
+    await restart();
+    await remove();
+    await see('Данные Phone Board удалены. Агент завершает работу. Можно закрыть вкладку.');
+    await assert.rejects(fs.stat(tools),{code:'ENOENT'});
+  } finally {
+    for(const file of [junction,adb,list]) await fs.unlink(file).catch(()=>{});
+    await fs.rmdir(tools).catch(()=>{});
+  }
+}
+
 (async()=>{
   const browser = await chromium.launch({channel:'chrome',headless:true});
   try {
+    await check(browser,replacedTools);
     await check(browser,cache);
     await check(browser,reset);
     await check(browser,erase);
+    await check(browser,retryTools);
   } finally { await browser.close(); }
 })().catch(error=>{console.error(error);process.exitCode=1;});

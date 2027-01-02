@@ -11,6 +11,8 @@ struct Report {
     dirs: Vec<(PathBuf, Category)>,
     #[serde(skip)]
     manifest: Option<PathBuf>,
+    #[serde(skip)]
+    incomplete_tools: bool,
     files: Vec<Entry>,
     errors: Vec<String>,
 }
@@ -45,10 +47,14 @@ impl Report {
     }
 
     fn scan(&mut self, root: &Path, path: &Path, category: Category) {
+        let before = self.errors.len();
         if let Err(e) = self.visit(root, path, category) {
             if e.kind() != io::ErrorKind::NotFound {
                 self.error(path, e);
             }
+        }
+        if category == Tools && self.errors.len() != before {
+            self.incomplete_tools = true;
         }
     }
 
@@ -127,11 +133,11 @@ impl Report {
         Ok(())
     }
 
-    fn read(app: &App) -> Self {
+    fn read(app: &App, erase: bool) -> Self {
         let mut result = Self::default();
         let root = app.resources.parent().unwrap();
         result.scan(root, root, Other);
-        result.identify_tools(root);
+        result.identify_tools(root, erase);
         match crate::startup::shortcut_path(app.test_dir.as_deref()) {
             Ok(path) => result.scan(root, &path, Link),
             Err(e) => result.errors.push(format!("Автозагрузка Windows — {e}")),
@@ -141,41 +147,63 @@ impl Report {
 
     // Only match names against files found below the profile. Never use a
     // manifest entry as a deletion path.
-    fn identify_tools(&mut self, root: &Path) {
+    fn identify_tools(&mut self, root: &Path, erase: bool) {
         let folder = root.join("platform-tools");
         let list = folder.join(crate::usb::TOOLS_LIST);
-        let owned = self
+        let has_list = self
             .files
             .iter()
-            .find(|f| f.path == list && f.category == Tools)
-            .and_then(|_| fs::File::open(&list).ok())
+            .any(|f| f.path == list && f.category == Tools);
+        let owned = has_list
+            .then(|| fs::File::open(&list).ok())
+            .flatten()
             .and_then(|file| {
-                serde_json::from_reader::<_, std::collections::HashSet<PathBuf>>(file).ok()
+                serde_json::from_reader::<_, std::collections::BTreeMap<PathBuf, String>>(file).ok()
             });
-        if owned.is_some() {
-            self.manifest = Some(list.clone());
-        } else if self.files.iter().any(|f| f.path == list) {
-            self.error(
-                &list,
-                "Не удалось прочитать список файлов ADB. Инструменты сохранены",
-            );
-        }
-        self.dirs.retain(|(dir, kind)| {
-            *kind != Tools
-                || owned.as_ref().is_some_and(|names| {
-                    names
-                        .iter()
-                        .any(|name| name.starts_with(dir.strip_prefix(&folder).unwrap()))
-                })
-        });
-        for entry in &mut self.files {
-            if entry.category == Tools
-                && !owned.as_ref().is_some_and(|names| {
-                    entry.path == list || names.contains(entry.path.strip_prefix(&folder).unwrap())
-                })
-            {
+        let Some(names) = owned else {
+            if has_list {
+                self.error(
+                    &list,
+                    "Не удалось прочитать список файлов ADB. Инструменты сохранены",
+                );
+            } else if erase && self.files.iter().any(|f| f.category == Tools) {
+                self.error(&folder,"Нет списка файлов агента. Проверьте происхождение ADB и при необходимости удалите его вручную");
+            }
+            for entry in self.files.iter_mut().filter(|f| f.category == Tools) {
                 entry.category = Other;
             }
+            return;
+        };
+        self.dirs.retain(|(dir, kind)| {
+            *kind != Tools
+                || names
+                    .keys()
+                    .any(|name| name.starts_with(dir.strip_prefix(&folder).unwrap()))
+        });
+        for entry in self
+            .files
+            .iter_mut()
+            .filter(|f| f.category == Tools && f.path != list)
+        {
+            let Some(expected) = names.get(entry.path.strip_prefix(&folder).unwrap()) else {
+                entry.category = Other;
+                continue;
+            };
+            if erase {
+                let reason = match crate::usb::tool_checksum(&entry.path) {
+                    Ok(actual) if actual == *expected => continue,
+                    Ok(_) => "файл изменён после загрузки".to_owned(),
+                    Err(e) => e.to_string(),
+                };
+                self.errors.push(format!(
+                    "{} — {reason}. Комплект ADB сохранён",
+                    entry.path.display()
+                ));
+                self.incomplete_tools = true;
+            }
+        }
+        if !self.incomplete_tools {
+            self.manifest = Some(list);
         }
     }
 
@@ -209,7 +237,11 @@ impl Report {
                 Profile | Resources if removed && path != db => {
                     self.remove(&path);
                 }
-                Tools if erase && Some(&path) != self.manifest.as_ref() => {
+                Tools
+                    if erase
+                        && self.manifest.is_some()
+                        && Some(&path) != self.manifest.as_ref() =>
+                {
                     tools_ok &= self.remove(&path);
                 }
                 _ => {}
@@ -233,10 +265,17 @@ impl Report {
             }
         }
     }
+    fn refresh(self, app: &App) -> Reply {
+        let mut current = Self::read(app, false);
+        current.errors.extend(self.errors);
+        current.errors.sort();
+        current.errors.dedup();
+        Ok(Json(json!(current)))
+    }
 }
 
 pub(super) async fn inspect(State(app): State<App>) -> Json<Value> {
-    Json(json!(Report::read(&app)))
+    Json(json!(Report::read(&app, false)))
 }
 
 #[derive(Deserialize)]
@@ -321,9 +360,7 @@ pub(super) async fn apply(State(app): State<App>, Json(action): Json<Action>) ->
                 report.errors.push(e.into());
             }
         }
-        let mut current = Report::read(&app);
-        current.errors.extend(report.errors);
-        return Ok(Json(json!(current)));
+        return report.refresh(&app);
     }
     if matches!(action, Action::Erase { confirmed: false }) {
         return Err(FORBIDDEN);
@@ -332,7 +369,7 @@ pub(super) async fn apply(State(app): State<App>, Json(action): Json<Action>) ->
     let _usb = app
         .usb
         .as_ref()
-        .map(|u| u.idle())
+        .map(|u| u.try_lock_idle())
         .transpose()
         .map_err(|e| (StatusCode::CONFLICT, e))?;
     let memory = if erase {
@@ -354,14 +391,10 @@ pub(super) async fn apply(State(app): State<App>, Json(action): Json<Action>) ->
         app.session.send_modify(|n| *n += 1);
         app.erased.send_replace(true);
     }
-    let mut report = Report::read(&app);
+    let mut report = Report::read(&app, erase);
     if erase {
         remove_shortcut(&app, &mut report);
     }
     report.clean(root, erase);
-    let mut current = Report::read(&app);
-    current.errors.extend(report.errors);
-    current.errors.sort();
-    current.errors.dedup();
-    Ok(Json(json!(current)))
+    report.refresh(&app)
 }

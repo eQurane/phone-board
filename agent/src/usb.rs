@@ -44,6 +44,7 @@ impl Settings {
 mod apk;
 pub mod power;
 mod tools;
+pub(crate) use tools::checksum as tool_checksum;
 
 pub struct Service {
     dir: PathBuf,
@@ -53,7 +54,7 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn idle(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, &'static str> {
+    pub fn try_lock_idle(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, &'static str> {
         self.busy.try_lock().map_err(|_| "Дождитесь окончания операции USB.")
     }
 
