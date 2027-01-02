@@ -36,6 +36,8 @@ use tokio::sync::{watch, Mutex};
 
 type App = Arc<Agent>;
 struct Agent {
+    stop_usb: watch::Sender<bool>,
+    erased: watch::Sender<bool>,
     headless: bool,
     test_dir: Option<PathBuf>,
     usb: Option<usb::Service>,
@@ -191,6 +193,8 @@ async fn run(headless: bool) -> Result<()> {
     let (discord, changes) = discord::Integration::new(&p.db);
     let (wake, alarms) = std::sync::mpsc::sync_channel(1);
     let app = Arc::new(Agent {
+        stop_usb: watch::channel(false).0,
+        erased: watch::channel(false).0,
         headless,
         test_dir,
         usb: (!manual).then(|| usb::Service::new(dir.clone())),
@@ -251,7 +255,10 @@ async fn run(headless: bool) -> Result<()> {
     }
     let mobile = axum_server::from_tcp_rustls(phone, tls)?
         .serve(api::phone(app.clone()).into_make_service());
-    let local = axum::serve(editor, api::editor(app.clone()));
+    let mut erased = app.erased.subscribe();
+    let local = axum::serve(editor, api::editor(app.clone())).with_graceful_shutdown(async move {
+        let _ = erased.changed().await;
+    });
     let monitoring = {
         let app = app.clone();
         let stop = quit.clone();
@@ -267,7 +274,7 @@ async fn run(headless: bool) -> Result<()> {
             .spawn(move || controller::run(app, requests, stop))?
     };
     let usb = if !manual {
-        Some(tokio::spawn(usb::run(app.clone(), quit.clone())))
+        Some(tokio::spawn(usb::run(app.clone(), app.stop_usb.subscribe())))
     } else {
         None
     };
@@ -297,6 +304,7 @@ async fn run(headless: bool) -> Result<()> {
         _=tokio::signal::ctrl_c()=>{}
     }
     stop.send_replace(true);
+    app.stop_usb.send_replace(true);
     let _ = discord_worker.await;
     let _ = app.wake.try_send(());
     app.session.send_modify(|n| *n += 1);

@@ -152,6 +152,14 @@ function validateLayout(layout:Layout) {
   if (problem) throw Error(problem);
 }
 
+export async function downloadPackage(client:ReturnType<typeof agentClient>,selection:PackageSelection,name:string) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(await client.exportPackage(selection));
+  link.download = name+'.phoneboard';
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+}
+
 export function Packages({client,busy,setBusy,onClose,current,pages,view,onImport}:{
   current:Draft; pages:PageSelection; view:ViewOrientation; onImport:(draft:Workspace)=>void;
   client:ReturnType<typeof agentClient>; busy:boolean; setBusy:(busy:boolean)=>void; onClose:()=>void;
@@ -180,13 +188,7 @@ export function Packages({client,busy,setBusy,onClose,current,pages,view,onImpor
     finally { setBusy(false); }
   }
   function download(selection:PackageSelection,name:string) {
-    void run(async()=>{
-      const link = document.createElement('a');
-      link.href = URL.createObjectURL(await client.exportPackage(selection));
-      link.download = name+'.phoneboard';
-      link.click();
-      setTimeout(()=>URL.revokeObjectURL(link.href),30000);
-    });
+    void run(()=>downloadPackage(client,selection,name));
   }
   return <dialog ref={dialog} className="widget-dialog publications packages" aria-label="Пакеты"
     onCancel={event=>busy ? event.preventDefault() : onClose()}>

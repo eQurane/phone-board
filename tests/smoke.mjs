@@ -176,6 +176,8 @@ async function resources(){
   const changed=await publish(updated.widgets);
   await mobile('/resources/'+font.id,null,404);
   const deleted=await admin('library',{...updated,widgets:[]});
+  await admin('storage',{action:'erase',confirmed:false},403);
+  assert.deepEqual((await admin('storage',{action:'clear'})).errors,[]);
   const old=await admin('history/'+original);
   assert.deepEqual(cardsFrom(old)[0].widget,widgets[0]);
   assert.deepEqual(await admin('library'),deleted);

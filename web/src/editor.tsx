@@ -22,6 +22,7 @@ import { Icon, metricIcon } from './icons';
 import { MonitoringDialog } from './monitoring-dialog';
 import { WidgetLibrary, Publications } from './widget-library';
 import { Packages } from './packages';
+import { Storage } from './storage';
 import { WidgetContext } from './widget-controls';
 import { CardParameters } from './widget-fields';
 import { planWidgetSave, replaceResource, widgetCard } from './widgets';
@@ -944,6 +945,7 @@ function ScreenSettings({saved, online}: {saved: SavedScreen; online: boolean}) 
 
 const phoneSections = [
   ['connection', 'Подключение'], ['screen', 'Экран'], ['behavior', 'Поведение панели'], ['app', 'Приложение'], ['windows', 'Windows'],
+  ['storage','Хранилище'],
 ] as const;
 
 function remainingChanges(phone?: PhoneStatus | null) {
@@ -1044,7 +1046,10 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
         <button key={id} type="button" className="button" disabled={busy} aria-pressed={section === id}
           onClick={() => { setSection(id); setMessage(''); }}>{name}</button>)}
     </div>
-    {section === 'screen' ? agent?.panelSettings && <ScreenSettings saved={agent.panelSettings} online={online} />
+    {section === 'storage' ? <Storage client={client} busy={busy} perform={perform}>
+      <PhoneRecovery behavior={behavior} busy={busy} restore={action=>changeBehavior(action,false,true)}/>
+    </Storage>
+    : section === 'screen' ? agent?.panelSettings && <ScreenSettings saved={agent.panelSettings} online={online} />
     : section === 'windows' ? windows && <>
       {([
         ['autostart','Запускать при входе в Windows'],
@@ -1150,7 +1155,7 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
       <button className="button dialog-action" disabled={busy} onClick={() => setManual(true)}>Не сейчас</button>
     </>)}
     </>}
-    {(section==='connection' || section==='behavior') && behavior?.previous.map(({label,actual})=>
+    {(section==='connection' || section==='behavior' || section==='storage') && behavior?.previous.map(({label,actual})=>
       <p key={label}>Прежний телефон {label}. По последней проверке осталось восстановить — {remainingChanges(actual)}.
         Верните параметры вручную или снова привяжите этот телефон.</p>)}
     {message && <p className="dialog-message" role="status">{message}</p>}

@@ -61,6 +61,7 @@ async fn fetch() -> Result<Vec<u8>> {
 fn unpack(bytes: &[u8], folder: &Path) -> Result<()> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
     let mut remaining = 192 * MIB;
+    let mut installed = Vec::new();
     for i in 0..archive.len() {
         let entry = archive.by_index(i)?;
         if entry.is_dir() {
@@ -80,7 +81,12 @@ fn unpack(bytes: &[u8], folder: &Path) -> Result<()> {
         let written = std::io::copy(&mut entry.take(remaining + 1), &mut file)?;
         ensure!(written <= remaining);
         remaining -= written;
+        installed.push(relative.to_owned());
     }
+    serde_json::to_writer(
+        fs::File::create_new(folder.join(super::TOOLS_LIST))?,
+        &installed,
+    )?;
     Ok(())
 }
 

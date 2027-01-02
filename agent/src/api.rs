@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
 mod packages;
+mod storage;
 static EDITOR: Dir = include_dir!("$CARGO_MANIFEST_DIR/../web/dist/editor");
 
 type Error = (StatusCode, &'static str);
@@ -53,6 +54,7 @@ pub struct Pending {
 pub fn editor(app: App) -> Router {
     let private = Router::new()
         .route("/api/state", get(state))
+        .route("/api/storage", get(storage::inspect).post(storage::apply))
         .route("/api/packages/export", post(packages::export))
         .route("/api/packages/check", post(packages::check).layer(DefaultBodyLimit::max(packages::LIMIT)))
         .route("/api/packages/import", post(packages::import).layer(DefaultBodyLimit::max(2 * packages::LIMIT)))
@@ -125,6 +127,7 @@ fn phone_hash(headers: &HeaderMap) -> Result<String, Error> {
     Ok(hex::encode(Sha256::digest(token.as_bytes())))
 }
 async fn editor_auth(State(app): State<App>, req: Request, next: Next) -> Result<Response, Error> {
+    if *app.erased.borrow() { return Err(FORBIDDEN); }
     let headers = req.headers();
     if headers.get(header::HOST).and_then(|v| v.to_str().ok()) != Some(app.host.as_str())
         || headers

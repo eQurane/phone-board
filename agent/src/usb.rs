@@ -10,6 +10,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 const PORT: &str = "tcp:43821";
+pub const TOOLS_LIST: &str = ".phoneboard-files.json";
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -52,6 +53,10 @@ pub struct Service {
 }
 
 impl Service {
+    pub fn idle(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, &'static str> {
+        self.busy.try_lock().map_err(|_| "Дождитесь окончания операции USB.")
+    }
+
     pub fn new(dir: PathBuf) -> Self {
         Self {
             dir,

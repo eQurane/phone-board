@@ -271,6 +271,11 @@ module.exports = async function check({url, samples, send, admin, mobile, until,
     await editor.getByText('Приложение закреплено',{exact:true}).waitFor();
     const firstSession=(await admin('state')).panelSession;
     await disconnect();
+    await click('Хранилище');
+    await click('Удалить все данные с ПК');
+    await editor.getByText(/Осталось восстановить.*закрепление/).waitFor();
+    await click('Отмена');
+    assert.ok((await admin('state')).paired);
     await click('Подключение');
     await click('Отвязать телефон');
     await editor.getByText(/Осталось восстановить.*закрепление/).waitFor();
@@ -283,7 +288,7 @@ module.exports = async function check({url, samples, send, admin, mobile, until,
     await replacePhone();
     send({...report,device:'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'});
     await click('Поведение панели');
-    await editor.getByText(/Телефон сменился/).waitFor();
+    await editor.getByText(/Пересмотрите сохранённые настройки/).waitFor();
     await editor.getByText(/Прежний телефон.*закрепление приложения/).waitFor();
     assert.equal(await pin.isChecked(),true);
     await editor.getByText('Приложение не закреплено',{exact:true}).waitFor();

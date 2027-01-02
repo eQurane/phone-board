@@ -59,12 +59,16 @@ pub fn shortcut(test_dir: Option<&Path>, enabled: bool) -> Result<()> {
     }
 }
 
-unsafe fn update_link(test_dir: Option<&Path>, enabled: bool) -> Result<()> {
+pub fn shortcut_path(test_dir: Option<&Path>) -> Result<PathBuf> {
     let folder = match test_dir {
         Some(dir) => dir.to_owned(),
         None => startup_dir()?,
     };
-    let path = folder.join("Phone Board.lnk");
+    Ok(folder.join("Phone Board.lnk"))
+}
+
+unsafe fn update_link(test_dir: Option<&Path>, enabled: bool) -> Result<()> {
+    let path = shortcut_path(test_dir)?;
     let name = HSTRING::from(path.as_path());
     let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
     let file: IPersistFile = link.cast()?;

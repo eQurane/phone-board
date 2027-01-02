@@ -221,6 +221,8 @@ async function check() {
     await page.close();
     for (const id of [old,fresh]) await api('resources/remove',{id,revision:(await api('library')).revision});
     for (let i=0;i<10;i++) ({version} = await api('publish',{...original,version}));
+    assert.deepEqual((await api('storage',{action:'clear'})).errors,[]);
+    assert.deepEqual((await api('storage',{action:'reset'})).errors,[]);
     await stop();
     url = await start();
     page = await open();

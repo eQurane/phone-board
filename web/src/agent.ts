@@ -59,6 +59,8 @@ export function agentClient(token: string) {
   }
 
   return {
+    storage: (action?:'open'|'clear'|'reset'|'erase') => action
+      ? post('storage',{action,confirmed:action==='erase'}) : request('storage'),
     exportPackage: async (selection: PackageSelection) => (await fetchResponse('packages/export',
       {method:'POST',body:JSON.stringify(selection)})).blob(),
     checkPackage: (body: File):Promise<CheckedPackage> => request('packages/check',{method:'POST',body}),
