@@ -1,4 +1,4 @@
-use super::{widgets::Library, Layout};
+use super::{widgets::Library, Dashboard, Layout};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -6,11 +6,21 @@ use std::{fs, io, path::Path};
 
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 
-impl Layout {
+impl Dashboard {
     pub fn all_resources(&self) -> impl Iterator<Item = &str> {
-        self.all_cards()
+        self.pages
+            .iter()
+            .flat_map(|page| &page.cards)
             .filter_map(|card| card.widget.as_ref())
             .flat_map(|widget| widget.all_resources())
+    }
+}
+
+impl Layout {
+    pub fn all_resources(&self) -> impl Iterator<Item = &str> {
+        self.dashboards()
+            .into_iter()
+            .flat_map(Dashboard::all_resources)
     }
 
     pub fn visible_resources(&self) -> impl Iterator<Item = &str> {
@@ -28,6 +38,10 @@ pub struct Resource {
 }
 
 impl Resource {
+    pub fn matches_bytes(&self, bytes: &[u8]) -> bool {
+        bytes.len() <= MAX_BYTES && Self::identify(self.name.clone(), bytes).as_ref() == Some(self)
+    }
+
     pub fn identify(name: String, bytes: &[u8]) -> Option<Self> {
         if name.len() > 1024 || name.contains(['/', '\\']) || name.chars().any(char::is_control) {
             return None;

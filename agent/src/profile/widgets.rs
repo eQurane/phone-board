@@ -29,7 +29,7 @@ pub struct Library {
 #[serde(deny_unknown_fields)]
 pub struct Widget {
     pub id: String,
-    name: String,
+    pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     folder: Option<String>,
     width: u16,

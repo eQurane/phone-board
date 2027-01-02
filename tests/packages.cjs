@@ -60,7 +60,7 @@ async function check() {
     const page = await browser.newPage({viewport:{width:1440,height:900}});
     page.setDefaultTimeout(5000);
     const click = name => page.getByRole('button',{name,exact:true}).click();
-    async function download(name) {
+    async function download(name,description) {
       const [file] = await Promise.all([page.waitForEvent('download'),click(name)]);
       assert.match(file.suggestedFilename(),/\.phoneboard$/);
       const path = join(source.dir,file.suggestedFilename());
@@ -68,6 +68,7 @@ async function check() {
       await file.saveAs(path);
       const bytes = await readFile(path);
       assert.equal(bytes.toString('ascii',0,2),'PK');
+      assert(bytes.includes(Buffer.from('"description":"'+description+'"')),description);
       for (const excluded of ['Лишний','Другой','unused.svg',url.hash.slice(1),source.dir,'monitoring','paired','history'])
         assert(!bytes.includes(Buffer.from(excluded)),excluded);
       return path;
@@ -81,12 +82,16 @@ async function check() {
     }
     const original = await appearance();
     await click('Пакеты');
-    const single = await download('Экспортировать виджет');
-    const dashboard = await download('Экспортировать дашборд');
+    const single = await download('Экспортировать виджет','Виджет «Звезда»');
+    const dashboard = await download('Экспортировать дашборд','Вертикальный дашборд · Начало, Финиш');
     const before = (await api(receiver,'state')).layout;
     await page.goto(receiver.href);
     const initial = await api(receiver,'library');
     const input = page.getByLabel('Открыть пакет');
+    async function openPackage(file) {
+      await click('Пакеты');
+      await input.setInputFiles(file);
+    }
     const invalid = join(source.dir,'invalid.phoneboard');
     files.push(invalid);
     const bytes = await readFile(single);
@@ -94,6 +99,9 @@ async function check() {
       null,
       '$item.Delete()',
       '$item.Delete(); $zip.CreateEntry("../outside.svg")',
+      `$writer=[IO.StreamWriter]::new($zip.CreateEntry('manifest.json').Open())
+       $writer.Write($content)
+       $writer.Dispose()`,
       `$manifest.Delete()
        $writer=[IO.StreamWriter]::new($zip.CreateEntry('manifest.json').Open())
        $writer.Write($content.Replace('"version":1','"version":99'))
@@ -101,23 +109,20 @@ async function check() {
     ]) {
       await writeFile(invalid,operation ? bytes : bytes.subarray(0,100));
       if (operation) modify(invalid,operation);
-      await click('Пакеты');
-      await input.setInputFiles(invalid);
+      await openPackage(invalid);
       const alert = page.locator('dialog [role=alert]');
-      await alert.waitFor();
+      await alert.waitFor({timeout:2500});
       if (operation?.includes('99')) assert.match(await alert.innerText(),/Версия/);
       await click('Закрыть');
     }
-    await click('Пакеты');
-    await input.setInputFiles(single);
+    await openPackage(single);
     await click('Отмена');
     assert.deepEqual(await api(receiver,'library'),initial);
     assert.deepEqual((await api(receiver,'state')).layout,before);
     assert.deepEqual(await readdir(join(target.dir,'resources')),[initial.resources[0].id]);
     assert.deepEqual((await readdir(target.dir)).sort(),['profile.db','resources']);
     console.log('PASS: cancellation, corruption, missing file, unsafe path and unsupported version');
-    await click('Пакеты');
-    await page.getByLabel('Открыть пакет').setInputFiles(single);
+    await openPackage(single);
     await page.locator('dialog strong, dialog [role=alert]').first().waitFor();
     assert.deepEqual(await page.locator('dialog [role=alert]').allTextContents(),[]);
     await click('Импортировать');
@@ -128,11 +133,18 @@ async function check() {
     assert.equal(result.resources.find(r=>r.id===layer.resource).name,'star (2).svg');
     assert.equal(result.widgets[0].width,300);
     console.log('PASS: widget package between two profiles');
+    const logo = join(target.dir,'resources',layer.resource);
+    await writeFile(logo,'broken');
+    await openPackage(dashboard);
+    await page.locator('dialog [role=alert]').waitFor({timeout:2500});
+    await click('Закрыть');
+    assert.deepEqual(await api(receiver,'library'),result);
+    assert.equal(await readFile(logo,'utf8'),'broken');
+    await writeFile(logo,svg);
     await click('Добавить карточку');
     await page.getByRole('dialog').getByText('Звезда',{exact:true}).click();
     await preview.locator('image').waitFor();
-    await click('Пакеты');
-    await page.getByLabel('Открыть пакет').setInputFiles(dashboard);
+    await openPackage(dashboard);
     await page.getByText(/Звезда → Звезда \(2\)/).waitFor();
     await click('Импортировать');
     assert((await appearance()).equals(original),'published and imported previews must match');
@@ -151,8 +163,7 @@ async function check() {
     console.log('PASS: published dashboard, conflicts, links and draft isolation');
     const final = await api(receiver,'library');
     for (const file of [single,dashboard]) {
-      await click('Пакеты');
-      await input.setInputFiles(file);
+      await openPackage(file);
       await click('Импортировать');
       await page.getByRole('dialog').waitFor({state:'hidden'});
       assert.deepEqual(await api(receiver,'library'),final);

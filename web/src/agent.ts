@@ -1,6 +1,7 @@
 import { discordStatuses, type DiscordCredentials, type DiscordState, type DiscordVoiceCommand } from './discord';
 import { isAgentState, type AgentState, type Layout, type UsbDevice, type ViewOrientation } from './model';
 import type { Library } from './widgets';
+import type { CheckedPackage, PackageImport, PackageSelection } from './packages';
 
 const storageKey = 'phone-board-editor-token';
 
@@ -58,10 +59,10 @@ export function agentClient(token: string) {
   }
 
   return {
-    exportPackage: async (selection: object) => (await fetchResponse('packages/export',
+    exportPackage: async (selection: PackageSelection) => (await fetchResponse('packages/export',
       {method:'POST',body:JSON.stringify(selection)})).blob(),
-    checkPackage: (body: File) => request('packages/check',{method:'POST',body}),
-    importPackage: (change: object) => post('packages/import',change),
+    checkPackage: (body: File):Promise<CheckedPackage> => request('packages/check',{method:'POST',body}),
+    importPackage: (change: PackageImport) => post('packages/import',change),
     setGeneration: (value?: number) => { generation = value; },
     async state(signal: AbortSignal, media = false): Promise<AgentState> {
       const value: unknown = await request(media ? 'state?media=1' : 'state', { signal });

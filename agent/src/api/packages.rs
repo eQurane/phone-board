@@ -42,13 +42,28 @@ impl Content {
     fn required(&self) -> BTreeSet<&str> {
         match self {
             Self::Widget { widget } => widget.all_resources().collect(),
-            Self::Dashboard { dashboard, .. } => dashboard
-                .pages
-                .iter()
-                .flat_map(|p| &p.cards)
-                .filter_map(|c| c.widget.as_ref())
-                .flat_map(Widget::all_resources)
-                .collect(),
+            Self::Dashboard { dashboard, .. } => dashboard.all_resources().collect(),
+        }
+    }
+
+    fn description(&self) -> String {
+        match self {
+            Self::Widget { widget } => format!("Виджет «{}»", widget.name),
+            Self::Dashboard {
+                orientation,
+                dashboard,
+            } => {
+                let direction = match orientation {
+                    Orientation::Portrait => "Вертикальный",
+                    Orientation::Landscape => "Горизонтальный",
+                };
+                let names = dashboard
+                    .pages
+                    .iter()
+                    .map(|p| p.name.as_str())
+                    .collect::<Vec<_>>();
+                format!("{direction} дашборд · {}", names.join(", "))
+            }
         }
     }
     fn valid(&self) -> bool {
@@ -107,7 +122,7 @@ pub(super) async fn export(
                 name: id.into(),
             });
         let bytes = fs::read(app.resources.join(id)).map_err(|_| MISSING)?;
-        if Resource::identify(item.name.clone(), &bytes).as_ref() != Some(&item) {
+        if !item.matches_bytes(&bytes) {
             return Err(INVALID);
         }
         zip.start_file(format!("resources/{id}"), options)
@@ -118,7 +133,7 @@ pub(super) async fn export(
     }
     let manifest = Manifest {
         version: 1,
-        description: "Phone Board".into(),
+        description: data.description(),
         data,
         resources,
     };
@@ -148,21 +163,60 @@ struct File {
     bytes: String,
 }
 
-pub(super) async fn check(bytes: Bytes) -> Reply {
-    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|_| INVALID)?;
+// The reader indexes entries by name, collapsing duplicates. Compare the
+// original ZIP32 directory count with the number of unique names.
+fn open_archive(bytes: Bytes) -> Result<ZipArchive<Cursor<Bytes>>, Error> {
+    let archive = ZipArchive::new(Cursor::new(bytes.clone())).map_err(|_| INVALID)?;
+    let end = bytes
+        .len()
+        .checked_sub(22 + archive.comment().len())
+        .ok_or(INVALID)?;
+    let footer = &bytes[end..];
+    let count = u16::from_le_bytes([footer[10], footer[11]]);
+    if !footer.starts_with(b"PK\x05\x06")
+        || count as usize != archive.len()
+        || count == u16::MAX
+        || archive.offset() != 0
+    {
+        return Err(INVALID);
+    }
+    Ok(archive)
+}
+
+const DAMAGED: Error = (
+    StatusCode::CONFLICT,
+    "Ресурс в профиле повреждён или отсутствует. Проверьте библиотеку ресурсов.",
+);
+
+fn check_local(path: &std::path::Path, bytes: &[u8]) -> Result<(), Error> {
+    if fs::read(path).map_err(|_| DAMAGED)? != bytes {
+        return Err(DAMAGED);
+    }
+    Ok(())
+}
+
+pub(super) async fn check(State(app): State<App>, bytes: Bytes) -> Reply {
+    let mut archive = open_archive(bytes)?;
     let json = entry(&mut archive, MANIFEST, 8 * MAX_LAYOUT_BYTES).map_err(|_| INVALID)?;
     let manifest: Manifest = serde_json::from_slice(&json).map_err(|_| INVALID)?;
     if manifest.version != 1 {
         return Err((StatusCode::BAD_REQUEST, "Версия пакета не поддерживается"));
     }
     let mut needed = manifest.data.required();
-    if !manifest.data.valid()
+    if manifest.description.trim().is_empty()
+        || !manifest.data.valid()
         || archive.len() != needed.len() + 1
         || needed.len() != manifest.resources.len()
     {
         return Err(INVALID);
     }
     let mut budget = LIMIT - json.len();
+    let known: BTreeSet<_> = Library::read(&app.data.lock().await.db)
+        .map_err(|_| STORAGE)?
+        .resources
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
     let mut files = vec![];
     for resource in manifest.resources {
         if !needed.remove(resource.id.as_str()) {
@@ -175,8 +229,12 @@ pub(super) async fn check(bytes: Bytes) -> Reply {
         )
         .map_err(|_| INVALID)?;
         budget -= bytes.len();
-        if Resource::identify(resource.name.clone(), &bytes).as_ref() != Some(&resource) {
+        if !resource.matches_bytes(&bytes) {
             return Err(INVALID);
+        }
+        let path = app.resources.join(&resource.id);
+        if known.contains(&resource.id) || path.exists() {
+            check_local(&path, &bytes)?;
         }
         files.push(File {
             resource,
@@ -220,11 +278,12 @@ pub(super) async fn import(
     for file in change.files {
         let bytes = STANDARD.decode(file.bytes).map_err(|_| INVALID)?;
         let resource = file.resource;
-        if bytes.len() > resources::MAX_BYTES
-            || Resource::identify(resource.name.clone(), &bytes).as_ref() != Some(&resource)
-            || library.resources.iter().any(|r| r.id == resource.id)
-        {
+        if !resource.matches_bytes(&bytes) {
             return Err(INVALID);
+        }
+        if library.resources.iter().any(|r| r.id == resource.id) {
+            check_local(&app.resources.join(&resource.id), &bytes)?;
+            continue;
         }
         writes.push((app.resources.join(&resource.id), bytes));
         library.resources.push(resource);

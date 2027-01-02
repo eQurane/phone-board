@@ -6,7 +6,9 @@ import type { PageSelection, Workspace } from './editor-draft';
 import { validWidget, type Library, type Resource, type Widget } from './widgets';
 
 type Attachment = { resource: Resource; bytes: string };
-type Checked = { data: { type:'widget'; widget:Widget } |
+export type PackageSelection = {type:'widget'; id:string} | {type:'dashboard'; orientation:ViewOrientation};
+export type PackageImport = {revision:number; widgets:Widget[]; files:Attachment[]; draft?:Workspace};
+export type CheckedPackage = { data: { type:'widget'; widget:Widget } |
   { type:'dashboard'; orientation:ViewOrientation; dashboard:Dashboard }; files:Attachment[] };
 const titles = {portrait:'Вертикальный',landscape:'Горизонтальный'};
 
@@ -41,7 +43,7 @@ function resolveIds(incoming:Dashboard, retained:Dashboard) {
   }
 }
 
-function available(name:string, items:{name:string}[], file=false) {
+function availableName(name:string, items:{name:string}[], file=false) {
   const names = new Set(items.map(item=>item.name.trim().toLowerCase()));
   const dot = file ? name.lastIndexOf('.') : -1;
   const base = dot < 0 ? name : name.slice(0,dot);
@@ -54,10 +56,12 @@ function available(name:string, items:{name:string}[], file=false) {
   return candidate;
 }
 
-async function prepare({data,files}:Checked, library:Library, current:Draft, pages:PageSelection) {
-  const additions = { revision:library.revision, widgets:[] as Widget[], files:[] as Attachment[] };
+async function prepareImport({data,files}:CheckedPackage, library:Library, current:Draft, pages:PageSelection) {
+  const additions:PackageImport = { revision:library.revision, widgets:[], files:[] };
   const resources = [...library.resources ?? []];
   const widgets = [...library.widgets];
+  const signature = ({id,name,...rest}:Widget) => JSON.stringify(rest);
+  const existing = new Map(widgets.map(widget=>[signature(widget),widget]));
   const changes:string[] = [];
   function describe(kind:string, original:string, result:string, reuse:boolean) {
     changes.push(kind+' · '+original+(original===result ? '' : ' → '+result)+(reuse ? ' · уже есть' : ' · добавить'));
@@ -69,24 +73,22 @@ async function prepare({data,files}:Checked, library:Library, current:Draft, pag
     const type = resource.id.endsWith('.svg') ? 'image/svg+xml' : '';
     await verifyFile(new File([buffer],resource.name,{type}));
     const old = resources.find(item=>item.id===resource.id);
-    const name = old?.name ?? available(resource.name,resources,true);
+    const name = old?.name ?? availableName(resource.name,resources,true);
     describe('Ресурс',resource.name,name,!!old);
-    if (!old) {
-      const item = {...resource,name};
-      resources.push(item);
-      additions.files.push({resource:item,bytes});
-    }
+    const item = old ?? {...resource,name};
+    if (!old) resources.push(item);
+    additions.files.push({resource:item,bytes});
   }
   function include(widget:Widget) {
     if (!validWidget(widget)) throw Error('Некорректный виджет');
-    const signature = ({id,name,...rest}:Widget) => JSON.stringify(rest);
     const content = signature(widget);
-    const old = widgets.find(item=>signature(item)===content);
-    const result = old ?? {...widget,id:crypto.randomUUID(),name:available(widget.name,widgets)};
+    const old = existing.get(content);
+    const result = old ?? {...widget,id:crypto.randomUUID(),name:availableName(widget.name,widgets)};
     describe('Виджет',widget.name,result.name,!!old);
     if (!old) {
       additions.widgets.push(result);
       widgets.push(result);
+      existing.set(content,result);
     }
     return result;
   }
@@ -114,20 +116,20 @@ export function Packages({client,busy,setBusy,onClose,current,pages,view,onImpor
   const [library,setLibrary] = useState<Library>();
   const [id,select] = useState('');
   const [orientation,orient] = useState(view);
-  const [plan,show] = useState<Awaited<ReturnType<typeof prepare>>>();
-  const [error,fail] = useState('');
+  const [plan,setPlan] = useState<Awaited<ReturnType<typeof prepareImport>>>();
+  const [error,setError] = useState('');
   useEffect(()=>{
     dialog.current?.showModal();
-    client.library().then(value=>{setLibrary(value); select(value.widgets[0]?.id ?? '');}).catch(e=>fail(e.message));
+    client.library().then(value=>{setLibrary(value); select(value.widgets[0]?.id ?? '');}).catch(e=>setError(e.message));
   },[client]);
   async function run(action:()=>Promise<void>) {
     setBusy(true);
-    fail('');
+    setError('');
     try { await action(); }
-    catch (e) { fail(e instanceof Error ? e.message : String(e)); }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   }
-  function download(selection:object,name:string) {
+  function download(selection:PackageSelection,name:string) {
     void run(async()=>{
       const link = document.createElement('a');
       link.href = URL.createObjectURL(await client.exportPackage(selection));
@@ -158,8 +160,8 @@ export function Packages({client,busy,setBusy,onClose,current,pages,view,onImpor
         <input type="file" accept=".phoneboard" disabled={busy} onChange={event=>{
           const file = event.target.files?.[0];
           event.target.value = '';
-          show(undefined);
-          if (file) void run(async()=>show(await prepare(await client.checkPackage(file),library,current,pages)));
+          setPlan(undefined);
+          if (file) void run(async()=>setPlan(await prepareImport(await client.checkPackage(file),library,current,pages)));
         }}/>
       </label>
     </>}
