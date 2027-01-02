@@ -13,6 +13,10 @@
 .widget-dialog::backdrop { background: #090c10cc; backdrop-filter: blur(3px); }
 .widget-dialog.fullscreen { width: 100%; height: 100dvh; max-height: none; max-width: none; border: none; padding: 0; border-radius: 0; }
 .widget-dialog.publications { width: min(580px, 94vw); }
+.widget-dialog.packages { overflow-y: auto; }
+.packages > * { flex-shrink: 0; }
+.package-details { display: grid; gap: 10px; overflow-wrap: anywhere; }
+.packages input[type=checkbox] { margin-right: 6px; }
 .widget-dialog h2 { margin: 0 auto 0 0; font-size: 21px; letter-spacing: -.025em; }
 .widget-dialog p { color: var(--muted); margin: 0; }
 .widget-dialog small, .widget-fields small { color: var(--muted); font-size: 12px; }

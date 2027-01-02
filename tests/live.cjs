@@ -115,6 +115,10 @@ module.exports = async function check({url,samples,send,admin,mobile,until}) {
     await label.fill('Правка после ошибки');
     await page.keyboard.press('Tab');
     assert.equal(first(await next()).label,'Правка после ошибки');
+    // PC publication 2, previous working copy on the phone, and a distinct live draft.
+    await click('Пакеты');
+    const [snapshot] = await Promise.all([page.waitForEvent('download'),click('Экспортировать конфигурацию')]);
+    await click('Закрыть');
     await click('Повторить');
     send({type:'saved',version:2});
     await until(()=>samples.some(m=>m.type==='present'&&m.version===2));
@@ -145,6 +149,19 @@ module.exports = async function check({url,samples,send,admin,mobile,until}) {
     assert.equal((await mobile('/layout')).orientation,undefined);
     assert.equal((await admin('state')).panelSettings.values.orientation,'reversePortrait');
     await viewer.waitForFunction(()=>document.querySelector('.inspector input[type=text]')?.value==='Правка после ошибки');
+    samples.length=0;
+    const press = name=>viewer.getByRole('button',{name,exact:true}).click();
+    await press('Пакеты');
+    await viewer.getByLabel('Открыть пакет').setInputFiles(await snapshot.path());
+    await viewer.getByRole('group',{name:'Импорт конфигурации'}).getByLabel('Настройки').uncheck();
+    await press('Импортировать');
+    await viewer.getByRole('dialog').waitFor({state:'hidden'});
+    await press('Live Preview');
+    const restored = await next();
+    assert.equal(first(restored).label,'На телефоне');
+    assert.equal(restored.dashboards.portrait.pages[2].cards[0].widget.layers[0].color,'#cc77ff');
+    assert.equal((await admin('history')).length,2);
+    console.log('PASS: imported PC publication in Live Preview after delivery failure');
     console.log('PASS: Live Preview gesture, orientation, widget canvas, linked overrides, discard, retry and handoff');
   } finally { await browser.close(); }
 };

@@ -55,7 +55,49 @@ pub struct PanelSettings {
     pub error: Option<String>,
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EditorSettings {
+    show_grid: bool,
+    snap: bool,
+}
+
+impl EditorSettings {
+    pub fn load(db: &Connection) -> anyhow::Result<Self> {
+        let bytes: Option<Vec<u8>> = db
+            .query_row("SELECT data FROM kv WHERE name='editorSettings'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(match bytes {
+            Some(data) => serde_json::from_slice(&data)?,
+            None => Self {
+                show_grid: true,
+                snap: true,
+            },
+        })
+    }
+
+    pub fn save(self, db: &Connection) -> anyhow::Result<()> {
+        db.execute(
+            "INSERT OR REPLACE INTO kv VALUES ('editorSettings',?1)",
+            [serde_json::to_vec(&self)?],
+        )?;
+        Ok(())
+    }
+}
+
 impl PanelSettings {
+    pub fn updated(&self, values: Settings) -> Self {
+        Self {
+            revision: self.revision + 1,
+            values,
+            published_rotation: self.published_rotation.clone(),
+            applied: false,
+            error: None,
+        }
+    }
+
     pub fn migrate(db: &Connection, published: Orientation) -> anyhow::Result<()> {
         if !db.query_row(
             "SELECT EXISTS(SELECT 1 FROM kv WHERE name='panelSettings')",

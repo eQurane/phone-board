@@ -53,7 +53,11 @@ async function check() {
       {id:'start',name:'Начало',cards:[card,jump],rotation:{included:true,durationSeconds:99}},
       {id:'landscape',name:'Финиш',cards:[]}
     ]};
-    await api(url,'publish',{version:1,dashboards:{portrait,landscape:{pages:[{id:'wide',name:'Другой',cards:[]}]}}});
+    await api(url,'panel-settings',{...(await api(url,'state')).panelSettings.values,orientation:'reverseLandscape',brightness:37});
+    await api(url,'usb/settings',{autoOpen:false,wake:false});
+    await api(url,'windows',{autostart:true,openEditor:true,sleepOnLock:false,wakeOnUnlock:false});
+    await api(url,'editor-settings',{showGrid:false,snap:true});
+    await api(url,'publish',{version:1,monitoring:{minutes:23},dashboards:{portrait,landscape:{pages:[{id:'wide',name:'Другой',cards:[]}]}}});
     const changed = {...widget,width:300};
     await api(url,'library',{...await api(url,'library'),widgets:[changed,{...widget,id:'unused',name:'Лишний'}]});
     browser = await chromium.launch({channel:'chrome',headless:true});
@@ -63,13 +67,13 @@ async function check() {
     async function download(name,description) {
       const [file] = await Promise.all([page.waitForEvent('download'),click(name)]);
       assert.match(file.suggestedFilename(),/\.phoneboard$/);
-      const path = join(source.dir,file.suggestedFilename());
+      const path = join(source.dir,files.length+'-'+file.suggestedFilename());
       files.push(path);
       await file.saveAs(path);
       const bytes = await readFile(path);
       assert.equal(bytes.toString('ascii',0,2),'PK');
       assert(bytes.includes(Buffer.from('"description":"'+description+'"')),description);
-      for (const excluded of ['Лишний','Другой','unused.svg',url.hash.slice(1),source.dir,'monitoring','paired','history'])
+      for (const excluded of ['Лишний','Страница 3','unused.svg',url.hash.slice(1),source.dir,'paired','history','devices','original','certificate','shortcut','adbPath'])
         assert(!bytes.includes(Buffer.from(excluded)),excluded);
       return path;
     }
@@ -81,9 +85,25 @@ async function check() {
       return preview.screenshot();
     }
     const original = await appearance();
+    await click('Добавить страницу');
     await click('Пакеты');
     const single = await download('Экспортировать виджет','Виджет «Звезда»');
     const dashboard = await download('Экспортировать дашборд','Вертикальный дашборд · Начало, Финиш');
+    const exportConfig = 'Экспортировать конфигурацию';
+    const full = await download(exportConfig,'Конфигурация · Макет и настройки');
+    assert((await readFile(full)).includes(Buffer.from('Другой')));
+    const group = name=>page.getByRole('group',{name:name+' конфигурации'});
+    const section = (name,key)=>group(name).getByLabel(key,{exact:true});
+    const exp = key=>section('Экспорт',key);
+    const imp = key=>section('Импорт',key);
+    await exp('Настройки').uncheck();
+    const layoutOnly = await download(exportConfig,'Конфигурация · Макет');
+    await exp('Макет').uncheck();
+    assert(await page.getByRole('button',{name:exportConfig}).isDisabled());
+    await exp('Настройки').check();
+    const settingsOnly = await download(exportConfig,'Конфигурация · Настройки');
+    assert(!(await readFile(settingsOnly)).includes(Buffer.from('resources/')));
+    assert(!(await readFile(layoutOnly)).includes(Buffer.from('reverseLandscape')));
     const before = (await api(receiver,'state')).layout;
     await page.goto(receiver.href);
     const initial = await api(receiver,'library');
@@ -94,7 +114,7 @@ async function check() {
     }
     const invalid = join(source.dir,'invalid.phoneboard');
     files.push(invalid);
-    const bytes = await readFile(single);
+    const bytes = await readFile(full);
     for (const operation of [
       null,
       '$item.Delete()',
@@ -115,7 +135,7 @@ async function check() {
       if (operation?.includes('99')) assert.match(await alert.innerText(),/Версия/);
       await click('Закрыть');
     }
-    await openPackage(single);
+    await openPackage(full);
     await click('Отмена');
     assert.deepEqual(await api(receiver,'library'),initial);
     assert.deepEqual((await api(receiver,'state')).layout,before);
@@ -169,6 +189,65 @@ async function check() {
       assert.deepEqual(await api(receiver,'library'),final);
     }
     console.log('PASS: repeat imports reuse existing materials');
+    const history = await api(receiver,'history');
+    await click('Добавить страницу');
+    const selected = ()=>page.locator('.page-option').last().innerText();
+    const unsaved = await selected();
+    await openPackage(settingsOnly);
+    assert(await imp('Макет').isDisabled());
+    await click('Импортировать');
+    await page.getByRole('dialog').waitFor({state:'hidden'});
+    const received = await api(receiver,'state');
+    assert.equal(received.panelSettings.values.orientation,'reverseLandscape');
+    assert.equal(received.usbSettings.autoOpen,false);
+    assert.equal(received.windows.autostart,false);
+    assert.equal(received.windows.openEditor,true);
+    assert.equal(received.editorSettings.showGrid,false);
+    assert.equal(received.paired,false);
+    assert.deepEqual(received.layout,published);
+    assert.deepEqual(await api(receiver,'library'),final);
+    assert.equal(await selected(),unsaved);
+    async function accept() {
+      await click('Импортировать');
+      await page.getByRole('dialog').waitFor({state:'hidden'});
+      assert.deepEqual(await api(receiver,'history'),history);
+      assert.deepEqual((await api(receiver,'state')).layout,published);
+    }
+    await openPackage(full);
+    await imp('Макет').uncheck();
+    await imp('Настройки').uncheck();
+    assert(await page.getByRole('button',{name:'Импортировать'}).isDisabled());
+    await imp('Настройки').check();
+    await page.getByLabel('Разрешить включение автозапуска Windows').check();
+    await accept();
+    assert.equal(await selected(),unsaved);
+    assert((await readdir(target.dir)).includes('Phone Board.lnk'));
+    await api(receiver,'panel-settings',{...received.panelSettings.values,orientation:'portrait'});
+    await openPackage(layoutOnly);
+    assert(await imp('Настройки').isDisabled());
+    await download('Сохранить текущую конфигурацию','Конфигурация · Макет и настройки');
+    await accept();
+    assert((await appearance()).equals(original));
+    assert.equal((await api(receiver,'state')).panelSettings.values.orientation,'portrait');
+    await click('Добавить страницу');
+    await openPackage(full);
+    await imp('Настройки').uncheck();
+    await accept();
+    assert((await appearance()).equals(original));
+    assert.equal((await api(receiver,'state')).panelSettings.values.orientation,'portrait');
+    await click('Добавить страницу');
+    await openPackage(full);
+    await accept();
+    assert.equal((await api(receiver,'state')).panelSettings.values.orientation,'reverseLandscape');
+    assert((await appearance()).equals(original));
+    await click('Применить');
+    await page.getByText('Есть неопубликованные изменения').waitFor({state:'hidden'});
+    const transferred = (await api(receiver,'state')).layout;
+    assert.equal(transferred.monitoring.minutes,23);
+    assert.deepEqual(transferred.dashboards.landscape,(await api(url,'state')).layout.dashboards.landscape);
+    assert.equal(transferred.dashboards.portrait.pages.length,2);
+    assert.equal((await api(receiver,'history')).length,history.length+1);
+    console.log('PASS: all five configuration transfers, separate consent, publication and history');
     async function render(base) {
       const panel = await browser.newPage({viewport:{width:420,height:860}});
       panel.setDefaultTimeout(5000);
@@ -202,6 +281,8 @@ async function check() {
   } finally {
     await browser?.close();
     for (const file of files) await unlink(file).catch(()=>{});
+    await unlink(join(source.dir,'Phone Board.lnk')).catch(()=>{});
+    await unlink(join(target.dir,'Phone Board.lnk')).catch(()=>{});
     await source.clean();
     await target.clean();
   }

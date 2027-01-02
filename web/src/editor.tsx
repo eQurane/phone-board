@@ -71,8 +71,15 @@ function Editor() {
     setNotice(undefined);
   }, []);
   const [selection, setSelection] = useState<Partial<Record<string, string>>>({});
-  const [showGrid, setShowGrid] = useState(true);
-  const [snap, setSnap] = useState(true);
+  const {showGrid=true,snap=true} = agent?.editorSettings ?? {};
+  async function saveGrid(values:NonNullable<AgentState['editorSettings']>) {
+    try {
+      await client.editorSettings(values);
+      setAgent(current=>current && {...current,editorSettings:values});
+    } catch (error) {
+      setNotice({text:String(error),error:true});
+    }
+  }
   const [removePageId, setRemovePageId] = useState<string>();
   const [copyPageId, setCopyPageId] = useState<string>();
   const [showPairing, setShowPairing] = useState(false);
@@ -549,9 +556,9 @@ function Editor() {
                 </select>
               </label>
               {positioned && !responsive && <div className="placement-controls" role="group" aria-label="Сетка размещения">
-                <label><input type="checkbox" checked={showGrid} onChange={event => setShowGrid(event.currentTarget.checked)} />Сетка</label>
+                <label><input type="checkbox" checked={showGrid} onChange={event => void saveGrid({showGrid:event.currentTarget.checked,snap})} />Сетка</label>
                 <label title="Шаг привязки при перемещении и изменении размера — 2,5 %">
-                  <input type="checkbox" checked={snap} onChange={event => setSnap(event.currentTarget.checked)} />Привязка
+                  <input type="checkbox" checked={snap} onChange={event => void saveGrid({showGrid,snap:event.currentTarget.checked})} />Привязка
                 </label>
               </div>}
             </div>
@@ -621,7 +628,7 @@ function Editor() {
     </WidgetContext.Provider>}
     {draft && picker?.mode === 'packages' && <Packages client={client} busy={libraryBusy} setBusy={setLibraryBusy}
       current={draft} pages={pageSelection} view={view} onImport={({layout,view,pages})=>{
-        commit(d=>({...d,dashboards:{...d.dashboards,[view]:layout.dashboards[view]}}),view);
+        commit(d=>({...d,dashboards:layout.dashboards,monitoring:layout.monitoring}),view);
         setHistory(h=>({...h,view}));
         setPageSelection(pages);
       }}
@@ -1087,7 +1094,7 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
         onChange={e => changeSettings({...settings,wake:e.target.checked})}/>Пробуждать и разблокировать</label>
       <p>При запуске по USB экран включится. Простое смахивание можно пропустить. PIN-код, пароль или графический ключ вводите на телефоне.</p>
       {behavior && <>
-        {behavior.review && <p>Телефон сменился. Пересмотрите сохранённые настройки и подтвердите нужные действия для этого телефона.</p>}
+        {behavior.review && <p>Пересмотрите сохранённые настройки и подтвердите нужные действия для этого телефона.</p>}
         <p>Флажки показывают предпочтения на ПК. Подтверждайте системные изменения отдельно для каждого телефона.</p>
         {!available && <p>Подключите телефон и откройте обновлённую панель.</p>}
         {([['pin','Закреплять приложение',actual?.pinned,'Приложение закреплено','Приложение не закреплено'],
@@ -1120,7 +1127,7 @@ function PairingDialog({ agent, pending, paired, online, onClose, onApprove, onR
         onClick={() => void perform(() => onApprove(pending.code), 'Телефон подтверждён.')}><Icon name="check" />Коды совпадают</button>
     </> : paired ? <>
       <p>{online ? 'Телефон подключён. Опубликованный макет отображается в приложении.' : 'Телефон привязан. Подключите его по USB и откройте приложение Phone Board.'}</p>
-      {behavior?.review && <p>Телефон сменился. Пересмотрите настройки в разделе «Поведение панели».</p>}
+      {behavior?.review && <p>Пересмотрите настройки в разделе «Поведение панели».</p>}
       {revoking ? <>
         <p>Перед отвязкой верните системные настройки телефона. Предпочтения на ПК сохранятся.</p>
         <PhoneRecovery behavior={behavior} busy={busy} restore={action=>changeBehavior(action,false,true)}/>

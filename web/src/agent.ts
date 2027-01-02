@@ -72,6 +72,7 @@ export function agentClient(token: string) {
     approve: (code: string) => post('approve', { code }),
     behavior: (session: number, action: string, enable: boolean, restore = false) =>
       post('behavior', {session,action,enable,restore}),
+    editorSettings: (values:NonNullable<AgentState["editorSettings"]>) => post("editor-settings",values),
     panelSettings: (settings: NonNullable<AgentState['panelSettings']>['values']) => post('panel-settings', settings),
     windows: (settings: NonNullable<AgentState['windows']>) => post('windows', settings),
     usbSettings: (settings: NonNullable<AgentState['usbSettings']>) => post('usb/settings', settings),

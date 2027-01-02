@@ -85,6 +85,7 @@ pub fn editor(app: App) -> Router {
         )
         .route("/api/discord/voice", post(crate::discord::voice))
         .route("/api/approve", post(approve))
+        .route("/api/editor-settings", post(editor_settings))
         .route("/api/panel-settings", post(panel_settings))
         .route("/api/windows", post(windows_settings))
         .route("/api/usb/settings", post(usb_settings))
@@ -183,6 +184,25 @@ async fn usb_tools(State(app): State<App>) -> Reply {
     Ok(Json(json!({})))
 }
 
+async fn editor_settings(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(values): Json<crate::panel_settings::EditorSettings>,
+) -> Reply {
+    let mut data = editing(&app, &headers).await?;
+    values.save(&data.db).map_err(|_| STORAGE)?;
+    data.editor_settings = values;
+    Ok(Json(json!(values)))
+}
+
+fn update_shortcut(app: &App, enabled: bool) -> Result<(), Error> {
+    if app.headless && app.test_dir.is_none() {
+        return Err(FORBIDDEN);
+    }
+    crate::startup::shortcut(app.test_dir.as_deref(), enabled)
+        .map_err(|_| (StatusCode::CONFLICT, "Не удалось изменить Phone Board.lnk. Проверьте права и наличие чужого ярлыка в автозагрузке."))
+}
+
 async fn windows_settings(
     State(app): State<App>,
     Json(settings): Json<crate::startup::Settings>,
@@ -191,11 +211,7 @@ async fn windows_settings(
     let previous = data.windows;
     let changed = previous.autostart != settings.autostart;
     if changed {
-        if app.headless && app.test_dir.is_none() {
-            return Err(FORBIDDEN);
-        }
-        crate::startup::shortcut(app.test_dir.as_deref(),settings.autostart)
-            .map_err(|_| (StatusCode::CONFLICT,"Не удалось изменить Phone Board.lnk. Проверьте права и наличие чужого ярлыка в автозагрузке."))?;
+        update_shortcut(&app, settings.autostart)?;
     }
     if settings.save(&data.db).is_err() {
         if changed {
@@ -218,13 +234,7 @@ async fn panel_settings(
         ));
     }
     let mut data = app.data.lock().await;
-    let next = crate::panel_settings::PanelSettings {
-        revision: data.panel_settings.revision + 1,
-        values,
-        published_rotation: data.panel_settings.published_rotation.clone(),
-        applied: false,
-        error: None,
-    };
+    let next = data.panel_settings.updated(values);
     next.save(&data.db).map_err(|_| STORAGE)?;
     data.panel_settings = next;
     data.settings_changed.send_replace(());
@@ -270,7 +280,7 @@ async fn state(State(app): State<App>, uri: Uri) -> Json<Value> {
         .map(|p| json!({"code":p.code,"name":p.name}));
     Json(
         json!({"layout":s.layout,"metrics":metrics,"adb":s.usb.message,"usb":s.usb,"paired":s.paired.is_some(),"connected":s.connected,"pending":pending,
-            "behavior":s.behavior.state(),"panelSettings": s.panel_settings, "usbSettings": s.usb_settings, "windows": s.windows,
+            "editorSettings":s.editor_settings, "behavior":s.behavior.state(),"panelSettings": s.panel_settings, "usbSettings": s.usb_settings, "windows": s.windows,
             "panelPages":s.streaming().then(||json!({
                 "portrait":panel.portrait.pages.iter().map(|p|&p.id).collect::<Vec<_>>(),
                 "landscape":panel.landscape.pages.iter().map(|p|&p.id).collect::<Vec<_>>()

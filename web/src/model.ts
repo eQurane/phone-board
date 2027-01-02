@@ -138,6 +138,7 @@ export type AgentState = {
   adb: string;
   behavior?: {pin:boolean; home:boolean; power:boolean; available:boolean; review:boolean; error:string|null;
     actual: PhoneStatus | null; previous: {label:string; actual:PhoneStatus}[]};
+  editorSettings?: {showGrid:boolean; snap:boolean};
   panelSettings?: {revision: number; applied: boolean; error: string | null; publishedRotation: Orientation | null; values: {
     orientation: Orientation; fullscreen: boolean; keepOn: boolean; releaseSeconds: number;
     brightness: number | null; dim: boolean; dimMinutes: number; dimLevel: number; oled: boolean;

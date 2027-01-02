@@ -24,11 +24,45 @@ const MANIFEST: &str = "manifest.json";
 pub(super) enum Selection {
     Widget { id: String },
     Dashboard { orientation: Orientation },
+    Configuration { layout: bool, settings: bool },
+}
+
+// Only preferences are portable. Device identities, consent and restore data stay local.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Preferences {
+    panel: crate::panel_settings::Settings,
+    editor: crate::panel_settings::EditorSettings,
+    windows: crate::startup::Settings,
+    usb: crate::usb::Settings,
+    pin: bool,
+    home: bool,
+    power: bool,
+}
+
+impl Preferences {
+    fn capture(state: &Data) -> Self {
+        Self {
+            panel: state.panel_settings.values.clone(),
+            editor: state.editor_settings,
+            windows: state.windows,
+            usb: state.usb_settings,
+            pin: state.behavior.pin,
+            home: state.behavior.home,
+            power: state.behavior.power,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 enum Content {
+    Configuration {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        layout: Option<Box<Layout>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        settings: Option<Preferences>,
+    },
     Widget {
         widget: Widget,
     },
@@ -41,6 +75,9 @@ enum Content {
 impl Content {
     fn required(&self) -> BTreeSet<&str> {
         match self {
+            Self::Configuration { layout, .. } => {
+                layout.iter().flat_map(|l| l.all_resources()).collect()
+            }
             Self::Widget { widget } => widget.all_resources().collect(),
             Self::Dashboard { dashboard, .. } => dashboard.all_resources().collect(),
         }
@@ -48,6 +85,14 @@ impl Content {
 
     fn description(&self) -> String {
         match self {
+            Self::Configuration { layout, settings } => {
+                let parts = match (layout.is_some(), settings.is_some()) {
+                    (true, true) => "Макет и настройки",
+                    (true, false) => "Макет",
+                    _ => "Настройки",
+                };
+                format!("Конфигурация · {parts}")
+            }
             Self::Widget { widget } => format!("Виджет «{}»", widget.name),
             Self::Dashboard {
                 orientation,
@@ -68,6 +113,15 @@ impl Content {
     }
     fn valid(&self) -> bool {
         match self {
+            Self::Configuration { layout, settings } => {
+                (layout.is_some() || settings.is_some())
+                    && settings.as_ref().is_none_or(|s| s.panel.valid())
+                    && layout.as_ref().is_none_or(|l| {
+                        l.valid()
+                            && l.orientation == profile::Orientation::Auto
+                            && serde_json::to_vec(l).is_ok_and(|v| v.len() <= MAX_LAYOUT_BYTES)
+                    })
+            }
             Self::Widget { widget } => widget.valid(None),
             Self::Dashboard { dashboard, .. } => dashboard.valid(),
         }
@@ -91,6 +145,15 @@ pub(super) async fn export(
     let state = editing(&app, &headers).await?;
     let library = Library::read(&state.db).map_err(|_| STORAGE)?;
     let data = match selection {
+        Selection::Configuration { layout, settings } => {
+            if !layout && !settings {
+                return Err(INVALID);
+            }
+            Content::Configuration {
+                layout: layout.then(|| Box::new(state.layout.clone())),
+                settings: settings.then(|| Preferences::capture(&state)),
+            }
+        }
         Selection::Widget { id } => Content::Widget {
             widget: library
                 .widgets
@@ -251,6 +314,9 @@ pub(super) struct Import {
     widgets: Vec<Widget>,
     files: Vec<File>,
     draft: Option<crate::draft::Draft>,
+    settings: Option<Preferences>,
+    #[serde(default)]
+    confirm_autostart: bool,
 }
 
 pub(super) async fn import(
@@ -258,7 +324,7 @@ pub(super) async fn import(
     headers: HeaderMap,
     Json(change): Json<Import>,
 ) -> Reply {
-    let state = editing(&app, &headers).await?;
+    let mut state = editing(&app, &headers).await?;
     let mut library = Library::read(&state.db).map_err(|_| STORAGE)?;
     if library.revision != change.revision {
         return Err(STALE);
@@ -297,6 +363,25 @@ pub(super) async fn import(
     }
     // Only create new content-addressed files. A publication can still own a file
     // which has disappeared from the library.
+    let mut settings = change.settings;
+    let mut behavior = state.behavior.clone();
+    let mut panel = None;
+    if let Some(prefs) = &mut settings {
+        if !prefs.panel.valid() {
+            return Err(INVALID);
+        }
+        if !change.confirm_autostart && !state.windows.autostart {
+            prefs.windows.autostart = false;
+        }
+        // No Android commands. Changes require confirmation in the current session.
+        behavior.pin = prefs.pin;
+        behavior.home = prefs.home;
+        behavior.power = prefs.power;
+        behavior.review = true;
+        panel = Some(state.panel_settings.updated(prefs.panel.clone()));
+    }
+    let mut shortcut_changed = false;
+    let mut failure = STORAGE;
     let mut created = vec![];
     let result = (|| -> anyhow::Result<()> {
         if !writes.is_empty() {
@@ -322,6 +407,20 @@ pub(super) async fn import(
                 .all(|id| app.resources.join(id).is_file()));
             crate::draft::save(&tx, draft)?;
         }
+        if let (Some(prefs), Some(screen)) = (&settings, &panel) {
+            screen.save(&tx)?;
+            prefs.editor.save(&tx)?;
+            prefs.usb.save(&tx)?;
+            prefs.windows.save(&tx)?;
+            behavior.save(&tx)?;
+            if prefs.windows.autostart != state.windows.autostart {
+                if let Err(error) = update_shortcut(&app, prefs.windows.autostart) {
+                    failure = error;
+                    anyhow::bail!("shortcut");
+                }
+                shortcut_changed = true;
+            }
+        }
         tx.commit()?;
         Ok(())
     })();
@@ -329,7 +428,18 @@ pub(super) async fn import(
         for path in created {
             let _ = fs::remove_file(path);
         }
-        return Err(STORAGE);
+        if shortcut_changed {
+            update_shortcut(&app, state.windows.autostart)?;
+        }
+        return Err(failure);
+    }
+    if let (Some(prefs), Some(screen)) = (settings, panel) {
+        state.panel_settings = screen;
+        state.editor_settings = prefs.editor;
+        state.usb_settings = prefs.usb;
+        state.windows = prefs.windows;
+        state.behavior = behavior;
+        state.settings_changed.send_replace(());
     }
     Ok(Json(json!({})))
 }

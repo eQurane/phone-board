@@ -1,14 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
 import type { agentClient } from './agent';
 import { verifyFile } from './resource-library';
-import { isLayout, layoutForPublication, type Dashboard, type Draft, type ViewOrientation } from './model';
+import { isLayout, layoutForPublication, type AgentState, type Layout, type Dashboard, type Draft, type ViewOrientation } from './model';
 import type { PageSelection, Workspace } from './editor-draft';
 import { validWidget, type Library, type Resource, type Widget } from './widgets';
 
 type Attachment = { resource: Resource; bytes: string };
-export type PackageSelection = {type:'widget'; id:string} | {type:'dashboard'; orientation:ViewOrientation};
-export type PackageImport = {revision:number; widgets:Widget[]; files:Attachment[]; draft?:Workspace};
-export type CheckedPackage = { data: { type:'widget'; widget:Widget } |
+type Preferences = {
+  panel:NonNullable<AgentState['panelSettings']>['values'];
+  windows:NonNullable<AgentState['windows']>;
+  usb:NonNullable<AgentState['usbSettings']>;
+  editor:NonNullable<AgentState['editorSettings']>;
+  pin:boolean; home:boolean; power:boolean;
+};
+type Sections = {layout:boolean; settings:boolean};
+const both = {layout:true,settings:true};
+export type PackageSelection = ({type:'configuration'} & Sections) | {type:'widget'; id:string} | {type:'dashboard'; orientation:ViewOrientation};
+export type PackageImport = {revision:number; widgets:Widget[]; files:Attachment[]; draft?:Workspace; settings?:Preferences; confirm_autostart?:boolean};
+export type CheckedPackage = { data: {type:'configuration'; layout?:Layout; settings?:Preferences} | { type:'widget'; widget:Widget } |
   { type:'dashboard'; orientation:ViewOrientation; dashboard:Dashboard }; files:Attachment[] };
 const titles = {portrait:'Вертикальный',landscape:'Горизонтальный'};
 
@@ -56,7 +65,12 @@ function availableName(name:string, items:{name:string}[], file=false) {
   return candidate;
 }
 
-async function prepareImport({data,files}:CheckedPackage, library:Library, current:Draft, pages:PageSelection) {
+type Plan = {
+  additions:PackageImport; changes:string[]; title:string; draft?:Workspace;
+  configuration?:boolean; settings?:Preferences;
+};
+
+async function prepareImport({data,files}:CheckedPackage, library:Library, current:Draft, pages:PageSelection, active:ViewOrientation):Promise<Plan> {
   const additions:PackageImport = { revision:library.revision, widgets:[], files:[] };
   const resources = [...library.resources ?? []];
   const widgets = [...library.widgets];
@@ -96,16 +110,36 @@ async function prepareImport({data,files}:CheckedPackage, library:Library, curre
     include(data.widget);
     return {additions,changes,title:'Виджет'};
   }
+  function linkWidgets(dashboard:Dashboard) {
+    for (const page of dashboard.pages) {
+      for (const card of page.cards) if (card.widget) card.widget = include(card.widget);
+    }
+  }
+  if (data.type==='configuration') {
+    const plan:Plan = {additions,changes,title:'Конфигурация',configuration:true,settings:data.settings};
+    if (data.layout) {
+      const layout = {...data.layout,version:current.saved.version};
+      const {portrait,landscape} = layout.dashboards;
+      linkWidgets(portrait);
+      linkWidgets(landscape);
+      validateLayout(layout);
+      plan.draft = {layout,view:active,pages:{portrait:portrait.pages[0].id,landscape:landscape.pages[0].id}};
+      plan.changes = [...new Set(changes)];
+    }
+    return plan;
+  }
   const {orientation:view,dashboard} = data;
   resolveIds(dashboard,current.dashboards[view==='portrait' ? 'landscape' : 'portrait']);
-  for (const page of dashboard.pages) {
-    for (const card of page.cards) if (card.widget) card.widget = include(card.widget);
-  }
+  linkWidgets(dashboard);
   const layout = layoutForPublication({...current,dashboards:{...current.dashboards,[view]:dashboard}});
-  if (!isLayout(layout) || new Blob([JSON.stringify(layout)]).size>1024*1024)
-    throw Error('Проверьте обе ориентации. Макет должен быть корректным и занимать не более 1 МиБ.');
+  validateLayout(layout);
   const draft:Workspace = {layout,view,pages:{...pages,[view]:dashboard.pages[0].id}};
   return {additions,changes:[...new Set(changes)],draft,title:titles[view]+' дашборд'};
+}
+
+function validateLayout(layout:Layout) {
+  if (!isLayout(layout) || new Blob([JSON.stringify(layout)]).size>1024*1024)
+    throw Error('Проверьте обе ориентации. Макет должен быть корректным и занимать не более 1 МиБ.');
 }
 
 export function Packages({client,busy,setBusy,onClose,current,pages,view,onImport}:{
@@ -115,8 +149,13 @@ export function Packages({client,busy,setBusy,onClose,current,pages,view,onImpor
   const dialog = useRef<HTMLDialogElement>(null);
   const [library,setLibrary] = useState<Library>();
   const [id,select] = useState('');
+  const [sections,setSections] = useState(both);
   const [orientation,orient] = useState(view);
-  const [plan,setPlan] = useState<Awaited<ReturnType<typeof prepareImport>>>();
+  const [plan,setPlan] = useState<Plan>();
+  const [chosen,choose] = useState(both);
+  const [autostart,confirmStartup] = useState(false);
+  const settings = chosen.settings ? plan?.settings : undefined;
+  const draft = chosen.layout ? plan?.draft : undefined;
   const [error,setError] = useState('');
   useEffect(()=>{
     dialog.current?.showModal();
@@ -138,12 +177,19 @@ export function Packages({client,busy,setBusy,onClose,current,pages,view,onImpor
       setTimeout(()=>URL.revokeObjectURL(link.href),30000);
     });
   }
-  return <dialog ref={dialog} className="widget-dialog publications" aria-label="Пакеты"
+  return <dialog ref={dialog} className="widget-dialog publications packages" aria-label="Пакеты"
     onCancel={event=>busy ? event.preventDefault() : onClose()}>
     <header className="widget-toolbar"><h2>Пакеты</h2>
       <button className="icon-button" disabled={busy} onClick={onClose} aria-label="Закрыть">×</button></header>
     {library && <>
-      <p>Дашборд из действующей публикации на ПК · № {current.saved.version}</p>
+      {!plan && <>
+      <p>Макет и дашборд из публикации на ПК № {current.saved.version}</p>
+      <div className="widget-tools" role="group" aria-label="Экспорт конфигурации">
+        <label><input type="checkbox" checked={sections.layout} onChange={e=>setSections({...sections,layout:e.target.checked})}/>Макет</label>
+        <label><input type="checkbox" checked={sections.settings} onChange={e=>setSections({...sections,settings:e.target.checked})}/>Настройки</label>
+        <button className="button" disabled={busy || !(sections.layout || sections.settings)}
+          onClick={()=>download({type:'configuration',...sections},'configuration')}>Экспортировать конфигурацию</button>
+      </div>
       <div className="widget-tools">
         <select aria-label="Ориентация дашборда" value={orientation} onChange={e=>orient(e.target.value as ViewOrientation)}>
           {Object.entries(titles).map(([key,title])=><option key={key} value={key}>{title}</option>)}
@@ -156,28 +202,52 @@ export function Packages({client,busy,setBusy,onClose,current,pages,view,onImpor
         </select>
         <button className="button" disabled={busy} onClick={()=>download({type:'widget',id},'widget')}>Экспортировать виджет</button>
       </div>}
+      </>}
       <label className="publication">Открыть пакет
         <input type="file" accept=".phoneboard" disabled={busy} onChange={event=>{
           const file = event.target.files?.[0];
           event.target.value = '';
           setPlan(undefined);
-          if (file) void run(async()=>setPlan(await prepareImport(await client.checkPackage(file),library,current,pages)));
+          if (file) void run(async()=>{
+            const next = await prepareImport(await client.checkPackage(file),library,current,pages,view);
+            choose({layout:!!next.draft,settings:!!next.settings});
+            confirmStartup(false);
+            setPlan(next);
+          });
         }}/>
       </label>
     </>}
     {error && <div role="alert">{error}</div>}
     {plan && <>
       <strong>{plan.title} · формат 1 совместим</strong>
-      <div style={{overflow:'auto',overflowWrap:'anywhere'}}>
-      {plan.draft && <p>В черновике будут заменены страницы этой ориентации. Вторая ориентация сохранится.
+      <button className="button" disabled={busy}
+        onClick={()=>download({type:'configuration',...both},'before-import')}>Сохранить текущую конфигурацию</button>
+      {plan.configuration && <div role="group" aria-label="Импорт конфигурации" className="widget-tools">
+        <label><input type="checkbox" disabled={!plan.draft || busy} checked={chosen.layout}
+          onChange={e=>choose({...chosen,layout:e.target.checked})}/>Макет</label>
+        <label><input type="checkbox" disabled={!plan.settings || busy} checked={chosen.settings}
+          onChange={e=>{choose({...chosen,settings:e.target.checked});confirmStartup(false);}}/>Настройки</label>
+      </div>}
+      <div className="package-details">
+      {plan.configuration && draft && <p>Обе ориентации и сбор данных заменят черновик. Проверьте результат в Live Preview перед «Применить».
+        {(['portrait','landscape'] as const).map(key=><span key={key}><br/>{titles[key]} · {draft.layout.dashboards[key].pages.map(p=>p.name).join(', ')}</span>)}</p>}
+      {settings && <>
+        <p>Сразу применятся настройки экрана, поведения панели, сетки редактора и запуска агента.
+          Системные изменения Android подтвердите отдельно в разделе «Телефон → Поведение панели».</p>
+        {settings.windows.autostart ? <label><input type="checkbox" disabled={busy} checked={autostart}
+          onChange={e=>confirmStartup(e.target.checked)}/>Разрешить включение автозапуска Windows</label>
+          : <p>Автозапуск Windows будет выключен.</p>}
+      </>}
+      {!plan.configuration && plan.draft && <p>В черновике будут заменены страницы этой ориентации. Вторая ориентация сохранится.
         Публикация изменится после «Применить». Страницы пакета — {plan.draft.layout.dashboards[plan.draft.view].pages.map(p=>p.name).join(', ')}.</p>}
-      {plan.changes.map((text,i)=><p key={i}>{text}</p>)}
+      {(!plan.configuration || draft) && plan.changes.map((text,i)=><p key={i}>{text}</p>)}
       </div>
       <footer className="widget-tools">
         <button className="button" disabled={busy} onClick={onClose}>Отмена</button>
-        <button className="button primary-button" disabled={busy} onClick={()=>void run(async()=>{
-          await client.importPackage({...plan.additions,draft:plan.draft});
-          if (plan.draft) onImport(plan.draft);
+        <button className="button primary-button" disabled={busy || (plan.configuration && !draft && !settings)} onClick={()=>void run(async()=>{
+          const materials = plan.configuration && !draft ? {revision:plan.additions.revision,widgets:[],files:[]} : plan.additions;
+          await client.importPackage({...materials,draft,settings,confirm_autostart:autostart});
+          if (draft) onImport(draft);
           onClose();
         })}>Импортировать</button>
       </footer>
